@@ -6,7 +6,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.15
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.16
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -43,10 +43,10 @@ services:
       HOST: "0.0.0.0"
       DATA_DIR: /app/data
       WEB_DIST_DIR: /app/dist
-      # 必填：固定的随机会话签名密钥，至少 16 字符，建议 32 字符以上；升级继续使用原值。
+      # 必填：不含空白的固定随机密钥，至少 16 字符，建议 32 字符以上；升级继续使用原值。
       # 可执行 openssl rand -hex 32 生成；填入 .env 或 1Panel 环境变量，勿提交到仓库。
       APP_SECRET: "${APP_SECRET:?Set APP_SECRET in .env}"
-      # 必填：应用网页登录管理员密码，与服务器和 1Panel 密码无关；升级保留原值。
+      # 必填：不含空白的应用管理员密码，与服务器和 1Panel 密码无关。
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
       # 可选：跨域允许来源，默认 *；限定时填写完整协议、域名和端口，不含路径前缀。
       CORS_ORIGIN: "${CORS_ORIGIN:-*}"

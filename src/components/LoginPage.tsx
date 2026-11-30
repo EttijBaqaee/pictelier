@@ -28,11 +28,16 @@ export default function LoginPage() {
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (isSubmitting) return
+    const credential = (mode === 'admin' ? password : code).replace(/\s/gu, '')
+    if (mode === 'admin') setPassword(credential)
+    else setCode(credential)
+    if (!credential) return
     setIsSubmitting(true)
     try {
       const nextStatus = mode === 'admin'
-        ? await loginAdmin(password)
-        : await loginWithCode(code)
+        ? await loginAdmin(credential)
+        : await loginWithCode(credential)
       setAuthStatus(nextStatus)
       await initStore()
     } catch (err) {

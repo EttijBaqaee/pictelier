@@ -84,7 +84,7 @@ export async function loginAdmin(password: string) {
   const response = await appFetch('/api/auth/admin/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ password: password.replace(/\s/gu, '') }),
   })
   return readResponseJson<AuthStatus>(response)
 }
@@ -93,7 +93,7 @@ export async function loginWithCode(code: string) {
   const response = await appFetch('/api/auth/code/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code: code.replace(/\s/gu, '') }),
   })
   return readResponseJson<AuthStatus>(response)
 }
@@ -102,7 +102,7 @@ export async function addSessionUsageCode(code: string) {
   const response = await appFetch('/api/auth/code/add', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code: code.replace(/\s/gu, '') }),
   })
   return readResponseJson<AuthStatus>(response)
 }

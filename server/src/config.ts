@@ -1,6 +1,21 @@
 import path from 'node:path'
 import { z } from 'zod'
 
+// Check raw credentials before schema parsing or opening the database. Changing
+// APP_SECRET silently would make existing encrypted data unreadable.
+const credentialsWithWhitespace = (['APP_SECRET', 'ADMIN_PASSWORD'] as const)
+  .filter((name) => /\s/u.test(process.env[name] ?? ''))
+
+if (credentialsWithWhitespace.length) {
+  const reportConfigurationError = () => {
+    console.error(`[Pictelier] CONFIG_ERROR: ${credentialsWithWhitespace.join(', ')} contains whitespace. Application startup is paused; the container remains running. Correct the Compose environment and recreate the container. Do not change an existing APP_SECRET without migrating encrypted data.`)
+  }
+  reportConfigurationError()
+  // Keep the process alive without initializing storage, routes or task workers.
+  // Default signal handling still allows Docker to stop the container normally.
+  await new Promise<never>(() => { setInterval(reportConfigurationError, 60_000) })
+}
+
 const envSchema = z.object({
   APP_BASE_PATH: z.string().default(''),
   ASSETS_BASE_PATH: z.string().optional(),
@@ -89,7 +104,7 @@ export const appConfig = {
   outputsDir: path.join(dataDir, 'media', 'outputs'),
   thumbsDir: path.join(dataDir, 'media', 'thumbs'),
   appSecret: parsed.APP_SECRET,
-  adminPassword: parsed.ADMIN_PASSWORD?.trim() ?? '',
+  adminPassword: parsed.ADMIN_PASSWORD ?? '',
   corsOrigin: parsed.CORS_ORIGIN,
   accessLogVerbose: parsed.ACCESS_LOG_VERBOSE,
   accessLogMediaOnly: parsed.ACCESS_LOG_MEDIA_ONLY,

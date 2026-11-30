@@ -14,11 +14,11 @@ import {
 import { getBackupJobState, getMaintenanceMessage } from '../lib/maintenance.js'
 
 const adminLoginSchema = z.object({
-  password: z.string().min(1),
+  password: z.string().transform((value) => value.replace(/\s/gu, '')).pipe(z.string().min(1)),
 })
 
 const codeLoginSchema = z.object({
-  code: z.string().min(1),
+  code: z.string().transform((value) => value.replace(/\s/gu, '')).pipe(z.string().min(1)),
 })
 
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000
@@ -76,7 +76,12 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       reply.code(429)
       return { message: error instanceof Error ? error.message : '尝试次数过多，请稍后再试' }
     }
-    const payload = adminLoginSchema.parse(request.body)
+    const parsed = adminLoginSchema.safeParse(request.body)
+    if (!parsed.success) {
+      reply.code(400)
+      return { message: '请输入管理员密码' }
+    }
+    const payload = parsed.data
     if (!app.config.adminPassword) {
       reply.code(500)
       return { message: '服务端未配置 ADMIN_PASSWORD' }
@@ -121,8 +126,13 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       return { message: '管理员尚未开启分发功能' }
     }
 
-    const payload = codeLoginSchema.parse(request.body)
-    const codeHash = hashSecret(payload.code.trim(), app.config.appSecret)
+    const parsed = codeLoginSchema.safeParse(request.body)
+    if (!parsed.success) {
+      reply.code(400)
+      return { message: '请输入使用码' }
+    }
+    const payload = parsed.data
+    const codeHash = hashSecret(payload.code, app.config.appSecret)
     const usageCode = app.db.getUsageCodeByHash(codeHash)
     if (!usageCode || !usageCode.isEnabled) {
       recordRateLimitFailure('usage-code', clientIp)
@@ -171,8 +181,13 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       return { message: '管理员尚未开启分发功能' }
     }
 
-    const payload = codeLoginSchema.parse(request.body)
-    const codeHash = hashSecret(payload.code.trim(), app.config.appSecret)
+    const parsed = codeLoginSchema.safeParse(request.body)
+    if (!parsed.success) {
+      reply.code(400)
+      return { message: '请输入使用码' }
+    }
+    const payload = parsed.data
+    const codeHash = hashSecret(payload.code, app.config.appSecret)
     const usageCode = app.db.getUsageCodeByHash(codeHash)
     if (!usageCode || !usageCode.isEnabled) {
       recordRateLimitFailure('usage-code', clientIp)
