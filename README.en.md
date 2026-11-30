@@ -25,7 +25,11 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 - **Startup credential checks:** whitespace anywhere in `APP_SECRET` or `ADMIN_PASSWORD` pauses application startup and logs the affected variable names without their values. The container stays running but does not pass its health check. Correct the Compose environment and recreate the container. Secrets are never silently trimmed.
 - **Login whitespace handling:** typing and pasting preserve the entered text. Submitting the form removes all whitespace from administrator passwords and usage codes. Adding a usage code and server-side validation use the same rule.
-- **Upgrade note:** remove whitespace from existing administrator passwords. If an existing `APP_SECRET` contains whitespace, migrate the encrypted data on the old version before changing it; editing the secret directly can make stored API keys and usage codes unusable.
+- **Upgrade note:** remove whitespace from existing administrator passwords.
+
+![If an existing APP_SECRET contains whitespace, migrate the data first. Do not edit it directly.](docs/app-secret-warning.en.svg)
+
+Editing the secret directly can make stored API keys and usage codes unusable.
 
 <details>
 <summary>Previous release notes (0.3.66.15 and earlier)</summary>
