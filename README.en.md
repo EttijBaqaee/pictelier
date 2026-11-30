@@ -27,9 +27,10 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Login whitespace handling:** typing and pasting preserve the entered text. Submitting the form removes all whitespace from administrator passwords and usage codes. Adding a usage code and server-side validation use the same rule.
 - **Upgrade note:** remove whitespace from existing administrator passwords.
 
-![If an existing APP_SECRET contains whitespace, migrate the data first. Do not edit it directly.](docs/app-secret-warning.en.svg)
-
-Editing the secret directly can make stored API keys and usage codes unusable.
+> [!CAUTION]
+> <ins>**If an existing `APP_SECRET` contains whitespace, migrate the data first. Do not edit it directly.**</ins>
+>
+> Editing the secret directly can make stored API keys and usage codes unusable.
 
 <details>
 <summary>Previous release notes (0.3.66.15 and earlier)</summary>
