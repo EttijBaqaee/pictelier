@@ -11,9 +11,17 @@ if (credentialsWithWhitespace.length) {
     console.error(`[Pictelier] CONFIG_ERROR: ${credentialsWithWhitespace.join(', ')} contains whitespace. Application startup is paused; the container remains running. Correct the Compose environment and recreate the container. Do not change an existing APP_SECRET without migrating encrypted data.`)
   }
   reportConfigurationError()
-  // Keep the process alive without initializing storage, routes or task workers.
-  // Default signal handling still allows Docker to stop the container normally.
-  await new Promise<never>(() => { setInterval(reportConfigurationError, 60_000) })
+  // Keep storage, routes and task workers uninitialized. Explicit signal handlers
+  // also allow Node running as container PID 1 to stop without Docker killing it.
+  await new Promise<never>(() => {
+    const timer = setInterval(reportConfigurationError, 60_000)
+    const stop = () => {
+      clearInterval(timer)
+      process.exit(0)
+    }
+    process.once('SIGTERM', stop)
+    process.once('SIGINT', stop)
+  })
 }
 
 const envSchema = z.object({
