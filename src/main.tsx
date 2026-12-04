@@ -36,14 +36,14 @@ try {
   applyThemeMode('system', false)
 }
 
-const SW_CACHE_PREFIX = 'gpt-image-playground'
+const SW_CACHE_PREFIX = 'gpt-image-playground-'
 
 async function clearLegacyServiceWorkerCaches() {
   if (!('caches' in window)) return
   const keys = await caches.keys()
   await Promise.all(
     keys
-      .filter((key) => key.startsWith(SW_CACHE_PREFIX) && key !== `${SW_CACHE_PREFIX}-${__APP_VERSION__}`)
+      .filter((key) => key.startsWith(SW_CACHE_PREFIX) && !key.startsWith('gpt-image-playground-videos') && !key.startsWith('gpt-image-playground-private-'))
       .map((key) => caches.delete(key)),
   )
 }

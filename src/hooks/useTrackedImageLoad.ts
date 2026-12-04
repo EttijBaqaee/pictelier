@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { getPrivateCacheEpoch, isPrivateCacheEpoch } from '../lib/browserPrivacy'
 import {
   getCachedLoadedImageById,
   getCachedLoadedImageSrc,
@@ -57,6 +58,7 @@ export function useTrackedImageLoad(
   const ownsObjectUrlRef = useRef(false)
 
   useEffect(() => {
+    const epoch = getPrivateCacheEpoch()
     const cleanupOwnedObjectUrl = () => {
       if (!objectUrlRef.current || !ownsObjectUrlRef.current) return
       const cachedBySrc = src ? peekCachedLoadedImageSrc(src) : null
@@ -69,6 +71,10 @@ export function useTrackedImageLoad(
     }
 
     const finish = (nextDisplaySrc: string, ownsObjectUrl: boolean) => {
+      if (!isPrivateCacheEpoch(epoch)) {
+        if (ownsObjectUrl) URL.revokeObjectURL(nextDisplaySrc)
+        return
+      }
       objectUrlRef.current = ownsObjectUrl ? nextDisplaySrc : null
       ownsObjectUrlRef.current = ownsObjectUrl
       if (src) setCachedLoadedImageSrc(src, nextDisplaySrc, ownsObjectUrl)

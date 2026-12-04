@@ -1,4 +1,4 @@
-# Pictelier · 0.3.66.17
+# Pictelier · 0.3.66.18
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,26 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-17) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-18) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-18"></a>
+
+## What changes in 0.3.66.18
+
+- **Configuration and secret protection:** usage-code provider options no longer expose proxy addresses or credentials. Regular administrator endpoints return masked API keys; saving an empty key preserves the existing secret. Explicit administrator backup exports retain complete configuration.
+- **Kie reference uploads:** custom Kie endpoints use their own upload API; official endpoints retain the official upload service. Upload requests cannot redirect with API credentials.
+- **Browser privacy isolation:** private media is excluded from the Service Worker cache. Image and video caches and drafts are isolated by session identity, cleared on sign-out or identity changes, and protected against late writes from old requests.
+- **Original-image performance:** details and fullscreen previews load only the current original image and use preview resources for thumbnails. Viewing no longer automatically re-encodes images through Canvas, reducing duplicate downloads and memory use.
+- **Image-task restart recovery:** validate and retain saved outputs and repair missing thumbnails. Recoverable Kie tasks retrieve the original results without generating again. When remaining results cannot be confirmed, mark the task interrupted and retain valid outputs and deducted credits to avoid duplicate submissions and accounting.
+- **Bundled fonts and dependencies:** include Noto Sans SC and Maple Mono locally, remove external font requests, and update frontend and backend dependencies.
+- **AI scripting guide:** refresh usage-code, configuration selection, quota, and path instructions, with a discoverable guide link that does not alter the login interface.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.17)</summary>
 
 <a id="release-0-3-66-17"></a>
 
@@ -26,8 +41,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Reuse a reference directly:** open a reference image from a historical task and select **Add as reference** to add the current original image to the input area without opening the editor. Generated-image previews support the same action, with existing preprocessing, deduplication, and reference limits.
 - **Mobile toolbar:** buttons use compact spacing and text on narrow screens, scaling the row when needed to retain all labels on one line.
 
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.16)</summary>
 
 <a id="release-0-3-66-16"></a>
 
@@ -88,7 +101,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.17` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.18` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -97,7 +110,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.17 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.18 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -282,7 +295,7 @@ This fork is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.
 
 This project does not include user behavior analytics, advertising trackers, or features that send user data back to the project author. It does not proactively report API keys, prompts, images, or task records for statistics or telemetry.
 
-The application connects to GitHub to check public version information. These requests do not include the application data listed above. Pages may also request font resources from third-party font services, which may receive routine network request information such as IP addresses.
+The application connects to GitHub to check public version information. These requests do not include the application data listed above. Noto Sans SC and Maple Mono are bundled locally under the SIL Open Font License 1.1. Pages no longer request resources from third-party font services.
 
 When users submit generation tasks, query balances, or use other network features, the application sends the data necessary to perform those operations to the relevant providers and their supporting services according to its configuration. This may include prompts, reference images, request parameters, and authentication information. Those services process the data under their own privacy policies.
 

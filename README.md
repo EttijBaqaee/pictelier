@@ -1,4 +1,4 @@
-# 绘坊 · Pictelier · 0.3.66.17
+# 绘坊 · Pictelier · 0.3.66.18
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
@@ -13,11 +13,26 @@
 
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-17) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-18) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
 - **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
+
+<a id="release-0-3-66-18"></a>
+
+## 0.3.66.18 更新说明
+
+- **配置与密钥保护**：使用码可选配置不再返回代理地址及凭据；常规管理接口仅返回脱敏 API Key，保存时留空保留原密钥，管理员主动导出备份仍包含完整配置。
+- **Kie 参考图上传**：自定义 Kie 节点使用自身上传接口，官方节点保留官方上传服务；禁止上传请求携带密钥重定向。
+- **浏览器隐私隔离**：私有媒体不再进入 Service Worker 缓存；图片、视频缓存和草稿按会话身份隔离，退出或切换身份时清理，并阻止旧请求回写。
+- **原图查看性能**：详情和大图仅加载当前原图，缩略图使用预览资源；移除查看时的自动 Canvas 转码，减少重复下载及内存开销。
+- **图片任务重启恢复**：校验并保留已保存图片，修复缺失缩略图；可恢复的 Kie 任务只取回原任务结果，不重新生成。无法确认剩余结果时标记中断，保留有效图片及已扣次数，避免重复提交和重复计数。
+- **本地字体与依赖**：使用随包提供的 Noto Sans SC、Maple Mono 开源字体，移除外部字体请求，并更新前后端依赖。
+- **AI 脚本指南**：更新使用码、配置选择、额度和路径说明；登录页提供不影响界面显示的指南入口。
+
+<details>
+<summary>历史版本更新说明（0.3.66.15–0.3.66.17）</summary>
 
 <a id="release-0-3-66-17"></a>
 
@@ -26,8 +41,6 @@
 - **直接复用参考图**：打开历史任务中的参考图大图后，可点击工具栏中的“加入参考图”，将当前原图加入输入区，无需进入高级编辑。生成图片的大图也支持该操作，沿用图片预处理、去重和参考图数量限制。
 - **手机端工具栏**：窄屏下缩小按钮字号与间距，必要时等比缩小整行工具栏，保留完整文案并保持单行显示。
 
-<details>
-<summary>历史版本更新说明（0.3.66.15–0.3.66.16）</summary>
 
 <a id="release-0-3-66-16"></a>
 
@@ -71,12 +84,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.17
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.18
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.17`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.18`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -89,12 +102,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.17 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.18 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.17 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.17) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.18 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.18) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 标准源码构建使用 `deploy/Dockerfile`，依赖安装、前端编译和后端编译都在 Docker 内完成。`deploy/Dockerfile.1panel` 是已有 Linux 锁定依赖缓存环境的构建文件，不能直接用于没有 `node_modules` 的干净源码；首次部署请使用标准 `deploy/Dockerfile`。
 
@@ -115,7 +128,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.17
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.18
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -292,7 +305,7 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.17`。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.18`。
 4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。六项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
@@ -302,7 +315,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.17
+image: pictelier:0.3.66.18
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -339,7 +352,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.17`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.18`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
@@ -690,17 +703,17 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.17-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.18-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-docker load -i pictelier-0.3.66.17-amd64.tar.gz
+docker load -i pictelier-0.3.66.18-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.17
+image: pictelier:0.3.66.18
 pull_policy: never
 ```
 
@@ -758,7 +771,7 @@ pull_policy: never
 
 本项目未内置用户行为分析、广告追踪或向项目作者回传用户数据的功能，不会为统计或遥测目的主动上报 API 密钥、提示词、图片及任务记录。
 
-应用会连接 GitHub 查询公开的版本更新信息，该请求不包含上述业务数据。页面加载时还可能向第三方字体服务请求字体资源，相关服务可能获取 IP 地址等常规网络请求信息。
+程序会主动连接 GitHub 查询公开版本信息，此类请求不包含上述应用数据。Noto Sans SC 与 Maple Mono 字体按 SIL Open Font License 1.1 随项目本地提供，页面不再向第三方字体服务请求资源。
 
 当使用者提交生成任务、查询余额或使用其他联网功能时，应用会按配置向相应供应商及其配套服务发送完成操作所必需的数据，包括提示词、参考图片、请求参数和认证信息。这些数据的处理方式受对应服务的隐私政策约束。
 

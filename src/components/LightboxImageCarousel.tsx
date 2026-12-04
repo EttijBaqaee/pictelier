@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
-import { useStore, cacheTaskImageForEditing } from '../store'
+import { useStore } from '../store'
 import { useTrackedImageLoad } from '../hooks/useTrackedImageLoad'
 import { resolveTaskImageDisplaySrc } from '../lib/resolveTaskImageDisplay'
 import {
@@ -39,6 +39,8 @@ function LightboxSlide({
   const syncSrc = resolveTaskImageDisplaySrc(imageId, tasks)
   const loadSrc = remoteSrc || syncSrc
   const expectedBytes = matchedTask?.imageBytesById?.[imageId] ?? null
+  const previewSrc = matchedTask?.imagePreviewUrlsById?.[imageId]
+  const inactiveSrc = previewSrc !== remoteSrc ? previewSrc : undefined
 
   const {
     displaySrc,
@@ -48,7 +50,7 @@ function LightboxSlide({
   } = useTrackedImageLoad(loadSrc, {
     imageId,
     expectedBytes,
-    enabled: Boolean(imageId && loadSrc),
+    enabled: Boolean(isActive && imageId && loadSrc),
   })
 
   const showOverlay = isActive && (showLoadingOverlay || (!displaySrc && isLoading))
@@ -92,10 +94,10 @@ function LightboxSlide({
         />
       )}
       <div className="relative inline-flex max-h-full max-w-full items-center justify-center">
-        {displaySrc ? (
+        {(isActive ? displaySrc : inactiveSrc) ? (
           <img
             ref={imageRef}
-            src={displaySrc}
+            src={isActive ? displaySrc : inactiveSrc}
             data-image-id={imageId}
             data-lightbox-active={isActive ? 'true' : undefined}
             data-original-src={matchedTask?.imageUrlsById?.[imageId]}
@@ -103,13 +105,6 @@ function LightboxSlide({
             className={`saveable-image max-h-full max-w-full object-contain rounded-lg shadow-2xl ${
               showLoadingOverlay && isActive ? 'opacity-0' : 'opacity-100'
             }`}
-            onLoad={(event) => {
-              if (!isActive) return
-              const remoteUrl = matchedTask?.imageUrlsById?.[imageId]
-              if (!remoteUrl) return
-              void cacheTaskImageForEditing(imageId, remoteUrl, event.currentTarget)
-            }}
-
             onDragStart={(event) => event.preventDefault()}
             alt=""
             draggable={false}

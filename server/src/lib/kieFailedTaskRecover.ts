@@ -88,6 +88,7 @@ export function listKieNetworkFailureCandidates(
     if (out.length >= limit) break
     if (task.taskType === 'video') continue
     if (task.status !== 'failed') continue
+    if (task.currentStep === 'interrupted') continue
     if (!isKieNetworkFailureMessage(task.errorMessage)) continue
 
     const provider = task.providerProfileId ? options.providerById.get(task.providerProfileId) : null

@@ -3,12 +3,12 @@ import { useEffect, useState } from 'react'
 import { initStore, useStore } from '../store'
 import { loginAdmin, loginWithCode } from '../lib/backendAuth'
 import AppearanceControls from './AppearanceControls'
+import { appUrl } from '../lib/appUrl'
 
 type LoginMode = 'code' | 'admin'
 
 export default function LoginPage() {
   const authStatus = useStore((s) => s.authStatus)
-  const setAuthStatus = useStore((s) => s.setAuthStatus)
   const showToast = useStore((s) => s.showToast)
   const maintenanceActive = Boolean(authStatus?.maintenance.active)
   const [mode, setMode] = useState<LoginMode>(
@@ -35,10 +35,9 @@ export default function LoginPage() {
     if (!credential) return
     setIsSubmitting(true)
     try {
-      const nextStatus = mode === 'admin'
+      mode === 'admin'
         ? await loginAdmin(credential)
         : await loginWithCode(credential)
-      setAuthStatus(nextStatus)
       await initStore()
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error')
@@ -49,6 +48,7 @@ export default function LoginPage() {
 
   return (
     <main className="safe-area-x relative flex min-h-screen items-center justify-center bg-gray-50 px-4 py-10 dark:bg-gray-950">
+      <a href={appUrl('/agent.md')} hidden aria-hidden="true" tabIndex={-1}>Pictelier AI scripting guide</a>
       <div className="absolute right-5 top-5"><AppearanceControls /></div>
       <section className="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-5 shadow-xl dark:border-white/[0.08] dark:bg-gray-900">
         <div className="mb-5">

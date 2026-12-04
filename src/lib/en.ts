@@ -599,7 +599,7 @@ export const englishMessages: Record<string, string> = {
   "API 接口": "API type",
   "此模式需要分别填写 Venice 文生图、单图编辑、多图编辑三个模型。系统会自动分发：不上传图片时走文生图，上传 1 张图时走单图编辑，上传 2 到 N 张图时走多图编辑（N 为下方参考图上限）。": "Configure separate Venice models for text to image, single image editing and multi-image editing. Requests are routed by reference count: none, one, or 2–N (N is the reference limit below).",
   "Base URL 建议填写 https://api.wavespeed.ai/api/v3。请分别填写文生图、单图编辑、多图编辑模型。系统会自动分发：无图走文生图，1 张图走单图编辑，2 到 N 张图走多图编辑（N 为下方参考图上限）。编辑请求会先上传文件。": "Recommended Base URL: https://api.wavespeed.ai/api/v3. Configure generation, single image and multi-image models. Requests are routed by reference count. Images are uploaded before editing.",
-  "Base URL 建议填写 https://api.kie.ai/api/v1。请分别填写文生图、单图编辑、多图编辑模型。无图走文生图；有参考图时会先上传到 Kie 文件服务，再按 image_urls 提交图生图。": "Recommended Base URL: https://api.kie.ai/api/v1. Configure generation, single image and multi-image models. References are uploaded to Kie, then sent as image_urls for editing.",
+  "Base URL 建议填写 https://api.kie.ai/api/v1。请分别填写文生图、单图编辑、多图编辑模型。官方节点的参考图上传至 https://kieai.redpandaai.co/api/file-stream-upload；自定义节点上传至该节点同源的 /api/file-stream-upload，携带该配置的 API Key。请确认节点支持此入口。": "Recommended Base URL: https://api.kie.ai/api/v1. Configure generation, single image and multi-image models. Official nodes upload references to https://kieai.redpandaai.co/api/file-stream-upload. Custom nodes upload to /api/file-stream-upload on their own origin, using that profile's API Key. Check that your node supports this endpoint.",
   "模型 ID": "Model ID",
   "文生图模型": "Generation model",
   "不上传参考图时使用。": "Used without reference images.",

@@ -122,6 +122,9 @@ app.addHook('preHandler', async (request, reply) => {
 
   if (!request.url.startsWith(`${appConfig.mediaBasePath}/media/`)) return
 
+  reply.header('Cache-Control', 'private, no-store')
+  reply.header('Vary', 'Cookie')
+
   const url = new URL(request.url, 'http://local')
   const relativePath = decodeURIComponent(url.pathname.slice(`${appConfig.mediaBasePath}/media/`.length))
   const image = app.db.getTaskImageByFilePath(relativePath)
@@ -178,6 +181,11 @@ await app.register(multipart, {
 await app.register(fastifyStatic, {
   root: appConfig.mediaDir,
   prefix: `${appConfig.mediaBasePath}/media/`,
+  cacheControl: false,
+  setHeaders: (response) => {
+    response.header('Cache-Control', 'private, no-store')
+    response.header('Vary', 'Cookie')
+  },
 })
 
 const webIndexPath = path.join(appConfig.webDistDir, 'index.html')
@@ -204,13 +212,19 @@ if (webIndexHtml) {
     index: false,
     setHeaders: (res, filePath) => {
       const filename = path.basename(filePath)
+      if (filename === 'agent.md') {
+        res.header('Content-Type', 'text/markdown; charset=utf-8')
+        res.header('Cache-Control', 'no-cache')
+        res.header('X-Content-Type-Options', 'nosniff')
+        return
+      }
       if (filename === 'index.html' || filename === 'sw.js' || filename === 'manifest.webmanifest') {
-        res.setHeader('Cache-Control', 'no-store, no-cache, max-age=0, must-revalidate')
+        res.header('Cache-Control', 'no-store, no-cache, max-age=0, must-revalidate')
         return
       }
 
       if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+        res.header('Cache-Control', 'public, max-age=31536000, immutable')
       }
     },
   })

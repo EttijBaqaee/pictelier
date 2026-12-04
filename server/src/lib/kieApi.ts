@@ -12,7 +12,15 @@ import { readUpstreamCompletedAt } from './upstreamImageTime.js'
 type AspectRatio = '1:1' | '4:3' | '3:4' | '16:9' | '9:16' | '2:3' | '3:2'
 type KieTaskKind = 'generate' | 'edit' | 'multi-edit'
 
-const KIE_UPLOAD_BASE_URL = 'https://kieai.redpandaai.co'
+export function resolveKieUploadUrl(baseUrl: string) {
+  const api = new URL(baseUrl)
+  // The official API uses its separate file service. Custom gateways retain
+  // their own origin, including private-network deployments and custom ports.
+  const origin = api.origin === 'https://api.kie.ai'
+    ? 'https://kieai.redpandaai.co'
+    : api.origin
+  return new URL('/api/file-stream-upload', origin).toString()
+}
 
 interface KieCreateResponse {
   code?: number
@@ -438,7 +446,7 @@ async function uploadLocalImage(
 ) {
   return withOutgoingReferenceRequest([{ filePath }], async () => {
     const response = await fetchWithRetry(
-      joinUrl(KIE_UPLOAD_BASE_URL, 'api/file-stream-upload'),
+      resolveKieUploadUrl(provider.baseUrl),
       async () => {
         const prepared = await readOutgoingReference({ filePath, mimeType }, provider.referenceImageMode)
         const original = !provider.referenceImageMode || provider.referenceImageMode === 'original'
@@ -447,7 +455,7 @@ async function uploadLocalImage(
         form.append('file', new Blob([Uint8Array.from(prepared.buffer)], { type: prepared.mimeType || 'application/octet-stream' }), fileName)
         form.append('uploadPath', original ? 'images/gpt-image-playground' : `images/gpt-image-playground/${crypto.randomUUID()}`)
         form.append('fileName', fileName)
-        return { method: 'POST', headers: buildHeaders(apiKey), body: form }
+        return { method: 'POST', headers: buildHeaders(apiKey), body: form, redirect: 'error' }
       },
       Math.max(60, provider.timeoutSeconds), provider,
     )

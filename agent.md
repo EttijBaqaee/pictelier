@@ -1,6 +1,12 @@
 # Pictelier：AI 脚本使用指南
 
-本文介绍 AI 如何通过 Playwright 操作绘坊网页，并在同一登录会话中查询任务、下载服务器上的生成图片。示例面向 0.3.66.17，只使用用户提供的**使用码**。
+本文介绍 AI 如何通过 Playwright 操作绘坊网页，并在同一登录会话中查询任务、下载服务器上的生成图片。示例面向当前工作版本（基于 0.3.66.17），只使用用户提供的**使用码**。
+
+## 获取本站指南
+
+登录页包含指向 `agent.md` 的隐藏链接，页面头部也有 `link[rel="help"][type="text/markdown"]`。脚本可以读取其 `href` 获取本站随版本打包的指南，无需登录。部署在子路径时，应按页面实际地址解析链接，例如 `/pictelier/agent.md`；不要把 GitHub 的最新指南当作本站已经具备的能力。
+
+本文只介绍使用码操作，不使用管理员密码或上游 API Key。每个脚本请求和等待都应设置超时，单次不超过 5 分钟；长任务分段查询、保存任务 ID 并报告进度，不能因一次超时就重新提交。
 
 ## 使用码、授权与额度
 
@@ -33,8 +39,8 @@ npx playwright install chromium
 import { chromium } from 'playwright';
 
 const site = process.env.PICTELIER_URL;
-const usageCode = process.env.PICTELIER_USAGE_CODE;
-if (!site || !usageCode?.trim()) {
+const usageCode = process.env.PICTELIER_USAGE_CODE?.replace(/\s/gu, '');
+if (!site || !usageCode) {
   throw new Error('暂停：请用户提供站点地址和使用码。');
 }
 
@@ -52,6 +58,8 @@ try {
   const context = await browser.newContext({
     locale: 'zh-CN', viewport: { width: 1440, height: 960 },
   });
+  context.setDefaultTimeout(30_000);
+  context.setDefaultNavigationTimeout(30_000);
   const page = await context.newPage();
   await page.goto(site, { waitUntil: 'domcontentloaded' });
   const origin = new URL(page.url()).origin;
@@ -73,7 +81,7 @@ try {
     throw new Error('暂停：使用码登录不可用，请用户联系站点管理员。');
   }
   await codeTab.click();
-  await page.getByLabel(/^(使用码|Access code)$/).fill(usageCode.trim());
+  await page.getByLabel(/^(使用码|Access code)$/).fill(usageCode);
   const loginResponse = page.waitForResponse((response) =>
     response.url() === api('auth/code/login')
     && response.request().method() === 'POST',
@@ -82,13 +90,13 @@ try {
   await readJson(await loginResponse);
 
   // context.request 与页面共享 Cookie，不需要上游 API Key。
-  let auth = await readJson(await context.request.get(api('auth/status')));
+  let auth = await readJson(await context.request.get(api('auth/status'), { timeout: 30_000 }));
   if (!auth.authenticated || auth.role !== 'user' || auth.usageCodes.length !== 1) {
     throw new Error('暂停：请核对使用码登录会话。');
   }
   await page.locator('[data-input-bar] [contenteditable="true"]').waitFor();
   const { items, total } = await readJson(
-    await context.request.get(api('tasks?page=1&pageSize=50')),
+    await context.request.get(api('tasks?page=1&pageSize=50'), { timeout: 30_000 }),
   );
   console.log(JSON.stringify({
     total,
@@ -105,7 +113,7 @@ try {
 }
 ```
 
-页面可能保持 SSE 长连接，不要依赖 `networkidle` 判断加载完成。应等待具体控件、接口响应或图片解码完成。使用码无效、登录受限（429）、维护中或权限不足时停止，不循环尝试登录。
+输入框输入时保留空白，按登录按钮时才去除全部空白字符。页面可能保持 SSE 长连接，不要依赖 `networkidle` 判断加载完成。应等待具体控件、接口响应或图片解码完成。使用码无效、登录受限（429）、维护中或权限不足时停止，不循环尝试登录。`context.request` 的请求请显式设置 `timeout: 30_000`，不要将超时设为 `0`。
 
 ## 操作前端控件
 
@@ -116,11 +124,12 @@ try {
 | 输入提示词 | `[data-input-bar] [contenteditable="true"]`，调用 `.fill()`；不是 `textarea`。不要只改 `innerHTML`，否则 React 状态可能未更新。 |
 | 添加参考图 | `[data-input-bar] input[type="file"]:not([capture])`，调用 `.setInputFiles([路径1, 路径2])`，按所需顺序传入。 |
 | 等待参考图 | 检查 `[data-input-image-id]` 数量、缩略图解码和生成按钮是否可用。仅文件选择完成不表示压缩已完成。 |
-| 选择 API 端点 | 点击输入栏内可见的 `.select-trigger-surface`，再在 `.select-menu-surface` 中选择端点名称；这是自定义下拉框，不能用 `selectOption()`。只有一个可用端点时可能没有选择器。 |
+| 选择 API 端点 | 点击输入栏内可见的 `.select-trigger-surface`，再在 `.select-menu-surface` 中选择端点名称；这是自定义下拉框，不能用 `selectOption()`。一个或更多可用配置时显示选择器，没有可用配置时隐藏。 |
 | 参数设置 | 按钮标题“打开参数设置”／“Open parameters”；关闭按钮名称“关闭参数设置”／“Close parameters”。数量控件用“数量”／“Count”标签定位。 |
 | 生成图片 | 可见按钮“生成图像”／“Generate image”；桌面与移动布局可能同时存在于 DOM，须限定 `:visible`。只点击一次。 |
 | 打开任务 | 图库中 `img[data-image-id="图片ID"]`，ID 来自该会话的任务列表。 |
 | 打开大图 | 在 `.detail-modal-panel` 内点击 `[data-detail-carousel] img.cursor-pointer`。 |
+| 复用历史参考图 | 打开任务详情的参考图，再在参考图预览中点击“加入参考图”。生成图片的大图也支持该操作。只加入输入栏，不会自动提交；先核对现有参考图、顺序及端点数量限制。 |
 | 大图翻页 | 在 `[data-lightbox-root]` 内定位“上一张”／“下一张”（英文“Previous image”／“Next image”）；检查是否存在且可点击。缩放或对比状态可能隐藏按钮。 |
 | 判断图片加载 | 可见图片的 `complete === true` 且 `naturalWidth > 0`；大图当前项为 `img[data-lightbox-active="true"]`。 |
 
@@ -148,7 +157,7 @@ const promptText = process.env.PICTELIER_PROMPT;
 if (!promptText?.trim()) {
   throw new Error('暂停：请用户明确本次提示词。');
 }
-const options = await readJson(await context.request.get(api('provider-options')));
+const options = await readJson(await context.request.get(api('provider-options'), { timeout: 30_000 }));
 const imageOptions = options.items.filter((item) => item.apiMode !== 'videos');
 // 多个配置时，配置名须来自用户选择，不能拿默认项填入。
 const requestedProvider = process.env.PICTELIER_PROVIDER_NAME;
@@ -206,7 +215,7 @@ await page.waitForFunction(() => [...document.querySelectorAll('[data-input-bar]
     && button.getClientRects().length && !button.disabled),
   null, { timeout: 120_000 });
 
-auth = await readJson(await context.request.get(api('auth/status')));
+auth = await readJson(await context.request.get(api('auth/status'), { timeout: 30_000 }));
 const code = auth.usageCodes?.[0];
 const endpointRemaining = code?.providerRemainingImageCredits?.[provider.id];
 if (!auth.authenticated || auth.role !== 'user' || !code
@@ -224,7 +233,7 @@ await generate.click();
 const created = await readJson(await createdResponse);
 const taskId = created.task.id;
 console.log(JSON.stringify({ taskId, status: created.task.status }));
-auth = await readJson(await context.request.get(api('auth/status')));
+auth = await readJson(await context.request.get(api('auth/status'), { timeout: 30_000 }));
 const afterCode = auth.usageCodes?.[0];
 const afterEndpoint = afterCode?.providerRemainingImageCredits?.[provider.id];
 if (!Number.isFinite(afterCode?.remainingImageCredits) || afterCode.remainingImageCredits < 1
@@ -247,28 +256,28 @@ if (!Number.isFinite(afterCode?.remainingImageCredits) || afterCode.remainingIma
 
 ```js
 // 恢复既有任务时，先定义：const taskId = process.env.PICTELIER_TASK_ID;
-const deadline = Date.now() + 10 * 60_000;
+const deadline = Date.now() + 4 * 60_000;
 let task;
 while (Date.now() < deadline) {
-  ({ task } = await readJson(await context.request.get(api(`tasks/${encodeURIComponent(taskId)}`))));
+  ({ task } = await readJson(await context.request.get(api(`tasks/${encodeURIComponent(taskId)}`), { timeout: 30_000 })));
   if (task.status === 'done' || task.status === 'error') break;
   await new Promise((resolve) => setTimeout(resolve, 3000));
 }
 console.log(JSON.stringify({
-  taskId, status: task.status,
-  images: task.outputImages.length,
-  videos: task.outputVideos?.length ?? 0,
+  taskId, status: task?.status ?? 'unknown',
+  images: task?.outputImages.length ?? 0,
+  videos: task?.outputVideos?.length ?? 0,
 }));
-if (task.status === 'running') {
+if (!task || task.status === 'running') {
   throw new Error('任务仍在服务器运行；保留 ID，暂停并向用户报告，不重提。');
 }
 if (task.status === 'error') {
-  auth = await readJson(await context.request.get(api('auth/status')));
+  auth = await readJson(await context.request.get(api('auth/status'), { timeout: 30_000 }));
   throw new Error('任务未成功；核对失败原因和额度，未经授权不重试。');
 }
 ```
 
-前端状态为 `running` / `done` / `error`；`serverStatus` 提供更具体的排队、执行、成功或失败状态。失败不等于已经退款，实际上游费用需按站点记录核对。额度耗尽且目标未完成时，按文首要求主动暂停并询问用户，不能自动补交失败任务。
+前端状态为 `running` / `done` / `error`；`serverStatus` 提供更具体的排队、执行、成功或失败状态。四分钟只是本段查询期限，不是任务失败期限；需要继续等待时保留同一任务 ID，再开启有时限的查询。失败不等于已经退款，实际上游费用需按站点记录核对。额度耗尽且目标未完成时，按文首要求主动暂停并询问用户，不能自动补交失败任务。
 
 下载使用任务返回的 `imageUrlsById` 原图地址，不要保存缩略图冒充原图，也不要拼接媒体磁盘路径。返回地址已含部署前缀，不能再加网页路径。以下片段接在成功状态判断之后，文件保存在脚本的 `downloads` 目录：
 
@@ -278,7 +287,7 @@ await mkdir('downloads', { recursive: true });
 for (const [index, imageId] of task.outputImages.entries()) {
   const url = new URL(task.imageUrlsById[imageId], origin);
   if (url.origin !== origin) throw new Error('暂停：原图地址不在当前站点。');
-  const response = await context.request.get(url.href);
+  const response = await context.request.get(url.href, { timeout: 30_000 });
   if (!response.ok()) throw new Error(`下载失败：HTTP ${response.status()}`);
   const type = response.headers()['content-type']?.split(';')[0];
   const ext = {

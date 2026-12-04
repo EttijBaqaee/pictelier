@@ -7,6 +7,14 @@ const imageLoadCache = new Map<string, ImageLoadCacheEntry>()
 const imageLoadCacheById = new Map<string, ImageLoadCacheEntry>()
 const MAX_IMAGE_LOAD_CACHE_SIZE = 64
 
+export function clearLoadedImageCache() {
+  const urls = new Set([...imageLoadCache.values(), ...imageLoadCacheById.values()]
+    .filter((entry) => entry.ownsObjectUrl).map((entry) => entry.displaySrc))
+  imageLoadCache.clear()
+  imageLoadCacheById.clear()
+  for (const url of urls) URL.revokeObjectURL(url)
+}
+
 function releaseUnreferencedObjectUrl(entry: ImageLoadCacheEntry | undefined) {
   if (!entry?.ownsObjectUrl || !entry.displaySrc.startsWith('blob:')) return
   // A URL may be shared by its source URL and image ID, including two viewers.

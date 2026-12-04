@@ -1,6 +1,6 @@
 import { t, getLocale, getLocaleTag } from '../lib/i18n'
 import { useCallback, useEffect, useState, useMemo, useRef, type SyntheticEvent } from 'react'
-import { useStore, cacheTaskImageForEditing, cacheTaskVideoForPlayback, getCachedImage, getCachedVideoUrl, ensureTaskImageAvailable, ensureTaskVideoAvailable, reuseConfig, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey } from '../store'
+import { useStore, cacheTaskVideoForPlayback, getCachedImage, getCachedVideoUrl, ensureTaskImageAvailable, ensureTaskVideoAvailable, reuseConfig, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey } from '../store'
 import { useVideoLoadProgress } from '../hooks/useVideoLoadProgress'
 import ImageLoadingOverlay from './ImageLoadingOverlay'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
@@ -444,6 +444,7 @@ export default function DetailModal() {
                     task={task}
                     imageSrcs={imageSrcs}
                     imageIndex={imageIndex}
+                    active={!lightboxImageId}
                     onImageIndexChange={setImageIndex}
                     isTaskBlurred={isTaskBlurred}
                     onActiveImageReady={handleActiveImageReady}
@@ -547,7 +548,9 @@ export default function DetailModal() {
                   >
                     <div className="mask-edge-x tiny-scrollbar flex max-w-[10rem] gap-1 overflow-x-auto px-2 py-0.5 sm:max-w-[16rem] md:max-w-[18rem]">
                       {task.outputImages.map((imgId, index) => {
-                        const src = resolveTaskImageSrc(imgId, imageSrcs, task)
+                        const src = task.imageThumbnailUrlsById?.[imgId]
+                          || task.imagePreviewUrlsById?.[imgId]
+                          || resolveTaskImageSrc(imgId, imageSrcs, task)
                         return (
                           <button
                             key={imgId}
@@ -723,11 +726,6 @@ export default function DetailModal() {
                             data-image-id={imgId}
                             data-original-src={task.imageUrlsById?.[imgId]}
                             className={`w-full h-full object-cover transition duration-200 ${isTaskBlurred ? 'scale-[1.02] blur-md' : ''}`}
-                            onLoad={(event) => {
-                              const remoteUrl = task.imageUrlsById?.[imgId]
-                              if (!remoteUrl) return
-                              void cacheTaskImageForEditing(imgId, remoteUrl, event.currentTarget)
-                            }}
                             alt=""
                           />
                           {isMaskTarget && (

@@ -1,5 +1,10 @@
 Pictelier — upstream attribution
 
+Bundled fonts: Noto Sans SC (Adobe / Google) and Maple Mono (The Maple Mono
+Project Authors), distributed under the SIL Open Font License 1.1. Their
+copyright and license notices are included in public/licenses and served
+with the application. Font files retain their separate licenses.
+
 This fork is distributed under the GNU Affero General Public License v3.0
 (AGPL-3.0-only); see LICENSE.
 

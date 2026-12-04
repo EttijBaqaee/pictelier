@@ -6,9 +6,10 @@ import fs from 'node:fs/promises'
 import { decryptText } from './crypto.js'
 import { createPublicBlankReferenceUrl, preparePublicReferenceImageUrl } from './publicReferenceImages.js'
 import { applyGrokBlankReferenceTaskSnapshot } from './grokBlankReference.js'
-import type { AppDatabase, TaskRecord } from './db.js'
+import type { AppDatabase, ProviderProfileRecord, TaskImageRecord, TaskRecord } from './db.js'
 import { executeImageTask, writeOutputImage, writeOutputImageThumbnail, type GeneratedImageResult } from './imageApi.js'
-import { recoverKieTaskOutputs } from './kieApi.js'
+import { downloadKieResultUrls, recoverKieTaskOutputs } from './kieApi.js'
+import { prepareImageOutput } from './imageOutput.js'
 import { buildKieUpstreamUsageJson, parseUpstreamUsageJson } from './kieFailedTaskRecover.js'
 import { imageCompletionMetadata } from './upstreamImageTime.js'
 import { assertAllOutputImagesPersisted, createOutputImagePersistQueue } from './outputImagePersist.js'
@@ -138,7 +139,7 @@ export class TaskWorker {
   private emit(taskId: string, input: { status: string; step: string; percent: number; message?: string | null }) {
     if (this.isTaskInactive(taskId)) return false
 
-    if (input.status === 'failed') {
+    if (input.status === 'failed' && input.step !== 'interrupted') {
       this.db.refundTaskQuota(taskId, 'task_failed')
     }
 
@@ -168,7 +169,7 @@ export class TaskWorker {
   private finishImageTask(task: TaskRecord, count: number, recovered = false) {
     // Commit completion and usage statistics together, including restart recovery.
     this.db.sqlite.transaction(() => {
-      if (this.isTaskInactive(task.id) || this.db.getTaskCleanupAccess(task.id)?.status === 'succeeded') return
+      if (this.isTaskInactive(task.id) || !['queued', 'submitted', 'processing', 'downloading'].includes(this.db.getTask(task.id)?.status ?? '')) return
       if (task.ownerKind === 'usage_code' && task.ownerUsageCodeId) {
         this.db.recordUsageCodeOutputImages({ usageCodeId: task.ownerUsageCodeId, count })
         this.db.insertUsageCodeActivityLog({
@@ -180,11 +181,136 @@ export class TaskWorker {
     }).immediate()
   }
 
+  private finishInterruptedImageTask(task: TaskRecord, count: number, reason: string) {
+    this.db.sqlite.transaction(() => {
+      const latest = this.db.getTask(task.id)
+      if (this.isTaskInactive(task.id) || !latest || !['queued', 'submitted', 'processing', 'downloading'].includes(latest.status)) return
+      if (task.ownerKind === 'usage_code' && task.ownerUsageCodeId) {
+        this.db.recordUsageCodeOutputImages({ usageCodeId: task.ownerUsageCodeId, count })
+        this.db.insertUsageCodeActivityLog({
+          usageCodeId: task.ownerUsageCodeId, taskId: task.id, actorKind: 'system', eventType: 'image_task_interrupted',
+          message: `任务重启中断，保留已保存图片 ${count} 张；上游费用未确认，保留已扣次数`,
+        })
+      }
+      this.emit(task.id, {
+        status: 'failed', step: 'interrupted', percent: Math.min(95, Math.max(5, latest.progressPercent)),
+        message: `${reason} 已保留 ${count} 张有效图片。为避免重复生成和扣费，未重新提交上游；使用码已扣次数暂不返还，请核对上游记录后再决定是否重新提交。`,
+      })
+    }).immediate()
+  }
+
+  private async ensureOutputThumbnail(taskId: string, record: TaskImageRecord, image: GeneratedImageResult) {
+    const thumbnailRecord = this.db.listTaskImages(taskId).find((candidate) => {
+      if (candidate.kind !== 'thumb') return false
+      try { return JSON.parse(candidate.metadataJson ?? '{}').imageId === record.id } catch { return false }
+    })
+    if (thumbnailRecord) {
+      const buffer = await fs.readFile(path.join(this.config.mediaDir, thumbnailRecord.filePath)).catch(() => null)
+      if (buffer && buffer.length === thumbnailRecord.bytes && crypto.createHash('sha256').update(buffer).digest('hex') === thumbnailRecord.sha256) return true
+    }
+    if (this.isTaskInactive(taskId)) return false
+    const thumbnail = await writeOutputImageThumbnail(path.join(this.config.thumbsDir, taskId), record.id, image)
+    if (this.isTaskInactive(taskId)) return false
+    this.db.sqlite.transaction(() => {
+      if (thumbnailRecord) this.db.sqlite.prepare('DELETE FROM task_images WHERE id = ?').run(thumbnailRecord.id)
+      if (!this.db.addTaskImage({
+        id: crypto.randomUUID(), taskId, kind: 'thumb', filePath: path.join('thumbs', taskId, thumbnail.fileName),
+        mimeType: thumbnail.mimeType, bytes: thumbnail.bytes, sha256: thumbnail.sha256,
+        width: thumbnail.width, height: thumbnail.height, metadataJson: JSON.stringify({ imageId: record.id }),
+      })) throw new Error('恢复缩略图失败')
+    }).immediate()
+    return true
+  }
+
+  private async persistOutputImage(taskId: string, image: GeneratedImageResult) {
+    if (this.isTaskInactive(taskId)) return false
+    const outputImageId = crypto.randomUUID()
+    const written = await writeOutputImage(path.join(this.config.outputsDir, taskId), outputImageId, image)
+    if (this.isTaskInactive(taskId)) return false
+    const saved = this.db.addTaskImage({
+      id: outputImageId, taskId, kind: 'output', filePath: path.join('outputs', taskId, written.fileName),
+      mimeType: written.mimeType, bytes: written.bytes, sha256: written.sha256,
+      width: written.width, height: written.height, metadataJson: imageCompletionMetadata(image.upstreamCompletedAt),
+    })
+    if (!saved) return false
+    const record = this.db.listTaskImages(taskId).find((item) => item.id === outputImageId)
+    return record ? this.ensureOutputThumbnail(taskId, record, image) : false
+  }
+
+  private async recoverInterruptedImageTask(task: TaskRecord, provider: ProviderProfileRecord | undefined, expectedCount: number) {
+    const outputs = this.db.listTaskImages(task.id).filter((image) => image.kind === 'output')
+    const hashes = new Set<string>()
+    let validCount = 0
+    let invalidCount = 0
+    let thumbnailFailed = false
+    let reason = '服务重启时任务已提交，上游剩余请求的结果和费用无法确认。'
+    try {
+      for (const record of outputs) {
+        if (this.isTaskInactive(task.id)) return
+        const buffer = await fs.readFile(path.join(this.config.mediaDir, record.filePath)).catch(() => null)
+        if (!buffer || buffer.length !== record.bytes || crypto.createHash('sha256').update(buffer).digest('hex') !== record.sha256) {
+          invalidCount += 1
+          continue
+        }
+        validCount += 1
+        hashes.add(record.sha256)
+        try {
+          if (!await this.ensureOutputThumbnail(task.id, record, { buffer, mimeType: record.mimeType })) return
+        } catch { thumbnailFailed = true }
+      }
+      if (invalidCount || thumbnailFailed) {
+        reason = `服务重启后发现 ${invalidCount} 张原图缺失或损坏${thumbnailFailed ? '，部分缩略图恢复失败' : ''}，未重新生成。`
+      } else {
+        if (validCount >= expectedCount) {
+          this.finishImageTask(task, validCount, true)
+          return
+        }
+        const usage = parseUpstreamUsageJson(task.upstreamUsageJson)
+        const upstreamTaskId = (task.upstreamRequestId || usage.kieTaskId || '').trim()
+        if (provider?.apiMode === 'kie' && (upstreamTaskId || usage.kieResultUrls?.length)) {
+          if (!this.emit(task.id, { status: 'downloading', step: 'recovering', percent: 82, message: '服务重启，正在取回原上游任务的图片，不重新生成' })) return
+          const apiKey = decryptText(provider.apiKeyEncrypted, this.config.appSecret)
+          const images = upstreamTaskId
+            ? await recoverKieTaskOutputs(provider, apiKey, upstreamTaskId, upstreamTaskId === usage.kieTaskId ? usage.upstreamCompletedAt : undefined)
+            : await downloadKieResultUrls(usage.kieResultUrls!, usage.upstreamCompletedAt)
+          for (const result of images) {
+            if (this.isTaskInactive(task.id)) return
+            const image = prepareImageOutput(result)
+            const hash = crypto.createHash('sha256').update(image.buffer).digest('hex')
+            if (hashes.has(hash) || validCount >= expectedCount) continue
+            // Count the output once committed, even if thumbnail creation fails.
+            const before = this.db.listTaskImages(task.id).filter((item) => item.kind === 'output').length
+            try {
+              if (!await this.persistOutputImage(task.id, image)) return
+            } finally {
+              const after = this.db.listTaskImages(task.id).filter((item) => item.kind === 'output').length
+              validCount += after - before
+            }
+            hashes.add(hash)
+          }
+          if (validCount >= expectedCount) {
+            this.finishImageTask(task, validCount, true)
+            return
+          }
+          reason = '已取回原上游任务结果，但图片数量仍不足；未新建生成请求。'
+        }
+      }
+    } catch (error) {
+      reason = `服务重启后恢复原结果失败：${normalizeProviderErrorMessage(error)}。`
+    }
+    this.finishInterruptedImageTask(task, validCount, reason)
+  }
+
   private async process(taskId: string) {
     const task = this.db.getTask(taskId)
-    if (!task) return
+    if (!task || !['queued', 'submitted', 'processing', 'downloading'].includes(task.status)) return
 
     const providerId = task.providerProfileId
+    if (task.taskType !== 'video' && (task.status !== 'queued' || this.db.listTaskImages(taskId).some((image) => image.kind === 'output'))) {
+      const params = JSON.parse(task.paramsJson) as ImageRequestParams
+      await this.recoverInterruptedImageTask(task, providerId ? this.db.getProviderProfile(providerId) : undefined, params.n)
+      return
+    }
     if (!providerId) {
       this.emit(taskId, { status: 'failed', step: 'config', percent: 5, message: '缺少默认 provider 配置' })
       return
@@ -209,40 +335,6 @@ export class TaskWorker {
       const params = JSON.parse(task.paramsJson) as ImageRequestParams & {
         grok_add_blank_reference_for_single_image?: boolean
       }
-      const storedImages = this.db.listTaskImages(taskId)
-      const storedOutputs = storedImages.filter((image) => image.kind === 'output')
-      // A crash can occur after output commit but before thumbnail/completion.
-      // Recover complete, verified outputs instead of submitting them again.
-      if (['submitted', 'processing', 'downloading'].includes(task.status) && storedOutputs.length >= params.n) {
-        const verified: Array<{ record: typeof storedOutputs[number]; image: GeneratedImageResult }> = []
-        for (const record of storedOutputs) {
-          const buffer = await fs.readFile(path.join(this.config.mediaDir, record.filePath)).catch(() => null)
-          if (!buffer || buffer.length !== record.bytes || crypto.createHash('sha256').update(buffer).digest('hex') !== record.sha256) break
-          verified.push({ record, image: { buffer, mimeType: record.mimeType } })
-        }
-        if (verified.length === storedOutputs.length) {
-          for (const { record, image } of verified) {
-            if (this.isTaskInactive(taskId)) return
-            const thumbnailRecord = storedImages.find((candidate) => {
-              if (candidate.kind !== 'thumb') return false
-              try { return JSON.parse(candidate.metadataJson ?? '{}').imageId === record.id } catch { return false }
-            })
-            if (thumbnailRecord && await fs.stat(path.join(this.config.mediaDir, thumbnailRecord.filePath)).then((stat) => stat.isFile() && stat.size === thumbnailRecord.bytes, () => false)) continue
-            const thumbnail = await writeOutputImageThumbnail(path.join(this.config.thumbsDir, taskId), record.id, image)
-            if (this.isTaskInactive(taskId)) return
-            this.db.sqlite.transaction(() => {
-              if (thumbnailRecord) this.db.sqlite.prepare('DELETE FROM task_images WHERE id = ?').run(thumbnailRecord.id)
-              if (!this.db.addTaskImage({
-                id: crypto.randomUUID(), taskId, kind: 'thumb', filePath: path.join('thumbs', taskId, thumbnail.fileName),
-                mimeType: thumbnail.mimeType, bytes: thumbnail.bytes, sha256: thumbnail.sha256,
-                width: thumbnail.width, height: thumbnail.height, metadataJson: JSON.stringify({ imageId: record.id }),
-              })) throw new Error('恢复缩略图失败')
-            }).immediate()
-          }
-          this.finishImageTask(task, storedOutputs.length, true)
-          return
-        }
-      }
       const inputImages = this.db.listTaskImages(taskId).filter((image) => image.kind === 'input')
       const maskImage = this.db.listTaskImages(taskId).find((image) => image.kind === 'mask') ?? null
       apiKey = decryptText(provider.apiKeyEncrypted, this.config.appSecret)
@@ -255,39 +347,7 @@ export class TaskWorker {
       const outputPersistQueue = createOutputImagePersistQueue<GeneratedImageResult>({
         isInactive: () => this.isTaskInactive(taskId),
         getItemKey: (image) => crypto.createHash('sha256').update(image.buffer).digest('hex'),
-        persistOne: async (image) => {
-          const outputImageId = crypto.randomUUID()
-          const written = await writeOutputImage(outputDir, outputImageId, image)
-          const saved = this.db.addTaskImage({
-            id: outputImageId,
-            taskId,
-            kind: 'output',
-            filePath: path.join('outputs', taskId, written.fileName),
-            mimeType: written.mimeType,
-            bytes: written.bytes,
-            sha256: written.sha256,
-            width: written.width,
-            height: written.height,
-            metadataJson: imageCompletionMetadata(image.upstreamCompletedAt),
-          })
-          if (!saved) return false
-
-          const thumbnailDir = path.join(this.config.thumbsDir, taskId)
-          const thumbnail = await writeOutputImageThumbnail(thumbnailDir, outputImageId, image)
-          const thumbnailSaved = this.db.addTaskImage({
-            id: crypto.randomUUID(),
-            taskId,
-            kind: 'thumb',
-            filePath: path.join('thumbs', taskId, thumbnail.fileName),
-            mimeType: thumbnail.mimeType,
-            bytes: thumbnail.bytes,
-            sha256: thumbnail.sha256,
-            width: thumbnail.width,
-            height: thumbnail.height,
-            metadataJson: JSON.stringify({ imageId: outputImageId }),
-          })
-          return thumbnailSaved
-        },
+        persistOne: (image) => this.persistOutputImage(taskId, image),
       })
 
       const persistOutputImages = (images: Awaited<ReturnType<typeof executeImageTask>>) =>

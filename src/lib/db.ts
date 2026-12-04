@@ -1,5 +1,6 @@
 import { t } from './i18n'
 import type { TaskRecord, StoredImage, StoredImageThumbnail } from '../types'
+import { PRIVATE_CACHE_NAMESPACE, getPrivateCacheIdentity, getPrivateCacheEpoch, isPrivateCacheEpoch } from './browserPrivacy'
 
 const DB_NAME = 'gpt-image-playground'
 const DB_VERSION = 3
@@ -14,8 +15,10 @@ const THUMBNAIL_VERSION = 1
 export const CURRENT_THUMBNAIL_VERSION = THUMBNAIL_VERSION
 
 function openDB(): Promise<IDBDatabase> {
+  const identity = getPrivateCacheIdentity()
+  if (!identity) return Promise.reject(new Error('Not authenticated'))
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION)
+    const req = indexedDB.open(`${PRIVATE_CACHE_NAMESPACE}-session-${identity}`, DB_VERSION)
     req.onupgradeneeded = (e) => {
       const db = (e.target as IDBOpenDBRequest).result
       if (!db.objectStoreNames.contains(STORE_TASKS)) {
@@ -38,14 +41,18 @@ function dbTransaction<T>(
   mode: IDBTransactionMode,
   fn: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
+  const epoch = getPrivateCacheEpoch()
   return openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
+        if (!isPrivateCacheEpoch(epoch)) { db.close(); reject(new Error('Login changed')); return }
         const tx = db.transaction(storeName, mode)
         const store = tx.objectStore(storeName)
         const req = fn(store)
-        req.onsuccess = () => resolve(req.result)
-        req.onerror = () => reject(req.error)
+        let result: T
+        req.onsuccess = () => { result = req.result }
+        tx.oncomplete = () => { db.close(); resolve(result) }
+        tx.onabort = tx.onerror = () => { db.close(); reject(tx.error) }
       }),
   )
 }
@@ -96,32 +103,36 @@ export function putImage(image: StoredImage): Promise<IDBValidKey> {
 }
 
 export function deleteImage(id: string): Promise<undefined> {
+  const epoch = getPrivateCacheEpoch()
   return openDB().then(
     async (db) => {
+      if (!isPrivateCacheEpoch(epoch)) { db.close(); throw new Error('Login changed') }
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction([STORE_IMAGES, STORE_THUMBNAILS], 'readwrite')
         tx.objectStore(STORE_IMAGES).delete(id)
         tx.objectStore(STORE_THUMBNAILS).delete(id)
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => reject(tx.error)
+        tx.oncomplete = () => { db.close(); resolve() }
+        tx.onabort = tx.onerror = () => { db.close(); reject(tx.error) }
       })
-      await deleteCachedVideo(id)
+      if (isPrivateCacheEpoch(epoch)) await deleteCachedVideo(id)
       return undefined
     },
   )
 }
 
 export function clearImages(): Promise<undefined> {
+  const epoch = getPrivateCacheEpoch()
   return openDB().then(
     async (db) => {
+      if (!isPrivateCacheEpoch(epoch)) { db.close(); throw new Error('Login changed') }
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction([STORE_IMAGES, STORE_THUMBNAILS], 'readwrite')
         tx.objectStore(STORE_IMAGES).clear()
         tx.objectStore(STORE_THUMBNAILS).clear()
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => reject(tx.error)
+        tx.oncomplete = () => { db.close(); resolve() }
+        tx.onabort = tx.onerror = () => { db.close(); reject(tx.error) }
       })
-      await clearCachedVideos()
+      if (isPrivateCacheEpoch(epoch)) await clearCachedVideos()
       return undefined
     },
   )
@@ -161,11 +172,15 @@ function hashDataUrlFallback(dataUrl: string): string {
  * 返回 image id。
  */
 export async function storeImage(dataUrl: string, source: NonNullable<StoredImage['source']> = 'upload'): Promise<string> {
+  const epoch = getPrivateCacheEpoch()
   const id = await hashDataUrl(dataUrl)
+  if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   const existing = await getImage(id)
+  if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   if (!existing) {
     const now = Date.now()
     const thumbnail = await safeCreateImageThumbnail(dataUrl)
+    if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
     await putImage({
       id,
       dataUrl,
@@ -176,6 +191,7 @@ export async function storeImage(dataUrl: string, source: NonNullable<StoredImag
       height: thumbnail.height,
     })
     if (thumbnail.thumbnailDataUrl) {
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
       await putImageThumbnail({
         id,
         thumbnailDataUrl: thumbnail.thumbnailDataUrl,
@@ -186,10 +202,12 @@ export async function storeImage(dataUrl: string, source: NonNullable<StoredImag
     }
   } else if ((await getStoredImageThumbnail(id))?.thumbnailVersion !== THUMBNAIL_VERSION) {
     const thumbnail = await safeCreateImageThumbnail(existing.dataUrl)
+    if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
     if (thumbnail.width && thumbnail.height && (existing.width !== thumbnail.width || existing.height !== thumbnail.height)) {
       await putImage({ ...existing, width: thumbnail.width, height: thumbnail.height, updatedAt: Date.now() })
     }
     if (thumbnail.thumbnailDataUrl) {
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
       await putImageThumbnail({
         id,
         thumbnailDataUrl: thumbnail.thumbnailDataUrl,
@@ -234,7 +252,9 @@ async function createImageThumbnail(dataUrl: string): Promise<Omit<StoredImageTh
 }
 
 export async function createAndStoreImageThumbnail(id: string, dataUrl: string) {
+  const epoch = getPrivateCacheEpoch()
   const thumbnail = await createImageThumbnail(dataUrl)
+  if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   const record: StoredImageThumbnail = {
     id,
     thumbnailDataUrl: thumbnail.thumbnailDataUrl,
@@ -243,7 +263,9 @@ export async function createAndStoreImageThumbnail(id: string, dataUrl: string) 
     thumbnailVersion: THUMBNAIL_VERSION,
   }
   await putImageThumbnail(record)
+  if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   const image = await getImage(id)
+  if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   if (image && thumbnail.width && thumbnail.height) {
     await putImage({ ...image, width: thumbnail.width, height: thumbnail.height, updatedAt: Date.now() })
   }
@@ -263,21 +285,30 @@ function getVideoCacheRequest(id: string) {
 }
 
 async function openVideoCache() {
-  if (typeof caches === 'undefined') return null
-  return caches.open(VIDEO_CACHE_NAME)
+  const identity = getPrivateCacheIdentity()
+  if (typeof caches === 'undefined' || !identity) return null
+  return caches.open(`${PRIVATE_CACHE_NAMESPACE}-videos-${identity}`)
 }
 
 export async function getCachedVideoBlob(id: string): Promise<Blob | undefined> {
+  const epoch = getPrivateCacheEpoch()
   const cache = await openVideoCache()
-  if (!cache) return undefined
+  if (!cache || !isPrivateCacheEpoch(epoch)) return undefined
   const response = await cache.match(getVideoCacheRequest(id))
-  if (!response?.ok) return undefined
-  return response.blob()
+  if (!response?.ok || !isPrivateCacheEpoch(epoch)) return undefined
+  const blob = await response.blob()
+  return isPrivateCacheEpoch(epoch) ? blob : undefined
 }
 
 export async function putCachedVideoBlob(id: string, blob: Blob): Promise<void> {
+  const epoch = getPrivateCacheEpoch()
+  const identity = getPrivateCacheIdentity()
   const cache = await openVideoCache()
   if (!cache) return
+  if (!isPrivateCacheEpoch(epoch)) {
+    await caches.delete(`${PRIVATE_CACHE_NAMESPACE}-videos-${identity}`)
+    return
+  }
   await cache.put(
     getVideoCacheRequest(id),
     new Response(blob, {
@@ -287,6 +318,7 @@ export async function putCachedVideoBlob(id: string, blob: Blob): Promise<void> 
       },
     }),
   )
+  if (!isPrivateCacheEpoch(epoch)) await caches.delete(`${PRIVATE_CACHE_NAMESPACE}-videos-${identity}`)
 }
 
 export async function deleteCachedVideo(id: string): Promise<void> {
@@ -297,7 +329,25 @@ export async function deleteCachedVideo(id: string): Promise<void> {
 
 export async function clearCachedVideos(): Promise<void> {
   if (typeof caches === 'undefined') return
-  await caches.delete(VIDEO_CACHE_NAME)
+  const identity = getPrivateCacheIdentity()
+  if (identity) await caches.delete(`${PRIVATE_CACHE_NAMESPACE}-videos-${identity}`)
+}
+
+export async function clearOtherPrivateCaches(keepIdentity: string | null) {
+  const databases = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [{ name: DB_NAME }]
+  await Promise.all(databases.filter(({ name }) => name && (name === DB_NAME || name.startsWith(`${PRIVATE_CACHE_NAMESPACE}-session-`))
+    && name !== `${PRIVATE_CACHE_NAMESPACE}-session-${keepIdentity}`).map(({ name }) => new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(name!)
+      const timer = window.setTimeout(() => reject(new Error('Private cache cleanup timed out')), 10000)
+      req.onsuccess = () => { window.clearTimeout(timer); resolve() }
+      req.onerror = () => { window.clearTimeout(timer); reject(req.error) }
+      req.onblocked = () => { window.clearTimeout(timer); reject(new Error('Close other Pictelier tabs to clear old private caches')) }
+    })))
+  if (typeof caches !== 'undefined') {
+    const names = await caches.keys()
+    await Promise.all(names.filter((name) => (name === VIDEO_CACHE_NAME || name.startsWith(`${PRIVATE_CACHE_NAMESPACE}-videos-`))
+      && name !== `${PRIVATE_CACHE_NAMESPACE}-videos-${keepIdentity}`).map((name) => caches.delete(name)))
+  }
 }
 
 function loadVideoFrame(url: string): Promise<HTMLVideoElement> {
@@ -369,6 +419,7 @@ function loadVideoFrame(url: string): Promise<HTMLVideoElement> {
 }
 
 export async function createAndStoreVideoThumbnail(id: string, blob: Blob) {
+  const epoch = getPrivateCacheEpoch()
   const objectUrl = URL.createObjectURL(blob)
   try {
     const video = await loadVideoFrame(objectUrl)
@@ -394,6 +445,7 @@ export async function createAndStoreVideoThumbnail(id: string, blob: Blob) {
         height,
         thumbnailVersion: THUMBNAIL_VERSION,
       }
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
       await putImageThumbnail(record)
       return record
     } finally {

@@ -19,5 +19,5 @@ export function renderWebIndexHtml(html: string, paths: WebPaths) {
     .replace(/(\b(?:src|href)\s*=\s*)(["'])(?:\.\/|\/)?assets\/([^"']*)\2/g,
       (_match, attribute: string, quote: string, filename: string) =>
         `${attribute}${quote}${paths.assetsBasePath}/assets/${filename}${quote}`)
-    .replace('<head>', `<head><base href="${paths.basePath}/">${metadata}`)
+    .replace('<head>', `<head><base href="${paths.basePath}/">${metadata}<link rel="help" type="text/markdown" href="${paths.basePath}/agent.md" title="Pictelier AI scripting guide">`)
 }

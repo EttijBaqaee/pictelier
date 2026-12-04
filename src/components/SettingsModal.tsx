@@ -3147,7 +3147,7 @@ const hasUnreadEndedReminders = useMemo(
                 )}
                 {profileDraft.apiMode === 'kie' && (
                   <div className="mt-2 rounded-2xl border border-violet-200/70 bg-violet-50/80 px-3 py-2 text-xs leading-5 text-violet-700 dark:border-violet-400/20 dark:bg-violet-500/10 dark:text-violet-200">
-                    {t("Base URL 建议填写 https://api.kie.ai/api/v1。请分别填写文生图、单图编辑、多图编辑模型。无图走文生图；有参考图时会先上传到 Kie 文件服务，再按 image_urls 提交图生图。")}</div>
+                    {t("Base URL 建议填写 https://api.kie.ai/api/v1。请分别填写文生图、单图编辑、多图编辑模型。官方节点的参考图上传至 https://kieai.redpandaai.co/api/file-stream-upload；自定义节点上传至该节点同源的 /api/file-stream-upload，携带该配置的 API Key。请确认节点支持此入口。")}</div>
                 )}
               </label>
 

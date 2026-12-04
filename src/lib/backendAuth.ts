@@ -52,6 +52,7 @@ export interface AuthUsageCode {
 
 export interface AuthStatus {
   authenticated: boolean
+  cacheIdentity?: string | null
   role: AuthRole | null
   distributionEnabled: boolean
   adminConfigured: boolean

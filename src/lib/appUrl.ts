@@ -22,6 +22,7 @@ export function serviceWorkerUrl(version: string) {
     v: version,
     api: getAppBasePath('api'),
     media: getAppBasePath('media'),
+    assets: getAppBasePath('assets'),
     health: getAppBasePath('health'),
   })
   return appUrl(`/sw.js?${params}`)

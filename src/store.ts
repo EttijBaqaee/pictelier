@@ -2,7 +2,7 @@ import { compatibleImageDraft, resolveImageCapabilities, imageExtensionError } f
 import { t } from './lib/i18n'
 import { appUrl } from './lib/appUrl'
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { persist, createJSONStorage } from 'zustand/middleware'
 import type {
   AppSettings,
   TaskParams,
@@ -22,6 +22,7 @@ import {
   getStoredFreshImageThumbnail,
   deleteImage,
   clearImages,
+  clearOtherPrivateCaches,
   putCachedVideoBlob,
   storeImage,
   putImage,
@@ -45,6 +46,10 @@ import {
 } from './lib/taskListRequest'
 import { fetchImageBlobWithProgress } from './lib/imageLoadProgress'
 import { markVideoLoadDone, setVideoLoadProgress } from './lib/videoLoadState'
+import { clearVideoLoadState } from './lib/videoLoadState'
+import { clearLoadedImageCache } from './lib/imageLoadCache'
+import { clearAnnouncementImageCache } from './lib/announcementImageCache'
+import { PRIVATE_OWNER_KEY, privateStateStorage, getPrivateCacheIdentity, getPrivateCacheEpoch, isPrivateCacheEpoch, setPrivateCacheIdentity } from './lib/browserPrivacy'
 
 // ===== Image cache =====
 // 内存缓存，id → dataUrl，避免每次从 IndexedDB 读取
@@ -148,8 +153,11 @@ function cacheImage(id: string, dataUrl: string) {
 }
 
 export async function ensureImageCached(id: string): Promise<string | undefined> {
+  const epoch = getPrivateCacheEpoch()
+  if (!getPrivateCacheIdentity()) return undefined
   if (imageCache.has(id)) return imageCache.get(id)
   const rec = await getImage(id)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   if (rec) {
     cacheImage(id, rec.dataUrl)
     return rec.dataUrl
@@ -180,12 +188,14 @@ function toPlayableVideoBlob(blob: Blob) {
 }
 
 async function maybeStoreVideoThumbnail(videoId: string, blob?: Blob) {
+  const epoch = getPrivateCacheEpoch()
   const thumbnail = await getStoredFreshImageThumbnail(videoId)
   if (thumbnail?.thumbnailDataUrl) return
   const sourceBlob = blob ?? await getCachedVideoBlob(videoId)
-  if (!sourceBlob) return
+  if (!sourceBlob || !isPrivateCacheEpoch(epoch)) return
   try {
     const generatedThumbnail = await createAndStoreVideoThumbnail(videoId, sourceBlob)
+    if (!isPrivateCacheEpoch(epoch)) return
     cacheThumbnail(videoId, {
       dataUrl: generatedThumbnail.thumbnailDataUrl,
       width: generatedThumbnail.width,
@@ -212,10 +222,13 @@ export function getCachedVideoUrl(id: string): string | undefined {
 }
 
 export async function ensureVideoCached(id: string): Promise<string | undefined> {
+  const epoch = getPrivateCacheEpoch()
+  if (!getPrivateCacheIdentity()) return undefined
   const cachedObjectUrl = getCachedVideoUrl(id)
   if (cachedObjectUrl) return cachedObjectUrl
 
   const cachedBlob = await getCachedVideoBlob(id)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   if (!cachedBlob) return undefined
 
   const objectUrl = URL.createObjectURL(cachedBlob)
@@ -252,10 +265,13 @@ function getCachedThumbnail(id: string) {
 }
 
 export async function ensureImageThumbnailCached(id: string): Promise<{ dataUrl: string; width?: number; height?: number } | undefined> {
+  const epoch = getPrivateCacheEpoch()
+  if (!getPrivateCacheIdentity()) return undefined
   const cached = getCachedThumbnail(id)
   if (cached) return cached
 
   const rec = await getStoredFreshImageThumbnail(id)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   if (!rec?.thumbnailDataUrl) {
     scheduleThumbnailBackfill(id)
     return undefined
@@ -272,10 +288,13 @@ export async function ensureImageThumbnailCached(id: string): Promise<{ dataUrl:
 }
 
 export async function ensureMediaThumbnailCached(id: string): Promise<{ dataUrl: string; width?: number; height?: number } | undefined> {
+  const epoch = getPrivateCacheEpoch()
+  if (!getPrivateCacheIdentity()) return undefined
   const cached = getCachedThumbnail(id)
   if (cached) return cached
 
   const rec = await getStoredFreshImageThumbnail(id)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   if (!rec?.thumbnailDataUrl) return undefined
 
   const thumbnail = {
@@ -819,6 +838,7 @@ export const useStore = create<AppState>()(
     }),
     {
       name: 'gpt-image-playground',
+      storage: createJSONStorage(() => privateStateStorage),
       partialize: (state) => ({
         settings: state.settings,
         taskMode: state.taskMode,
@@ -826,7 +846,7 @@ export const useStore = create<AppState>()(
         videoResolution: state.videoResolution,
         videoDuration: state.videoDuration,
         params: state.params,
-        tasks: state.tasks,
+        tasks: [],
         ...(state.settings.persistInputOnRestart
           ? {
               prompt: state.prompt,
@@ -854,7 +874,64 @@ function genId(): string {
 }
 
 export function getCodexCliPromptKey(settings: AppSettings): string {
-  return `${settings.baseUrl}\n${settings.apiKey}`
+  return JSON.stringify([settings.providerProfileId, settings.baseUrl, settings.model])
+}
+
+let privacyTransition = Promise.resolve()
+let privacyInitialized = false
+
+async function applyAuthStatus(status: AuthStatus) {
+  // Serialize StrictMode initialization and auth refreshes before restoring drafts.
+  privacyTransition = privacyTransition.catch(() => undefined).then(async () => {
+    const next = status.authenticated ? status.cacheIdentity ?? null : null
+    const previous = localStorage.getItem(PRIVATE_OWNER_KEY)
+    const changed = !privacyInitialized || previous !== next || getPrivateCacheIdentity() !== next
+    const preserveDraft = next !== null && previous === next && getPrivateCacheIdentity() === null
+    if (changed) {
+      setPrivateCacheIdentity(next)
+      inputImageImportEpoch++
+      taskListRequestSeq++
+      taskListInFlightSeq = null
+      taskListLastRequestKey = null
+      closeAllTaskEventSources()
+      closeTaskListEventSource()
+      taskStreamInitialized = false
+      imageCache.clear()
+      thumbnailCache.clear()
+      thumbnailSubscribers.clear()
+      thumbnailBackfillIds.clear()
+      thumbnailBackfillRunningIds.clear()
+      videoLoadPromises.clear()
+      for (const id of Array.from(videoUrlCache.keys())) revokeCachedVideoUrl(id)
+      clearLoadedImageCache()
+      clearVideoLoadState()
+      clearAnnouncementImageCache()
+      if (!preserveDraft) clearAnnouncementLocalState()
+      useStore.setState((state) => ({
+        tasks: [], selectedTaskIds: [], detailTaskId: null, lightboxImageId: null,
+        lightboxImageList: [], lightboxStartEditor: false, showSettings: false,
+        maskEditorImageId: null, pendingInputImages: 0, loadedTaskImageIds: [],
+        taskPage: 1, taskTotal: 0, isRefreshingTasks: false,
+        taskImageBlurOverrides: {}, settings: { ...state.settings, apiKey: '', proxyUrl: '' },
+        ...(!preserveDraft ? { prompt: '', inputImages: [], maskDraft: null } : {}),
+      }))
+      if (next) localStorage.setItem(PRIVATE_OWNER_KEY, next)
+      else localStorage.removeItem(PRIVATE_OWNER_KEY)
+      await clearOtherPrivateCaches(next)
+      privacyInitialized = true
+    }
+    useStore.getState().setAuthStatus(status)
+  })
+  return privacyTransition
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== PRIVATE_OWNER_KEY || event.newValue === getPrivateCacheIdentity()) return
+    // The cookie changed in another tab. Hide private UI immediately, then verify it.
+    useStore.getState().setAuthStatus(null)
+    void initStore()
+  })
 }
 
 export function showCodexCliPrompt(force = false, reason = t("接口返回的提示词已被改写")) {
@@ -877,11 +954,13 @@ export function showCodexCliPrompt(force = false, reason = t("接口返回的提
 }
 
 export async function restorePersistedInputDrafts() {
+  const epoch = getPrivateCacheEpoch()
   const pendingImages = useStore.getState().inputImages.filter((image) => !image.dataUrl)
   // Never write a captured array back after awaiting storage. The user may
   // already have reordered, removed, replaced, or added images in the meantime.
   await Promise.all(pendingImages.map(async (pendingImage) => {
     const dataUrl = await ensureImageCached(pendingImage.id)
+    if (!isPrivateCacheEpoch(epoch)) return
     useStore.setState((state) => {
       if (!state.inputImages.includes(pendingImage)) return state
       const nextImages = state.inputImages.flatMap((image) => {
@@ -897,7 +976,7 @@ export async function restorePersistedInputDrafts() {
     })
   }))
 
-  if (useStore.getState().maskDraft && !useStore.getState().maskDraft?.maskDataUrl) {
+  if (isPrivateCacheEpoch(epoch) && useStore.getState().maskDraft && !useStore.getState().maskDraft?.maskDataUrl) {
     useStore.getState().clearMaskDraft()
   }
 }
@@ -907,8 +986,9 @@ export async function initStore() {
   let authStatus: AuthStatus | null = null
   try {
     authStatus = await fetchAuthStatus()
-    useStore.getState().setAuthStatus(authStatus)
+    await applyAuthStatus(authStatus)
   } catch (err) {
+    authStatus = null
     useStore.getState().setAuthStatus({
       authenticated: false,
       role: null,
@@ -927,6 +1007,7 @@ export async function initStore() {
   }
 
   if (!authStatus?.authenticated) {
+    await applyAuthStatus(useStore.getState().authStatus!)
     closeAllTaskEventSources()
     closeTaskListEventSource()
     taskStreamInitialized = false
@@ -982,7 +1063,7 @@ export async function initStore() {
 export async function refreshAuthStatus(options: { silent?: boolean } = {}) {
   try {
     const status = await fetchAuthStatus()
-    useStore.getState().setAuthStatus(status)
+    await applyAuthStatus(status)
     if (!status.authenticated) {
       closeAllTaskEventSources()
       closeTaskListEventSource()
@@ -1000,7 +1081,10 @@ export async function refreshAuthStatus(options: { silent?: boolean } = {}) {
 }
 
 export async function logout() {
-  await logoutAuth().catch(() => undefined)
+  try { await logoutAuth() } catch (error) {
+    useStore.getState().showToast(error instanceof Error ? error.message : String(error), 'error')
+    return
+  }
   closeAllTaskEventSources()
   closeTaskListEventSource()
   taskStreamInitialized = false
@@ -1008,7 +1092,7 @@ export async function logout() {
   useStore.getState().setDetailTaskId(null)
   try {
     const status = await fetchAuthStatus()
-    useStore.getState().setAuthStatus(status)
+    await applyAuthStatus(status)
   } catch {
     useStore.getState().setAuthStatus({
       authenticated: false,
@@ -1019,6 +1103,7 @@ export async function logout() {
       user: null,
       usageCodes: [],
     })
+    await applyAuthStatus(useStore.getState().authStatus!)
   }
 }
 
@@ -1039,6 +1124,7 @@ export async function submitTask(options: { allowFullMask?: boolean; usageCodeId
 }
 
 async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeId?: string | null }) {
+  const epoch = getPrivateCacheEpoch()
   const { settings, prompt, inputImages, maskDraft, params, taskMode, videoAspectRatio, videoResolution, videoDuration, showToast, setConfirmDialog } =
     useStore.getState()
 
@@ -1136,6 +1222,7 @@ async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeI
       usageCodeId: options.usageCodeId,
     })
     const task = result.task
+    if (!isPrivateCacheEpoch(epoch)) return
     await cacheSubmittedTaskImages(task, orderedInputImages.map((image, index) => ({ ...image, dataUrl: inputDataUrls[index] })), taskMode === 'image' ? maskDraft?.maskDataUrl : undefined)
     if (result.auth) {
       useStore.getState().setAuthStatus(result.auth)
@@ -1443,11 +1530,14 @@ async function storePreparedInputImage(
   dataUrl: string,
   options?: { notifyCompression?: boolean },
 ): Promise<{ id: string; dataUrl: string }> {
+  const epoch = getPrivateCacheEpoch()
   const prepared = await prepareInputImageDataUrl(dataUrl)
+  if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   // Older persisted drafts may still carry a server ID. Keep their identity
   // when adding the same bytes, so callers receive the ID actually in use.
   const existing = useStore.getState().inputImages.find((image) => image.dataUrl === prepared.dataUrl)
   const id = existing?.id ?? await storeImage(prepared.dataUrl)
+  if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   cacheImage(id, prepared.dataUrl)
   if (options?.notifyCompression !== false) {
     const message = formatInputImageCompressionMessage(prepared)
@@ -1466,6 +1556,7 @@ export async function addImagesFromFiles(files: File[]): Promise<void> {
   try {
     for (const file of images) {
       const dataUrl = await fileToDataUrl(file)
+      if (epoch !== inputImageImportEpoch) break
       const image = await storePreparedInputImage(dataUrl)
       if (epoch !== inputImageImportEpoch) break
       useStore.getState().addInputImage(image)
@@ -1559,7 +1650,9 @@ async function cacheSubmittedTaskImages(
   inputImages: InputImage[],
   maskDataUrl?: string,
 ) {
+  const epoch = getPrivateCacheEpoch()
   for (let index = 0; index < task.inputImageIds.length; index += 1) {
+    if (!isPrivateCacheEpoch(epoch)) return
     const imageId = task.inputImageIds[index]
     const inputImage = inputImages[index]
     if (!imageId || !inputImage?.dataUrl) continue
@@ -1574,6 +1667,7 @@ async function cacheSubmittedTaskImages(
   }
 
   if (task.maskImageId && maskDataUrl) {
+    if (!isPrivateCacheEpoch(epoch)) return
     cacheImage(task.maskImageId, maskDataUrl)
     await putImage({
       id: task.maskImageId,
@@ -1602,13 +1696,16 @@ export async function ensureTaskImageThumbnailAvailable(
   imageId: string,
   remoteUrl: string,
 ): Promise<{ dataUrl: string; width?: number; height?: number } | undefined> {
+  const epoch = getPrivateCacheEpoch()
   const cached = await ensureImageThumbnailCached(imageId)
   if (cached) return cached
 
   const response = await fetch(remoteUrl)
   const blob = await response.blob()
   const dataUrl = await blobToDataUrl(blob)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   const generatedThumbnail = await createAndStoreImageThumbnail(imageId, dataUrl)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   const thumbnail = {
     dataUrl: generatedThumbnail.thumbnailDataUrl,
     width: generatedThumbnail.width,
@@ -1638,6 +1735,7 @@ export async function cacheTaskImageForEditing(
   remoteUrl: string,
   imageElement?: HTMLImageElement | null,
 ): Promise<string | undefined> {
+  const epoch = getPrivateCacheEpoch()
   const cached = await ensureImageCached(imageId)
   if (cached) return cached
 
@@ -1666,6 +1764,7 @@ export async function cacheTaskImageForEditing(
     dataUrl = await blobToDataUrl(blob)
   }
 
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   cacheImage(imageId, dataUrl)
   await putImage({
     id: imageId,
@@ -1683,6 +1782,7 @@ export async function cacheTaskVideoForPlayback(
   remoteUrl: string,
   expectedBytes: number | null = null,
 ): Promise<string | undefined> {
+  const epoch = getPrivateCacheEpoch()
   const cached = await ensureVideoCached(videoId)
   if (cached) {
     markVideoLoadDone(videoId, expectedBytes)
@@ -1703,10 +1803,11 @@ export async function cacheTaskVideoForPlayback(
     })
     const blob = toPlayableVideoBlob(await fetchImageBlobWithProgress(
       remoteUrl,
-      (progress) => setVideoLoadProgress(videoId, progress),
+      (progress) => { if (isPrivateCacheEpoch(epoch)) setVideoLoadProgress(videoId, progress) },
       undefined,
       expectedBytes,
     ))
+    if (!isPrivateCacheEpoch(epoch)) return undefined
     const objectUrl = URL.createObjectURL(blob)
     cacheVideoUrl(videoId, objectUrl)
     markVideoLoadDone(videoId, blob.size)
@@ -1716,6 +1817,7 @@ export async function cacheTaskVideoForPlayback(
     void maybeStoreVideoThumbnail(videoId, blob)
     return objectUrl
   })().catch((error) => {
+    if (!isPrivateCacheEpoch(epoch)) return undefined
     setVideoLoadProgress(videoId, {
       stage: 'error',
       loadedBytes: 0,
@@ -1842,6 +1944,7 @@ export async function refreshTasksFromServer(options: {
     return
   }
 
+  const epoch = getPrivateCacheEpoch()
   const responseSeq = ++taskListRequestSeq
   taskListInFlightSeq = responseSeq
   taskListLastRequestKey = requestKey
@@ -1860,6 +1963,7 @@ export async function refreshTasksFromServer(options: {
       showUsageCodeTasksForAdmin: requestKey.showUsageCodeTasksForAdmin,
     })
 
+    if (!isPrivateCacheEpoch(epoch)) return
     const latest = useStore.getState()
     const currentKey = buildTaskListRequestKey({
       page: latest.taskPage,

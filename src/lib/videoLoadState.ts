@@ -6,6 +6,11 @@ import {
 const progressById = new Map<string, ImageLoadProgress>()
 const listenersById = new Map<string, Set<(progress: ImageLoadProgress) => void>>()
 
+export function clearVideoLoadState() {
+  progressById.clear()
+  listenersById.clear()
+}
+
 export function getVideoLoadProgress(videoId: string): ImageLoadProgress {
   return progressById.get(videoId) ?? createInitialImageLoadProgress()
 }

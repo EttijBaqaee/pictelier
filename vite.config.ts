@@ -21,7 +21,24 @@ export default defineConfig(({ command }) => {
   const devProxyConfig = command === 'serve' ? loadDevProxyConfig() : null
 
   return {
-    plugins: [react()],
+    plugins: [react(), {
+      name: 'pictelier-agent-guide',
+      transformIndexHtml: command === 'serve' ? () => [{
+        tag: 'link',
+        attrs: { rel: 'help', type: 'text/markdown', href: './agent.md', title: 'Pictelier AI scripting guide' },
+        injectTo: 'head',
+      }] : undefined,
+      generateBundle() {
+        this.emitFile({ type: 'asset', fileName: 'agent.md', source: readFileSync('./agent.md', 'utf-8') })
+      },
+      configureServer(server) {
+        server.middlewares.use('/agent.md', (_request, response) => {
+          response.setHeader('Content-Type', 'text/markdown; charset=utf-8')
+          response.setHeader('Cache-Control', 'no-cache')
+          response.end(readFileSync('./agent.md', 'utf-8'))
+        })
+      },
+    }],
     base: './',
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),

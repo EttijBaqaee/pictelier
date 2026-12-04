@@ -76,16 +76,17 @@ export function createSession(app: FastifyInstance, input: {
   usageCodeId: string | null
 }) {
   const token = createSessionToken()
+  const sessionId = crypto.randomUUID()
   const expiresAt = new Date(Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000)
   app.db.createAuthSession({
-    id: crypto.randomUUID(),
+    id: sessionId,
     tokenHash: hashSecret(token, app.config.appSecret),
     role: input.role,
     usageCodeId: input.usageCodeId,
     expiresAt: expiresAt.toISOString(),
   })
 
-  return { token, expiresAt }
+  return { token, expiresAt, sessionId }
 }
 
 export function verifyAdminPassword(app: FastifyInstance, password: string) {
@@ -272,6 +273,7 @@ export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) 
     : globalMaintenance
   return {
     authenticated: Boolean(auth),
+    cacheIdentity: auth ? hashSecret(JSON.stringify(['browser-cache-v1', auth.sessionId, auth.role, [...auth.usageCodeIds].sort()]), app.config.appSecret) : null,
     role: auth?.role ?? null,
     distributionEnabled: distribution.enabled,
     adminConfigured: Boolean(app.config.adminPassword),

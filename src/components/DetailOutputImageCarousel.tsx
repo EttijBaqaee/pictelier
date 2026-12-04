@@ -1,5 +1,4 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
-import { cacheTaskImageForEditing } from '../store'
 import { useTrackedImageLoad } from '../hooks/useTrackedImageLoad'
 import {
   CAROUSEL_SLIDE_EASING,
@@ -37,6 +36,7 @@ interface OutputImageSlideProps {
   imageTotal: number
   isTaskBlurred: boolean
   originalSrc?: string
+  previewSrc?: string
   onReady: (imageId: string, image: HTMLImageElement) => void
   onImageTap: () => void
 }
@@ -50,6 +50,7 @@ function OutputImageSlide({
   imageTotal,
   isTaskBlurred,
   originalSrc,
+  previewSrc,
   onReady,
   onImageTap,
 }: OutputImageSlideProps) {
@@ -62,7 +63,7 @@ function OutputImageSlide({
   } = useTrackedImageLoad(src, {
     imageId,
     expectedBytes,
-    enabled: Boolean(imageId && src),
+    enabled: Boolean(isActive && imageId && src),
   })
 
   useEffect(() => {
@@ -82,10 +83,10 @@ function OutputImageSlide({
           variant="light"
         />
       )}
-      {displaySrc ? (
+      {(isActive ? displaySrc : previewSrc) ? (
         <img
           ref={imageRef}
-          src={displaySrc}
+          src={isActive ? displaySrc : previewSrc}
           data-image-id={imageId}
           data-original-src={originalSrc}
           className={`saveable-image max-h-full max-w-full object-contain transition duration-200 ${
@@ -96,9 +97,6 @@ function OutputImageSlide({
           onLoad={(event) => {
             if (!isActive) return
             onReady(imageId, event.currentTarget)
-            if (originalSrc) {
-              void cacheTaskImageForEditing(imageId, originalSrc, event.currentTarget)
-            }
           }}
           onClick={(event) => {
             if (!isActive || isLoading) return
@@ -133,6 +131,7 @@ interface DetailOutputImageCarouselProps {
   }
   imageSrcs: Record<string, string>
   imageIndex: number
+  active?: boolean
   onImageIndexChange: (index: number) => void
   isTaskBlurred: boolean
   onActiveImageReady: (imageId: string, image: HTMLImageElement) => void
@@ -144,6 +143,7 @@ const DetailOutputImageCarousel = forwardRef<ImageCarouselHandle, DetailOutputIm
   task,
   imageSrcs,
   imageIndex,
+  active = true,
   onImageIndexChange,
   isTaskBlurred,
   onActiveImageReady,
@@ -505,11 +505,13 @@ const DetailOutputImageCarousel = forwardRef<ImageCarouselHandle, DetailOutputIm
                 imageId={imageId}
                 src={src}
                 expectedBytes={expectedBytes}
-                isActive={index === visualIndex}
+                isActive={active && index === visualIndex}
                 imageIndex={index + 1}
                 imageTotal={outputLen}
                 isTaskBlurred={isTaskBlurred}
                 originalSrc={task.imageUrlsById?.[imageId]}
+                previewSrc={task.imagePreviewUrlsById?.[imageId] !== task.imageUrlsById?.[imageId]
+                  ? task.imagePreviewUrlsById?.[imageId] : undefined}
                 onReady={onActiveImageReady}
                 onImageTap={() => handleImageTap(imageId)}
               />

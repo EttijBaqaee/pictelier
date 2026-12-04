@@ -1,4 +1,3 @@
-import crypto from 'node:crypto'
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import {
@@ -100,7 +99,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     setSessionCookie(reply, session.token, session.expiresAt)
     return buildAuthStatus(app, {
       role: 'admin',
-      sessionId: crypto.randomUUID(),
+      sessionId: session.sessionId,
       usageCodeId: null,
       usageCode: null,
       usageCodeIds: [],
@@ -149,7 +148,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     setSessionCookie(reply, session.token, session.expiresAt)
     return buildAuthStatus(app, {
       role: 'user',
-      sessionId: crypto.randomUUID(),
+      sessionId: session.sessionId,
       usageCodeId: usageCode.id,
       usageCode: app.db.getUsageCode(usageCode.id) ?? usageCode,
       usageCodeIds: [usageCode.id],

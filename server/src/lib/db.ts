@@ -2615,12 +2615,15 @@ ${selectUsageCodeFields()}
     const task = this.sqlite.prepare(`
       SELECT task_type as taskType, owner_usage_code_id as ownerUsageCodeId,
         owner_kind as ownerKind, reserved_image_credits as reservedImageCredits,
-        provider_profile_id as providerProfileId
+        provider_profile_id as providerProfileId, current_step as currentStep
       FROM tasks WHERE id = ?
-    `).get(taskId) as Pick<TaskRecord, 'taskType' | 'ownerUsageCodeId' | 'ownerKind' | 'reservedImageCredits' | 'providerProfileId'> | undefined
+    `).get(taskId) as Pick<TaskRecord, 'taskType' | 'ownerUsageCodeId' | 'ownerKind' | 'reservedImageCredits' | 'providerProfileId' | 'currentStep'> | undefined
     if (!task?.ownerUsageCodeId || task.ownerKind !== 'usage_code' || task.reservedImageCredits <= 0) {
       return false
     }
+    // Restart interruption does not establish whether the upstream charged.
+    // Keep this guard here so single and bulk deletion cannot refund it either.
+    if (task.currentStep === 'interrupted') return false
     if (task.taskType === 'video') {
       return this.refundVideoCreditsForTask({
         usageCodeId: task.ownerUsageCodeId,

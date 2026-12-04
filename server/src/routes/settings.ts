@@ -216,6 +216,11 @@ const runtimeSettingsSchema = runtimeSettingsSchemaBase.refine((value) => !(valu
   path: ['grokApiCompat'],
 })
 
+const runtimeSettingsUpdateSchema = runtimeSettingsSchemaBase.extend({ apiKey: z.string().optional() })
+  .refine((value) => !(value.codexCli && value.grokApiCompat), {
+    message: 'Codex CLI 模式与 Grok API 兼容不能同时启用', path: ['grokApiCompat'],
+  })
+
 const runtimePreferencesSchema = z.object({
   clearInputAfterSubmit: z.boolean().default(false),
   persistInputOnRestart: z.boolean().default(true),
@@ -1065,7 +1070,7 @@ async function listBackupImportCandidates(rootDir: string): Promise<BackupImport
     .sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime())
 }
 
-function serializeProfile(app: Parameters<FastifyPluginAsync>[0], profile: ProviderProfileRecord, includeApiKey = false) {
+function serializeProfile(app: Parameters<FastifyPluginAsync>[0], profile: ProviderProfileRecord) {
   const modelOptions = profile.modelOptions ?? []
   let apiKey = ''
   let apiKeyConfigured = true
@@ -1083,7 +1088,7 @@ function serializeProfile(app: Parameters<FastifyPluginAsync>[0], profile: Provi
     remarkName: profile.remarkName,
     tagColor: profile.tagColor,
     baseUrl: profile.baseUrl,
-    apiKey: includeApiKey ? apiKey : '',
+    apiKey: '',
     apiKeyMasked,
     apiKeyConfigured,
     model: profile.model,
@@ -1145,7 +1150,6 @@ function serializeProviderOption(profile: ProviderProfileRecord) {
     enableSyncMode: Boolean(profile.enableSyncMode),
     enableBase64Output: Boolean(profile.enableBase64Output),
     proxyEnabled: Boolean(profile.proxyEnabled),
-    proxyUrl: profile.proxyUrl ?? '',
     autoAspectFromReference: profile.autoAspectFromReference !== 0,
     timeoutSeconds: profile.timeoutSeconds,
     codexCli: Boolean(profile.codexCli),
@@ -3752,7 +3756,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       id: profile.id,
       name: profile.name,
       baseUrl: profile.baseUrl,
-      apiKey,
+      apiKey: '',
       apiKeyMasked,
       apiKeyConfigured,
       model: profile.model,
@@ -3784,14 +3788,16 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.put('/api/runtime-settings', async (request, reply) => {
     await requireAdmin(app, request, reply)
-    const payload = normalizeProviderProxyFields(runtimeSettingsSchema.parse(request.body))
+    const payload = normalizeProviderProxyFields(runtimeSettingsUpdateSchema.parse(request.body))
     const currentDefaultProfile = app.db.getDefaultProviderProfile()
+    const apiKey = payload.apiKey?.trim()
+    if (!apiKey && !currentDefaultProfile) throw new Error('新建 API 配置需要填写 API Key')
     validatePublicReferenceProfile(app, payload, currentDefaultProfile)
     const profile = app.db.upsertProviderProfile({
       id: currentDefaultProfile?.id ?? 'default',
       name: currentDefaultProfile?.name ?? '默认节点',
       baseUrl: payload.baseUrl,
-      apiKeyEncrypted: encryptText(payload.apiKey, app.config.appSecret),
+      apiKeyEncrypted: apiKey ? encryptText(apiKey, app.config.appSecret) : currentDefaultProfile!.apiKeyEncrypted,
       model: payload.model,
       apiMode: payload.apiMode,
       timeoutSeconds: payload.timeoutSeconds,
@@ -3839,8 +3845,8 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       id: profile.id,
       name: profile.name,
       baseUrl: profile.baseUrl,
-      apiKey: payload.apiKey,
-      apiKeyMasked: maskSecret(payload.apiKey),
+      apiKey: '',
+      apiKeyMasked: apiKey ? maskSecret(apiKey) : serializeProfile(app, profile).apiKeyMasked,
       apiKeyConfigured: true,
       model: profile.model,
       apiMode: profile.apiMode,
@@ -3927,7 +3933,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get('/api/admin/provider-profiles', async (request, reply) => {
     await requireAdmin(app, request, reply)
-    return app.db.listProviderProfiles().map((profile) => serializeProfile(app, profile, true))
+    return app.db.listProviderProfiles().map((profile) => serializeProfile(app, profile))
   })
 
   app.get('/api/admin/provider-profiles/default', async (request, reply) => {
@@ -3938,7 +3944,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       return { message: '默认 provider profile 不存在' }
     }
 
-    return serializeProfile(app, profile, true)
+    return serializeProfile(app, profile)
   })
 
   app.put('/api/admin/provider-profiles/default', async (request, reply) => {

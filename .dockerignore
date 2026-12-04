@@ -3,6 +3,7 @@ dist
 .git
 .gitignore
 *.md
+!agent.md
 Dockerfile
 .dockerignore
 server/node_modules

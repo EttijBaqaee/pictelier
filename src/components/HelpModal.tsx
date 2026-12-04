@@ -2,6 +2,7 @@ import { t } from '../lib/i18n'
 import { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
+import { appUrl } from '../lib/appUrl'
 
 interface HelpModalProps {
   onClose: () => void
@@ -122,6 +123,11 @@ export default function HelpModal({ onClose }: HelpModalProps) {
               {t("维护者")} @EttijBaqaee
             </a>
           </div>
+        </div>
+        <div className="mt-2 text-center text-xs text-gray-500 dark:text-gray-400">
+          Noto Sans SC · Maple Mono · SIL OFL 1.1{' '}
+          <a className="underline" href={appUrl('/licenses/NotoSansSC-OFL.txt')} target="_blank" rel="noopener noreferrer">Noto</a>{' / '}
+          <a className="underline" href={appUrl('/licenses/MapleMono-OFL.txt')} target="_blank" rel="noopener noreferrer">Maple</a>
         </div>
       </div>
     </div>,
