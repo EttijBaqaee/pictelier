@@ -27,7 +27,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Mobile toolbar:** buttons use compact spacing and text on narrow screens, scaling the row when needed to retain all labels on one line.
 
 <details>
-<summary>Previous release notes (0.3.66.16 and earlier)</summary>
+<summary>Previous release notes (0.3.66.15–0.3.66.16)</summary>
 
 <a id="release-0-3-66-16"></a>
 
@@ -49,80 +49,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Public reference images with variation:** Pictelier prepares and saves a copy before submitting the task. The provider downloads the same file on every request to that URL, avoiding repeated encoding during downloads.
 - **Copy lifetime:** Valid links keep working after a server restart. The server automatically removes copies after their links expire.
 
-<a id="release-0-3-66-14"></a>
-
-## What changes in 0.3.66.14
-
-- **Image return time:** task details show when the current output image was saved to the server, below the creation time and duration. Switching between outputs shows the time for the selected image.
-- **Upstream completion time:** task details show the completion time reported by the provider. The field shows “None” when no completion time was recorded.
-
-<a id="release-0-3-66-13"></a>
-
-## What changes in 0.3.66.13
-
-- **Grok single-reference editing:** Grok may use the reference image's aspect ratio and dimensions in single-image edits, so manual size settings may have no effect. To work around this, enable **Add a blank image for single-reference edits** in a Grok-compatible Images profile. When there is exactly one reference, Pictelier appends a temporary 64×64 white PNG and uses the multi-image edit format to send the aspect ratio and the 1K or 2K resolution tier mapped from the chosen size. The switch is off by default. Actual output depends on what the upstream API supports.
-- **Task behavior is captured at creation:** changing the profile later affects new tasks only. The added image is sent upstream only; it is not stored in the task's image list or gallery, and existing references remain unchanged.
-
-<a id="release-0-3-66-12"></a>
-
-## What changes in 0.3.66.12
-
-- **Reference image size handling:** fixes pixel variation incorrectly rejecting efficiently compressed inputs such as WebP and AVIF. Encoding first preserves dimensions and stays close to the source size where possible. If output still exceeds 2 MiB, the transmitted copy is automatically scaled down proportionally before variation, preserving transparency and the existing encoding quality floor. Original files remain unchanged.
-- **Public reference preparation:** automatically compresses and varies the exact reference before submitting its URL upstream, avoiding encoding failures when the upstream fetches it. Masks and markup layers stay aligned when resizing is needed. Repeated downloads of a URL remain consistent, while each submission and retry uses a separate variant. Direct reference uploads use the same corrected size handling.
-
-<a id="release-0-3-66-11"></a>
-
-## What changes in 0.3.66.11
-
-- **Clear failed tasks:** review the count and scope before clearing failures across all pages, favorites, and archives. Only tasks in the confirmed list that are still failed are removed. Running, completed, and canceled tasks remain. Usage codes can clear only their current code's failures; administrators exclude usage-code tasks unless their visibility is enabled, in which case the dialog adds a red scope warning. Files still referenced by another task are retained.
-- **Usage-code deletion charges:** deleting submitted, generating, or downloading tasks does not refund their credits, and the upstream service may continue generating. Pending tasks that have not been submitted can still be refunded; failure refunds remain idempotent.
-- **Recovery after output persistence:** startup verifies fully saved outputs, repairs thumbnails, and completes the task to avoid another submission and duplicate outputs after a restart at that boundary.
-- **Cleanup concurrency:** only one batch cleanup runs per instance. Repeated requests from the same session and cleanup requests from other users are rejected while browsing and generation remain available. Restarting the container releases the lock and invalidates old cleanup tokens; abandoned idle leases expire automatically.
-- **Large image preview:** removes page and zoom tween animations and fixes navigation buttons on mobile. The whole image fits as large as possible within the screen. Navigation appears only at the fitted zoom level. Wheel and pinch gestures briefly snap there for about 0.28 seconds, then allow continued zooming. Pinching does not turn pages.
-- **Long galleries and image loading:** search scans the complete archive in batches, fixing missing older results. Database indexes and queries improve bulk cleanup; shared image cache URLs are no longer released prematurely during navigation.
-- **Configuration and help:** the API selector also appears with one available profile and stays hidden with none. The operation guide displays the maintainer.
-- **Source image builds:** build stages include native compilation tools so SQLite can fall back to a local build if its prebuilt download fails. These tools are excluded from the runtime image.
-
-<a id="release-0-3-66-10"></a>
-
-## What changes in 0.3.66.10
-
-- **Data directory permissions:** startup prepares write access to the dedicated data directory, existing database, media, and backups, then runs the application as UID/GID 1000. Read-only mounts report a clear error. Compose defaults to `./docker-data` inside the project directory.
-- **Full image navigation:** the large preview supports switching between task outputs across the current gallery page. Translucent buttons stay centered on the window sides with space reserved beside the image. Task prompts update with the selection, which is retained when closing the preview.
-- **Page caching:** fixes a Service Worker race that cloned a page response after its body had started being read, causing cache errors in Firefox. Cache write failures no longer affect delivery of the online page.
-- **AI scripting guide:** [agent.md](agent.md) documents browser operation, reference uploads, and result retrieval using a user-provided usage code. It recommends usage-code limits, requires asking the user to choose among multiple API profiles, and requires pausing and asking the user when quota runs out before the goal is complete.
-
-<a id="release-0-3-66-9"></a>
-
-## What changes in 0.3.66.9
-
-- Each API profile can choose **Original**, **Lossless file variation**, or **Slight pixel variation**. Original is the default. Tasks capture their mode when created; later changes apply only to new tasks.
-- Variation modes create fresh transmission copies for each submission and retry. Public references use random paths and filenames, while repeated downloads of the same link return identical bytes. The selected mode applies to file uploads, Base64, and public URLs.
-- Lossless file variation preserves decoded pixels. Pixel mode slightly changes RGB while preserving transparency; static rasters and WebP are encoded as WebP with a final size budget, using lossy compression when needed. GIF retains animation. Use Original or Lossless for SVG, APNG, and animated AVIF. Masks and markup layers receive no pixel changes.
-- Variation cannot guarantee protection from perceptual hashes or image similarity detection; very small, fully transparent, or limited-color images may also repeat pixel hashes. Original inputs, task records, and deduplication links are unaffected by variation.
-
-<a id="release-0-3-66-8"></a>
-
-## What changes in 0.3.66.8
-
-- Images profiles can enable **Grok API compatibility** and **Use public reference URLs** together. Single-image edits send `image.url`; multiple references use `images[].url` in their selected order at `/v1/images/edits`.
-- Disabling public URLs preserves Base64 transport for Grok. Standard Images profiles retain their existing JSON URL and file-upload formats. Toggling public URLs preserves the xAI 2K setting.
-- Grok single-image edits follow the reference image's aspect ratio and omit `aspect_ratio`. Multiple-image edits retain the selected aspect ratio. Resolution still follows the xAI 2K option and requested size.
-- References use origin checks and signed temporary URLs. Grok image edits do not support masks.
-
-<a id="release-0-3-66-7"></a>
-
-## What changes in 0.3.66.7
-
-- Chinese and English interfaces, with a language button on the login screen, main page, and Settings. The initial language follows the browser: Chinese for Chinese locales, English otherwise. Manual preferences are saved in the current browser.
-- System, light, and dark appearance controls. System is the default. Theme changes use a gentle crossfade and respect reduced-motion preferences.
-- Image extensions configured separately for each API profile and exact model ID. An OpenAI-compatible endpoint alone does not enable newer model features.
-- Optional complexity, extended quality, transparent markup edits, SVG output, and animated GIF output. Availability follows the administrator’s manual selections for each provider and model.
-- SVG remains a vector file, GIF retains animation, and downloads preserve their formats. SVG is displayed as an image after static-content checks. GIF playback is available in the full image preview.
-- Repeated uploads and compressed reference reuse are fixed. Historical and new identical inputs share disk storage through hard links while keeping separate task references; deleting the last reference releases the storage. Filesystems without hard-link support retain separate files.
-- Deleting tasks removes their empty media directories. Startup also removes empty directories belonging to deleted tasks, preserving other files.
-- Reference URL settings retain support for private networks and display a red reminder to ensure the upstream service can access the address. A successful check confirms access from the current server only.
-
 </details>
 
 <a id="section-1"></a>
@@ -134,7 +60,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
   <img src="asset/设置界面-en.png" alt="Server data management" width="100%" />
 </p>
 
-Interface preview: 0.3.66.9 with local demonstration data for the gallery and server data management.
+Interface preview with demonstration data for the server-hosted gallery and data management.
 
 <a id="section-2"></a>
 
