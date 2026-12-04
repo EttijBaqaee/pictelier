@@ -1,3 +1,4 @@
+import CachedImage from './CachedImage'
 import { t, getLocale, getLocaleTag } from '../lib/i18n'
 import { useCallback, useEffect, useState, useMemo, useRef, type SyntheticEvent } from 'react'
 import { useStore, cacheTaskVideoForPlayback, getCachedImage, getCachedVideoUrl, ensureTaskImageAvailable, ensureTaskVideoAvailable, reuseConfig, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey } from '../store'
@@ -426,7 +427,7 @@ export default function DetailModal() {
                 ) : (
                   <div className="relative h-full w-full">
                     {currentOutputVideoPoster ? (
-                      <img src={currentOutputVideoPoster} alt="" className="h-full w-full object-contain" />
+                      <CachedImage src={currentOutputVideoPoster} alt="" className="h-full w-full object-contain" />
                     ) : null}
                     <ImageLoadingOverlay
                       progress={videoLoad.progress.stage === 'idle'
@@ -564,7 +565,7 @@ export default function DetailModal() {
                             aria-label={t("查看第 {0} 张图片", index + 1)}
                           >
                             {src ? (
-                              <img
+                              <CachedImage
                                 src={src}
                                 className={`h-full w-full object-cover transition duration-200 ${isTaskBlurred ? 'scale-[1.02] blur-md' : ''}`}
                                 alt=""
@@ -721,7 +722,7 @@ export default function DetailModal() {
                           }`}
                           onClick={() => setLightboxImageId(imgId, allInputImageIds)}
                         >
-                          <img
+                          <CachedImage
                             src={displaySrc}
                             data-image-id={imgId}
                             data-original-src={task.imageUrlsById?.[imgId]}

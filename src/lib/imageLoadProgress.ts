@@ -1,4 +1,6 @@
 import { t } from './i18n'
+import { getCachedMediaBlob, putCachedMediaBlob } from './db'
+import { getPrivateCacheEpoch, isPrivateCacheEpoch } from './browserPrivacy'
 export type ImageLoadStage = 'idle' | 'preparing' | 'downloading' | 'decoding' | 'done' | 'error'
 
 export interface ImageLoadProgress {
@@ -71,7 +73,7 @@ export function decodeImageUrl(url: string): Promise<void> {
   })
 }
 
-export async function fetchImageBlobWithProgress(
+async function downloadImageBlobWithProgress(
   url: string,
   onProgress: (progress: ImageLoadProgress) => void,
   signal?: AbortSignal,
@@ -138,4 +140,80 @@ export async function fetchImageBlobWithProgress(
     expectedBytes,
   })
   return blob
+}
+interface PendingImageDownload {
+  promise: Promise<Blob>
+  controller: AbortController
+  listeners: Set<(progress: ImageLoadProgress) => void>
+  progress?: ImageLoadProgress
+}
+const pendingImageDownloads = new Map<string, PendingImageDownload>()
+
+export async function fetchImageBlobWithProgress(
+  url: string,
+  onProgress: (progress: ImageLoadProgress) => void,
+  signal?: AbortSignal,
+  expectedBytes: number | null = null,
+): Promise<Blob> {
+  const epoch = getPrivateCacheEpoch()
+  const key = `${epoch}:${url}`
+  let pending = pendingImageDownloads.get(key)
+  if (!pending) {
+    const entry: PendingImageDownload = {
+      controller: new AbortController(), listeners: new Set(), promise: Promise.resolve(new Blob()),
+    }
+    entry.promise = (async () => {
+      const cached = await getCachedMediaBlob(url).catch(() => undefined)
+      if (entry.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
+      if (cached) return cached
+      const blob = await downloadImageBlobWithProgress(url, (progress) => {
+        entry.progress = progress
+        for (const listener of entry.listeners) listener(progress)
+      }, entry.controller.signal, expectedBytes)
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
+      // Cache failures (quota, private mode, etc.) must not prevent displaying an image.
+      if (blob.type.startsWith('image/')) await putCachedMediaBlob(url, blob).catch(() => undefined)
+      return blob
+    })().finally(() => {
+      if (pendingImageDownloads.get(key) === entry) pendingImageDownloads.delete(key)
+    })
+    pendingImageDownloads.set(key, entry)
+    pending = entry
+  }
+  const entry = pending
+  return new Promise<Blob>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      entry.listeners.delete(onProgress)
+      signal?.removeEventListener('abort', abort)
+    }
+    const abort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (entry.listeners.size === 0) {
+        if (pendingImageDownloads.get(key) === entry) pendingImageDownloads.delete(key)
+        entry.controller.abort()
+      }
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    entry.listeners.add(onProgress)
+    if (entry.progress) onProgress(entry.progress)
+    signal?.addEventListener('abort', abort, { once: true })
+    entry.promise.then((blob) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (!isPrivateCacheEpoch(epoch)) { reject(new Error('Login changed')); return }
+      onProgress({ stage: 'decoding', loadedBytes: blob.size, totalBytes: blob.size, percent: 100, expectedBytes })
+      resolve(blob)
+    }, (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    })
+    if (signal?.aborted) abort()
+  })
 }

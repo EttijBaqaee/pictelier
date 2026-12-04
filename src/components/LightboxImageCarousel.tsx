@@ -1,3 +1,4 @@
+import CachedImage from './CachedImage'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { useTrackedImageLoad } from '../hooks/useTrackedImageLoad'
@@ -94,7 +95,9 @@ function LightboxSlide({
         />
       )}
       <div className="relative inline-flex max-h-full max-w-full items-center justify-center">
-        {(isActive ? displaySrc : inactiveSrc) ? (
+        {!isActive && inactiveSrc ? (
+          <CachedImage src={inactiveSrc} className="max-h-full max-w-full object-contain rounded-lg" alt="" draggable={false} />
+        ) : isActive && displaySrc ? (
           <img
             ref={imageRef}
             src={isActive ? displaySrc : inactiveSrc}

@@ -1002,6 +1002,9 @@ export async function initStore() {
       t("读取登录状态失败：{0}", err instanceof Error ? err.message : String(err)),
       'error',
     )
+    // A network error does not establish that the saved session expired.
+    // Keep its caches hidden until the server can verify the login again.
+    return
   } finally {
     useStore.getState().setAuthInitialized(true)
   }
@@ -1061,9 +1064,11 @@ export async function initStore() {
 }
 
 export async function refreshAuthStatus(options: { silent?: boolean } = {}) {
+  const wasAuthenticated = useStore.getState().authStatus?.authenticated
   try {
     const status = await fetchAuthStatus()
     await applyAuthStatus(status)
+    if (status.authenticated && wasAuthenticated === false) await initStore()
     if (!status.authenticated) {
       closeAllTaskEventSources()
       closeTaskListEventSource()

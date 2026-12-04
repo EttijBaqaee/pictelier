@@ -1,3 +1,4 @@
+import CachedImage from './CachedImage'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { useTrackedImageLoad } from '../hooks/useTrackedImageLoad'
 import {
@@ -84,7 +85,7 @@ function OutputImageSlide({
         />
       )}
       {(isActive ? displaySrc : previewSrc) ? (
-        <img
+        <CachedImage
           ref={imageRef}
           src={isActive ? displaySrc : previewSrc}
           data-image-id={imageId}

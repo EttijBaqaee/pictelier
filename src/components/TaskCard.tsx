@@ -1,3 +1,4 @@
+import CachedImage from './CachedImage'
 import { t } from '../lib/i18n'
 import { useEffect, useState, useRef } from 'react'
 import type { TaskRecord, VideoTaskParams } from '../types'
@@ -305,7 +306,7 @@ export default function TaskCard({
   }, [firstOutputSize?.height, firstOutputSize?.width])
 
   useEffect(() => {
-    if (!thumbSrc) return
+    if (!thumbSrc || (firstOutputSize?.width && firstOutputSize?.height)) return
 
     let cancelled = false
     const image = new Image()
@@ -473,7 +474,7 @@ export default function TaskCard({
         >
           {isVideoTask && thumbSrc && (
             <>
-              <img
+              <CachedImage
                 src={thumbSrc}
                 width={firstOutputSize?.width ?? undefined}
                 height={firstOutputSize?.height ?? undefined}
@@ -494,7 +495,7 @@ export default function TaskCard({
           )}
           {hasOutputImage && thumbSrc && !isVideoTask && (
             <>
-              <img
+              <CachedImage
                 src={thumbSrc}
                 width={firstOutputSize?.width ?? undefined}
                 height={firstOutputSize?.height ?? undefined}

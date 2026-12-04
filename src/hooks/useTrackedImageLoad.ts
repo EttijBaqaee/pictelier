@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { getPrivateCacheEpoch, isPrivateCacheEpoch } from '../lib/browserPrivacy'
 import {
+  retainLoadedImageObjectUrl,
+  releaseLoadedImageObjectUrl,
   getCachedLoadedImageById,
   getCachedLoadedImageSrc,
   peekCachedLoadedImageById,
@@ -60,14 +62,16 @@ export function useTrackedImageLoad(
   useEffect(() => {
     const epoch = getPrivateCacheEpoch()
     const cleanupOwnedObjectUrl = () => {
-      if (!objectUrlRef.current || !ownsObjectUrlRef.current) return
-      const cachedBySrc = src ? peekCachedLoadedImageSrc(src) : null
-      const cachedById = imageId ? peekCachedLoadedImageById(imageId) : null
-      if (cachedBySrc !== objectUrlRef.current && cachedById !== objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current)
-      }
+      if (objectUrlRef.current && ownsObjectUrlRef.current) releaseLoadedImageObjectUrl(objectUrlRef.current)
       objectUrlRef.current = null
       ownsObjectUrlRef.current = false
+    }
+    const holdObjectUrl = (value: string, owned: boolean) => {
+      cleanupOwnedObjectUrl()
+      if (!owned) return
+      objectUrlRef.current = value
+      ownsObjectUrlRef.current = true
+      retainLoadedImageObjectUrl(value)
     }
 
     const finish = (nextDisplaySrc: string, ownsObjectUrl: boolean) => {
@@ -75,8 +79,15 @@ export function useTrackedImageLoad(
         if (ownsObjectUrl) URL.revokeObjectURL(nextDisplaySrc)
         return
       }
-      objectUrlRef.current = ownsObjectUrl ? nextDisplaySrc : null
-      ownsObjectUrlRef.current = ownsObjectUrl
+      // Concurrent viewers of the same URL must share the retained object URL.
+      // Replacing it would revoke an address still displayed by another card.
+      const retained = src ? peekCachedLoadedImageSrc(src) : null
+      if (retained && retained !== nextDisplaySrc) {
+        if (ownsObjectUrl) URL.revokeObjectURL(nextDisplaySrc)
+        nextDisplaySrc = retained
+        ownsObjectUrl = retained.startsWith('blob:')
+      }
+      holdObjectUrl(nextDisplaySrc, ownsObjectUrl)
       if (src) setCachedLoadedImageSrc(src, nextDisplaySrc, ownsObjectUrl)
       if (imageId) setCachedLoadedImageById(imageId, nextDisplaySrc, ownsObjectUrl)
       setDisplaySrc(nextDisplaySrc)
@@ -93,10 +104,10 @@ export function useTrackedImageLoad(
     if (imageId) {
       const cachedById = getCachedLoadedImageById(imageId)
       if (cachedById) {
-        cleanupOwnedObjectUrl()
+        holdObjectUrl(cachedById, cachedById.startsWith('blob:'))
         setDisplaySrc(cachedById)
         setProgress(createDoneProgress(expectedBytes))
-        return
+        return cleanupOwnedObjectUrl
       }
     }
 
@@ -115,11 +126,11 @@ export function useTrackedImageLoad(
 
     const cachedBySrc = getCachedLoadedImageSrc(src)
     if (cachedBySrc) {
-      cleanupOwnedObjectUrl()
+      holdObjectUrl(cachedBySrc, cachedBySrc.startsWith('blob:'))
       if (imageId) setCachedLoadedImageById(imageId, cachedBySrc, cachedBySrc.startsWith('blob:'))
       setDisplaySrc(cachedBySrc)
       setProgress(createDoneProgress(expectedBytes))
-      return
+      return cleanupOwnedObjectUrl
     }
 
     const abortController = new AbortController()
@@ -201,15 +212,7 @@ export function useTrackedImageLoad(
     return () => {
       cancelled = true
       abortController.abort()
-      if (objectUrlRef.current && ownsObjectUrlRef.current) {
-        const cachedBySrc = src ? peekCachedLoadedImageSrc(src) : null
-        const cachedById = imageId ? peekCachedLoadedImageById(imageId) : null
-        if (cachedBySrc !== objectUrlRef.current && cachedById !== objectUrlRef.current) {
-          URL.revokeObjectURL(objectUrlRef.current)
-        }
-        objectUrlRef.current = null
-        ownsObjectUrlRef.current = false
-      }
+      cleanupOwnedObjectUrl()
     }
   }, [src, imageId, expectedBytes, enabled])
 

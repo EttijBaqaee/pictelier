@@ -3,10 +3,11 @@ import type { TaskRecord, StoredImage, StoredImageThumbnail } from '../types'
 import { PRIVATE_CACHE_NAMESPACE, getPrivateCacheIdentity, getPrivateCacheEpoch, isPrivateCacheEpoch } from './browserPrivacy'
 
 const DB_NAME = 'gpt-image-playground'
-const DB_VERSION = 3
+const DB_VERSION = 4
 const STORE_TASKS = 'tasks'
 const STORE_IMAGES = 'images'
 const STORE_THUMBNAILS = 'thumbnails'
+const STORE_MEDIA = 'media'
 const VIDEO_CACHE_NAME = 'gpt-image-playground-videos-v1'
 const THUMBNAIL_MAX_SIZE = 720
 const THUMBNAIL_QUALITY = 0.9
@@ -21,6 +22,9 @@ function openDB(): Promise<IDBDatabase> {
     const req = indexedDB.open(`${PRIVATE_CACHE_NAMESPACE}-session-${identity}`, DB_VERSION)
     req.onupgradeneeded = (e) => {
       const db = (e.target as IDBOpenDBRequest).result
+      if (!db.objectStoreNames.contains(STORE_MEDIA)) {
+        db.createObjectStore(STORE_MEDIA, { keyPath: 'url' })
+      }
       if (!db.objectStoreNames.contains(STORE_TASKS)) {
         db.createObjectStore(STORE_TASKS, { keyPath: 'id' })
       }
@@ -126,7 +130,8 @@ export function clearImages(): Promise<undefined> {
     async (db) => {
       if (!isPrivateCacheEpoch(epoch)) { db.close(); throw new Error('Login changed') }
       await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction([STORE_IMAGES, STORE_THUMBNAILS], 'readwrite')
+        const tx = db.transaction([STORE_IMAGES, STORE_THUMBNAILS, STORE_MEDIA], 'readwrite')
+        tx.objectStore(STORE_MEDIA).clear()
         tx.objectStore(STORE_IMAGES).clear()
         tx.objectStore(STORE_THUMBNAILS).clear()
         tx.oncomplete = () => { db.close(); resolve() }
@@ -136,6 +141,20 @@ export function clearImages(): Promise<undefined> {
       return undefined
     },
   )
+}
+
+// Original encoded bytes, scoped to the verified login session. No Canvas conversion.
+// As before, persistent cache capacity is managed by the browser's storage quota.
+interface CachedMedia { url: string; blob: Blob }
+
+export async function getCachedMediaBlob(url: string): Promise<Blob | undefined> {
+  const epoch = getPrivateCacheEpoch()
+  const record = await dbTransaction<CachedMedia | undefined>(STORE_MEDIA, 'readonly', (store) => store.get(url))
+  return isPrivateCacheEpoch(epoch) ? record?.blob : undefined
+}
+
+export async function putCachedMediaBlob(url: string, blob: Blob): Promise<void> {
+  await dbTransaction(STORE_MEDIA, 'readwrite', (store) => store.put({ url, blob } satisfies CachedMedia))
 }
 
 // ===== Image hashing & dedup =====

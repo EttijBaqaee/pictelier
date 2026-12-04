@@ -23,6 +23,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 ## What changes in 0.3.66.18
 
+- **Reuse the active login cache:** retain downloaded images across pagination, returning to the page, and reloads while the login remains valid. Previews and originals use session-isolated caches of encoded files and merge concurrent downloads. Sign-out, login expiration, and identity changes clear private caches; persistent cache capacity remains managed by the browser storage quota.
 - **Configuration and secret protection:** usage-code provider options no longer expose proxy addresses or credentials. Regular administrator endpoints return masked API keys; saving an empty key preserves the existing secret. Explicit administrator backup exports retain complete configuration.
 - **Kie reference uploads:** custom Kie endpoints use their own upload API; official endpoints retain the official upload service. Upload requests cannot redirect with API credentials.
 - **Browser privacy isolation:** private media is excluded from the Service Worker cache. Image and video caches and drafts are isolated by session identity, cleared on sign-out or identity changes, and protected against late writes from old requests.

@@ -6,17 +6,32 @@ type ImageLoadCacheEntry = {
 const imageLoadCache = new Map<string, ImageLoadCacheEntry>()
 const imageLoadCacheById = new Map<string, ImageLoadCacheEntry>()
 const MAX_IMAGE_LOAD_CACHE_SIZE = 64
+const displayedObjectUrls = new Map<string, number>()
+
+export function retainLoadedImageObjectUrl(src: string) {
+  displayedObjectUrls.set(src, (displayedObjectUrls.get(src) ?? 0) + 1)
+}
+
+export function releaseLoadedImageObjectUrl(src: string) {
+  const count = (displayedObjectUrls.get(src) ?? 1) - 1
+  if (count > 0) displayedObjectUrls.set(src, count)
+  else {
+    displayedObjectUrls.delete(src)
+    releaseUnreferencedObjectUrl({ displaySrc: src, ownsObjectUrl: true })
+  }
+}
 
 export function clearLoadedImageCache() {
   const urls = new Set([...imageLoadCache.values(), ...imageLoadCacheById.values()]
-    .filter((entry) => entry.ownsObjectUrl).map((entry) => entry.displaySrc))
+    .filter((entry) => entry.ownsObjectUrl).map((entry) => entry.displaySrc).concat([...displayedObjectUrls.keys()]))
   imageLoadCache.clear()
   imageLoadCacheById.clear()
+  displayedObjectUrls.clear()
   for (const url of urls) URL.revokeObjectURL(url)
 }
 
 function releaseUnreferencedObjectUrl(entry: ImageLoadCacheEntry | undefined) {
-  if (!entry?.ownsObjectUrl || !entry.displaySrc.startsWith('blob:')) return
+  if (!entry?.ownsObjectUrl || !entry.displaySrc.startsWith('blob:') || displayedObjectUrls.has(entry.displaySrc)) return
   // A URL may be shared by its source URL and image ID, including two viewers.
   if ([...imageLoadCache.values(), ...imageLoadCacheById.values()]
     .some((current) => current.displaySrc === entry.displaySrc)) return
