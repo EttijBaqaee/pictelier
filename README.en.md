@@ -1,4 +1,4 @@
-# Pictelier · 0.3.66.16
+# Pictelier · 0.3.66.17
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,21 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-16) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-17) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-17"></a>
+
+## What changes in 0.3.66.17
+
+- **Reuse a reference directly:** open a reference image from a historical task and select **Add as reference** to add the current original image to the input area without opening the editor. Generated-image previews support the same action, with existing preprocessing, deduplication, and reference limits.
+- **Mobile toolbar:** buttons use compact spacing and text on narrow screens, scaling the row when needed to retain all labels on one line.
+
+<details>
+<summary>Previous release notes (0.3.66.16 and earlier)</summary>
 
 <a id="release-0-3-66-16"></a>
 
@@ -31,9 +41,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 > <ins>**If an existing `APP_SECRET` contains whitespace, migrate the data first. Do not edit it directly.**</ins>
 >
 > Editing the secret directly can make stored API keys and usage codes unusable.
-
-<details>
-<summary>Previous release notes (0.3.66.15 and earlier)</summary>
 
 <a id="release-0-3-66-15"></a>
 
@@ -155,7 +162,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.16` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.17` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -164,7 +171,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.16 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.17 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.

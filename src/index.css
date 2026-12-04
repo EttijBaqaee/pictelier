@@ -709,6 +709,15 @@ input[type="number"] {
   right: max(1.25rem, calc(var(--safe-area-right) + 0.75rem));
 }
 
+@media (max-width: 639px) {
+  .lightbox-control-top-actions { gap: 0.25rem; }
+  .lightbox-control-top-actions > button {
+    padding: 0.5rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+}
+
 @media (min-width: 768px) {
   .detail-modal-control-top {
     top: 0.75rem;

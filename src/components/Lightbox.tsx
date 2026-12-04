@@ -1,9 +1,11 @@
 import { t, getLocale } from '../lib/i18n'
 import { Suspense, lazy, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react'
-import { useStore, getCachedImage, ensureTaskImageAvailable } from '../store'
+import { useStore, getCachedImage, ensureTaskImageAvailable, addImageFromUrl } from '../store'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
 import { createMaskPreviewDataUrl, createMarkupPreviewDataUrl } from '../lib/canvasImage'
-import { resolveTaskImageDisplaySrc } from '../lib/resolveTaskImageDisplay'
+import { resolveTaskImageDisplaySrc, resolveTaskImageRemoteUrl } from '../lib/resolveTaskImageDisplay'
+import { fetchBackendProviderOptions } from '../lib/backendSettings'
+import { resolveEffectiveMaxReferenceImages } from '../lib/maxReferenceImages'
 import {
   isLightboxSwipeTarget,
   isTouchTapLike,
@@ -45,6 +47,9 @@ export default function Lightbox() {
   const [showEditor, setShowEditor] = useState(false)
   const maskDraft = useStore((s) => s.maskDraft)
   const tasks = useStore((s) => s.tasks)
+  const isSubmittingTask = useStore((s) => s.isSubmittingTask)
+  const [addingReference, setAddingReference] = useState(false)
+  const addingReferenceRef = useRef(false)
 
   const syncSrc = useMemo(
     () => (lightboxImageId ? resolveTaskImageDisplaySrc(lightboxImageId, tasks) : ''),
@@ -216,6 +221,36 @@ export default function Lightbox() {
     }
   }, [detailTaskId, lightboxImageId, lightboxImageList, setDetailTaskId, setLightboxImageId, tasks])
 
+  const addReference = async () => {
+    if (!lightboxImageId || addingReferenceRef.current || useStore.getState().isSubmittingTask) return
+    const imageId = lightboxImageId
+    addingReferenceRef.current = true
+    setAddingReference(true)
+    try {
+      const options = await fetchBackendProviderOptions()
+      const state = useStore.getState()
+      if (state.isSubmittingTask) throw new Error(t("参考图正在上传，请等待提交完成"))
+      if (!state.inputImages.some((image) => image.id === imageId)) {
+        const provider = options.find((option) => option.id === state.settings.providerProfileId) ?? null
+        const maxImages = resolveEffectiveMaxReferenceImages(provider)
+        if (state.inputImages.length + state.pendingInputImages >= maxImages) {
+          throw new Error(t("参考图数量已达上限（{0} 张），无法继续添加", maxImages))
+        }
+        const originalSrc = resolveTaskImageRemoteUrl(imageId, state.tasks) || await ensureTaskImageAvailable(imageId)
+        if (!originalSrc) throw new Error(t("图片加载失败"))
+        await addImageFromUrl(originalSrc)
+      }
+      setLightboxImageId(null)
+      setDetailTaskId(null)
+      useStore.getState().showToast(t("已加入参考图"), 'success')
+    } catch (error) {
+      useStore.getState().showToast(t("加入参考图失败：{0}", error instanceof Error ? error.message : String(error)), 'error')
+    } finally {
+      addingReferenceRef.current = false
+      setAddingReference(false)
+    }
+  }
+
   if (!lightboxImageId) return null
 
   return (
@@ -236,6 +271,9 @@ export default function Lightbox() {
         compareTarget={compareTarget}
         compareSrc={compareSrc}
         onEdit={() => setShowEditor(true)}
+        onAddReference={addReference}
+        addingReference={addingReference}
+        isSubmittingTask={isSubmittingTask}
       />
       {showEditor && lightboxImageId && src ? (
         <Suspense
@@ -272,6 +310,9 @@ interface LightboxInnerProps {
   compareTarget: ReturnType<typeof resolveLightboxCompareTarget>
   compareSrc: string
   onEdit: () => void
+  onAddReference: () => void
+  addingReference: boolean
+  isSubmittingTask: boolean
 }
 
 /** 内部组件：保证挂载时 DOM 已经存在，所有 ref / effect 都可靠 */
@@ -291,10 +332,14 @@ function LightboxInner({
   compareTarget,
   compareSrc,
   onEdit,
+  onAddReference,
+  addingReference,
+  isSubmittingTask,
 }: LightboxInnerProps) {
   const [compareMode, setCompareMode] = useState(false)
   const canCompare = Boolean(compareTarget && compareSrc && primarySrc)
   const containerRef = useRef<HTMLDivElement>(null)
+  const actionsRef = useRef<HTMLDivElement>(null)
   const carouselPanelRef = useRef<HTMLDivElement>(null)
   const carouselRef = useRef<ImageCarouselHandle>(null)
   // 用 ref 追踪最新变换，避免闭包过期
@@ -756,6 +801,21 @@ function LightboxInner({
   const zoomTransition = 'none'
   const zoomPercent = Math.round(s * 100)
 
+  useLayoutEffect(() => {
+    const actions = actionsRef.current
+    if (!actions) return
+    const fitActions = () => {
+      const inset = Number.parseFloat(getComputedStyle(actions).right) || 20
+      const available = Math.max(1, window.innerWidth - inset * 2)
+      actions.style.transform = `scale(${Math.min(1, available / actions.offsetWidth)})`
+    }
+    const observer = new ResizeObserver(fitActions)
+    observer.observe(actions)
+    window.addEventListener('resize', fitActions)
+    fitActions()
+    return () => { observer.disconnect(); window.removeEventListener('resize', fitActions) }
+  }, [])
+
   return (
     <div
       ref={containerRef}
@@ -769,7 +829,7 @@ function LightboxInner({
       onDoubleClick={onDoubleClick}
     >
       <div className="glass-overlay absolute inset-0 animate-fade-in" />
-      <div className="lightbox-control-top-actions absolute z-20 flex items-center gap-2">
+      <div ref={actionsRef} className="lightbox-control-top-actions absolute z-20 flex w-max origin-top-right items-center justify-end gap-2 [&>button]:shrink-0 [&>button]:whitespace-nowrap">
         {!isDefaultZoom && !compareMode ? (
           <button
             type="button"
@@ -805,6 +865,20 @@ function LightboxInner({
             {compareMode ? t("退出对比") : t("对比")}
           </button>
         ) : null}
+        <button
+          type="button"
+          data-lightbox-control
+          className="rounded-full bg-black/45 px-4 py-2 text-sm text-white backdrop-blur-sm transition hover:bg-black/65 disabled:cursor-wait disabled:opacity-50"
+          disabled={addingReference || isSubmittingTask || !primarySrc}
+          aria-busy={addingReference}
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onAddReference() }}
+          onDoubleClick={stopControlDoubleClick}
+        >
+          {addingReference ? t("正在加入参考图…") : t("加入参考图")}
+        </button>
         <button
           type="button"
           data-lightbox-control

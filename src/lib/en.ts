@@ -313,6 +313,8 @@ export const englishMessages: Record<string, string> = {
   "退出对比": "Exit comparison",
   "对比": "Compare",
   "高级编辑并加入参考图": "Edit and add as reference",
+  "加入参考图": "Add as reference",
+  "正在加入参考图…": "Adding reference…",
   "在图上左右滑动对比": "Swipe sideways to compare",
   "输入管理员密码后继续。": "Enter the administrator password to continue.",
   "输入管理员分配的使用码后继续。": "Enter the access code provided by your administrator.",
