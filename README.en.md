@@ -1,4 +1,4 @@
-# Pictelier · 0.3.66.18
+# Pictelier · 0.3.66.19
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,22 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-18) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-19) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-19"></a>
+
+## What changes in 0.3.66.19
+
+- **Pictelier icons:** introduce an original framed P mark, with multi-size ICO and SVG favicons, PNG home-screen icons, and a maskable PWA icon.
+- **Login version:** display the current version below the login card. It updates with the project version and works in both languages and themes.
+- **Smaller image:** assemble a clean runtime without old patch layers, package managers, or SQLite build intermediates. Include only the FFmpeg runtime and software codec libraries needed for video posters. The image is approximately 757 MB and the offline archive 207 MB, about 40% and 37% smaller than 0.3.66.18.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.18)</summary>
 
 <a id="release-0-3-66-18"></a>
 
@@ -31,9 +42,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Image-task restart recovery:** validate and retain saved outputs and repair missing thumbnails. Recoverable Kie tasks retrieve the original results without generating again. When remaining results cannot be confirmed, mark the task interrupted and retain valid outputs and deducted credits to avoid duplicate submissions and accounting.
 - **Bundled fonts and dependencies:** include Noto Sans SC and Maple Mono locally, remove external font requests, and update frontend and backend dependencies.
 - **AI scripting guide:** refresh usage-code, configuration selection, quota, and path instructions, with a discoverable guide link that does not alter the login interface.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.17)</summary>
 
 <a id="release-0-3-66-17"></a>
 
@@ -102,7 +110,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.18` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.19` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -111,12 +119,14 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.18 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.19 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
+
+The production image uses a clean Debian runtime with the Node executable, production dependencies and current build output. It excludes old release layers, build tools, npm, Yarn and SQLite build intermediates, while retaining FFmpeg software codecs for video poster extraction and data-directory permission setup. Desktop GPU drivers are excluded.
 
 `APP_SOURCE_DIR` must point to the source root containing `package.json`, `server/`, and `deploy/`. The standard [Dockerfile](deploy/Dockerfile) installs dependencies and builds the application inside Docker. [Dockerfile.1panel](deploy/Dockerfile.1panel) requires an existing Linux dependency cache; use the standard Dockerfile for a clean source checkout.
 

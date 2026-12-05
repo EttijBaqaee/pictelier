@@ -4,20 +4,40 @@ WORKDIR /app
 ENV VITE_DEFAULT_API_URL=__VITE_DEFAULT_API_URL_PLACEHOLDER__
 COPY . .
 RUN npm run build:web && npm run build:server
-RUN npm --prefix server prune --omit=dev --ignore-scripts --no-audit --no-fund
+RUN npm --prefix server prune --omit=dev --ignore-scripts --no-audit --no-fund \
+  && node deploy/prune-runtime-deps.mjs /app/server/node_modules
 
-FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d AS production
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS media-runtime
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+COPY deploy/collect-ffmpeg-runtime.sh /tmp/collect-ffmpeg-runtime.sh
+RUN sh /tmp/collect-ffmpeg-runtime.sh /opt/ffmpeg
+
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS production
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
 WORKDIR /app
 ENV NODE_ENV=production PORT=8787 HOST=0.0.0.0 DATA_DIR=/app/data WEB_DIST_DIR=/app/dist
 ENV MALLOC_ARENA_MAX=2
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg util-linux && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates util-linux libstdc++6 libatomic1 tzdata \
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* \
+  && groupadd --gid 1000 node \
+  && useradd --uid 1000 --gid node --shell /bin/sh --create-home node
+COPY --from=media-runtime /opt/ffmpeg /opt/ffmpeg
+COPY deploy/ffmpeg-runtime.sh /usr/local/bin/ffmpeg
+RUN chmod 755 /usr/local/bin/ffmpeg && ln -s ffmpeg /usr/local/bin/ffprobe
 COPY --from=build /app/server/package.json /app/server/package.json
 COPY --from=build /app/server/node_modules /app/server/node_modules
 COPY --from=build /app/server/dist /app/server/dist
 COPY --from=build /app/dist /app/dist
 COPY --from=build /app/LICENSE /app/NOTICE /app/
-RUN mkdir -p /app/data && chown node:node /app/data
-LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.18" org.opencontainers.image.licenses="AGPL-3.0-only"
+RUN mkdir -p /app/data && chown node:node /app/data \
+  && node -e "new(require('/app/server/node_modules/better-sqlite3'))(':memory:').exec('SELECT 1'); require('/app/server/node_modules/sharp')" \
+  && ffmpeg -version >/dev/null && ffprobe -version >/dev/null
+LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.19" org.opencontainers.image.licenses="AGPL-3.0-only"
 COPY --chmod=755 deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 VOLUME ["/app/data"]
 EXPOSE 8787

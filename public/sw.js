@@ -2,12 +2,13 @@ const SCRIPT_PARAMS = new URL(self.location.href).searchParams
 const VERSION = SCRIPT_PARAMS.get('v') || 'dev'
 const CACHE_PREFIX = 'pictelier-public-v2'
 const BASE_PATH = new URL(self.registration.scope).pathname.replace(/\/$/, '')
-const CACHE_NAME = `${CACHE_PREFIX}-${encodeURIComponent(BASE_PATH)}-${VERSION}`
+const CACHE_NAME = `${CACHE_PREFIX}-${encodeURIComponent(BASE_PATH)}-${VERSION}-icons-v1`
 const API_BASE_PATH = SCRIPT_PARAMS.get('api') ?? BASE_PATH
 const MEDIA_BASE_PATH = SCRIPT_PARAMS.get('media') ?? BASE_PATH
 const HEALTH_BASE_PATH = SCRIPT_PARAMS.get('health') ?? BASE_PATH
 const ASSETS_BASE_PATH = SCRIPT_PARAMS.get('assets') ?? BASE_PATH
-const APP_SHELL = ['./manifest.webmanifest', './pwa-icon.svg']
+const PUBLIC_FILES = ['manifest.webmanifest', 'pwa-icon.svg', 'favicon.ico', 'apple-touch-icon.png', 'pwa-icon-192.png', 'pwa-icon-512.png', 'pwa-icon-maskable-512.png']
+const APP_SHELL = PUBLIC_FILES.map((name) => `./${name}`)
 
 function isProtected(url) {
   return url.pathname === `${API_BASE_PATH}/api` || url.pathname.startsWith(`${API_BASE_PATH}/api/`)
@@ -17,7 +18,7 @@ function isProtected(url) {
 }
 function isPublicAsset(url) {
   return url.pathname.startsWith(`${ASSETS_BASE_PATH}/assets/`)
-    || ['manifest.webmanifest', 'pwa-icon.svg', 'favicon.svg'].some((name) => url.pathname === `${BASE_PATH}/${name}`)
+    || PUBLIC_FILES.some((name) => url.pathname === `${BASE_PATH}/${name}`)
 }
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)))

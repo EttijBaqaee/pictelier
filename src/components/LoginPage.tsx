@@ -47,7 +47,7 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="safe-area-x relative flex min-h-screen items-center justify-center bg-gray-50 px-4 py-10 dark:bg-gray-950">
+    <main className="safe-area-x relative flex min-h-screen flex-col items-center justify-center gap-4 bg-gray-50 px-4 py-20 dark:bg-gray-950">
       <a href={appUrl('/agent.md')} hidden aria-hidden="true" tabIndex={-1}>Pictelier AI scripting guide</a>
       <div className="absolute right-5 top-5"><AppearanceControls /></div>
       <section className="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-5 shadow-xl dark:border-white/[0.08] dark:bg-gray-900">
@@ -124,6 +124,7 @@ export default function LoginPage() {
           </button>
         </form>
       </section>
+      <p className="text-center text-xs font-medium tabular-nums text-gray-500 dark:text-gray-400">v{__APP_VERSION__}</p>
     </main>
   )
 }

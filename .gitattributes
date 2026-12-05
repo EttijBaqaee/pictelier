@@ -6,3 +6,5 @@
 scripts/verify* export-ignore
 vitest.config.* export-ignore
 deploy/*.sh text eol=lf
+deploy/*.mjs text eol=lf
+.gitattributes text eol=lf

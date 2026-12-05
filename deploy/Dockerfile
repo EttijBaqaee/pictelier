@@ -33,10 +33,25 @@ FROM server-deps-base AS server-prod-deps
 
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY deploy/prune-runtime-deps.mjs /tmp/prune-runtime-deps.mjs
+RUN npm ci --omit=dev \
+  && node /tmp/prune-runtime-deps.mjs /app/server/node_modules \
+  && npm cache clean --force
 
 
-FROM node:22-bookworm-slim AS production
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS media-runtime
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+COPY deploy/collect-ffmpeg-runtime.sh /tmp/collect-ffmpeg-runtime.sh
+RUN sh /tmp/collect-ffmpeg-runtime.sh /opt/ffmpeg
+
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS production
+
+# Copy only the Node runtime; npm, Yarn and compiler headers stay in build stages.
+COPY --from=web-build /usr/local/bin/node /usr/local/bin/node
+COPY --from=web-build /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
 
 WORKDIR /app
 ENV NODE_ENV=production
@@ -47,17 +62,24 @@ ENV WEB_DIST_DIR=/app/dist
 ENV MALLOC_ARENA_MAX=2
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg util-linux \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends ca-certificates util-linux libstdc++6 libatomic1 tzdata \
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* \
+  && groupadd --gid 1000 node \
+  && useradd --uid 1000 --gid node --shell /bin/sh --create-home node
 
+COPY --from=media-runtime /opt/ffmpeg /opt/ffmpeg
+COPY deploy/ffmpeg-runtime.sh /usr/local/bin/ffmpeg
+RUN chmod 755 /usr/local/bin/ffmpeg && ln -s ffmpeg /usr/local/bin/ffprobe
 COPY --from=server-prod-deps /app/server/node_modules /app/server/node_modules
 COPY --from=server-build /app/server/dist /app/server/dist
 COPY --from=server-build /app/server/package.json /app/server/package.json
 COPY --from=web-build /app/dist /app/dist
 COPY LICENSE NOTICE /app/
-LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.18" org.opencontainers.image.licenses="AGPL-3.0-only"
+LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.19" org.opencontainers.image.licenses="AGPL-3.0-only"
 
-RUN mkdir -p /app/data && chown node:node /app/data
+RUN mkdir -p /app/data && chown node:node /app/data \
+  && node -e "new(require('/app/server/node_modules/better-sqlite3'))(':memory:').exec('SELECT 1'); require('/app/server/node_modules/sharp')" \
+  && ffmpeg -version >/dev/null && ffprobe -version >/dev/null
 COPY --chmod=755 deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/app/data"]
