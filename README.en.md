@@ -82,7 +82,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
   <img src="asset/设置界面-en.png" alt="Server data management" width="100%" />
 </p>
 
-Interface preview with demonstration data for the server-hosted gallery and data management.
+Interface preview (0.3.66.19) with demonstration data for the server-hosted gallery and data management, including the new Pictelier icon.
 
 <a id="section-2"></a>
 
