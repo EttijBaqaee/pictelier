@@ -80,8 +80,8 @@
 ## 界面预览
 
 <p align="center">
-  <img src="asset/主界面.png" alt="服务器图库与任务管理" width="100%" />
-  <img src="asset/设置界面.png" alt="服务器数据管理" width="100%" />
+  <img src="asset/preview-home-0.3.66.19.png" alt="服务器图库与任务管理" width="100%" />
+  <img src="asset/preview-settings-0.3.66.19.png" alt="服务器数据管理" width="100%" />
 </p>
 
 界面预览（0.3.66.19）：使用演示数据展示服务器图库和数据管理，包含新版图标。
