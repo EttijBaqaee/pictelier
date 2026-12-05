@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="36" height="36" align="middle" /> Pictelier · 0.3.66.19
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.19
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
