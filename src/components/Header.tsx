@@ -2,6 +2,7 @@ import { t } from '../lib/i18n'
 import { useEffect, useState } from 'react'
 import { logout, useStore } from '../store'
 import AppearanceControls from './AppearanceControls'
+import { appUrl } from '../lib/appUrl'
 import { useVersionCheck } from '../hooks/useVersionCheck'
 import { fetchAdminBackendReminders } from '../lib/backendSettings'
 import { hasUnreadCompletedReminders, REMINDER_COMPLETED_STATE_CHANGED_EVENT } from '../lib/announcement'
@@ -79,14 +80,15 @@ export default function Header({ onOpenAnnouncements }: { onOpenAnnouncements: (
     <header className="safe-area-top glass-surface sticky top-0 z-40 border-b border-gray-200 dark:border-white/[0.08]">
       <div className="safe-area-x safe-header-inner max-w-7xl mx-auto flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-start gap-1">
-          <h1 className="min-w-0 truncate text-lg font-bold tracking-tight">
+          <h1 className="min-w-0 text-lg font-bold tracking-tight">
             <a
               href="https://github.com/EttijBaqaee/pictelier"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-gray-800 dark:text-gray-100 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+              className="flex min-w-0 items-center gap-2 text-gray-800 dark:text-gray-100 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
             >
-              {t("绘坊 · Pictelier")}
+              <img src={appUrl('/pwa-icon.svg')} alt="" aria-hidden="true" width={24} height={24} className="h-6 w-6 shrink-0" />
+              <span className="truncate">{t("绘坊 · Pictelier")}</span>
             </a>
           </h1>
           {hasUpdate && latestRelease ? (

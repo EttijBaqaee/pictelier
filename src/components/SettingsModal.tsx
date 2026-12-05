@@ -1,4 +1,5 @@
 import ImageExtensionSettings from './ImageExtensionSettings'
+import { appUrl } from '../lib/appUrl'
 import AppearanceControls, { AppearancePreferences } from './AppearanceControls'
 import { t, getLocale, getLocaleTag } from '../lib/i18n'
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
@@ -2645,20 +2646,23 @@ const hasUnreadEndedReminders = useMemo(
         onClick={() => setShowSettings(false)}
       />
       <div ref={settingsPanelRef} className="glass-surface-strong relative z-10 flex h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-white/50 shadow-2xl ring-1 ring-black/5 animate-modal-in dark:border-white/[0.08] dark:ring-white/10">
-        <div className="flex items-center justify-between gap-4 border-b border-gray-100 px-5 py-4 dark:border-white/[0.08]">
-          <h3 className="text-base font-semibold text-gray-800 dark:text-gray-100">{t("设置")}</h3>
-          <div className="flex items-center gap-1 sm:gap-3">
+        <div className="flex items-center justify-between gap-1 border-b border-gray-100 px-3 py-4 max-[359px]:gap-0 max-[359px]:px-2 sm:gap-4 sm:px-5 dark:border-white/[0.08]">
+          <h3 className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-semibold max-[359px]:gap-1 max-[359px]:text-xs sm:gap-2 sm:text-base text-gray-800 dark:text-gray-100">
+            <img src={appUrl('/pwa-icon.svg')} alt="" aria-hidden="true" width={24} height={24} className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
+            <span>{t("设置")}</span>
+          </h3>
+          <div className="flex shrink-0 items-center max-[359px]:[&_button]:min-w-6 max-[359px]:[&_button]:px-1 max-[359px]:[&_button]:text-[10px] sm:gap-3">
             <AppearanceControls compact />
             <button
               type="button"
               onClick={() => setShowHelp(true)}
-              className="rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-500 transition hover:bg-gray-200 hover:text-gray-700 dark:bg-white/[0.06] dark:text-gray-300 dark:hover:bg-white/[0.1]"
+              className="whitespace-nowrap rounded-lg bg-gray-100 px-1.5 py-1 text-[10px] font-medium sm:px-2.5 sm:text-xs text-gray-500 transition hover:bg-gray-200 hover:text-gray-700 dark:bg-white/[0.06] dark:text-gray-300 dark:hover:bg-white/[0.1]"
             >
               {t("操作指南")}</button>
-            <span className="text-xs font-mono text-gray-400 dark:text-gray-500 select-none">v{__APP_VERSION__}</span>
+            <span className="select-none font-mono text-[10px] text-gray-400 sm:text-xs dark:text-gray-500">v{__APP_VERSION__}</span>
             <button
               onClick={() => setShowSettings(false)}
-              className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-white/[0.06] dark:hover:text-gray-200"
+              className="rounded-full p-0.5 text-gray-400 transition sm:p-1 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-white/[0.06] dark:hover:text-gray-200"
               aria-label={t("关闭")}
             >
               <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
