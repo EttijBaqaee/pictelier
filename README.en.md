@@ -25,7 +25,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 - **Pictelier icons:** show an original framed P mark beside the login, home, and settings titles, with narrow-screen layouts, multi-size ICO and SVG favicons, PNG home-screen icons, and a maskable PWA icon.
 - **Login version:** display the current version below the login card. It updates with the project version and works in both languages and themes.
-- **Smaller image:** assemble a clean runtime without old patch layers, package managers, or SQLite build intermediates. Include only the FFmpeg runtime and software codec libraries needed for video posters. The image is approximately 757 MB and the offline archive 207 MB, about 40% and 37% smaller than 0.3.66.18.
+- **Smaller image:** assemble a clean runtime without old patch layers, package managers, or SQLite build intermediates. Include only the FFmpeg runtime and software codec libraries needed for video posters. The image is approximately 759 MB and the offline archive 208 MB, about 40% and 37% smaller than 0.3.66.18.
 
 <details>
 <summary>Previous release notes (0.3.66.15–0.3.66.18)</summary>
