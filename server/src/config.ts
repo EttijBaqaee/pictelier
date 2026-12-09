@@ -1,26 +1,29 @@
 import path from 'node:path'
 import { z } from 'zod'
+import { pauseForCredentialConfiguration } from './startupConfiguration.js'
 
 // Check raw credentials before schema parsing or opening the database. Changing
 // APP_SECRET silently would make existing encrypted data unreadable.
-const credentialsWithWhitespace = (['APP_SECRET', 'ADMIN_PASSWORD'] as const)
-  .filter((name) => /\s/u.test(process.env[name] ?? ''))
-
-if (credentialsWithWhitespace.length) {
-  const reportConfigurationError = () => {
-    console.error(`[Pictelier] CONFIG_ERROR: ${credentialsWithWhitespace.join(', ')} contains whitespace. Application startup is paused; the container remains running. Correct the Compose environment and recreate the container. Do not change an existing APP_SECRET without migrating encrypted data.`)
-  }
-  reportConfigurationError()
-  // Keep storage, routes and task workers uninitialized. Explicit signal handlers
-  // also allow Node running as container PID 1 to stop without Docker killing it.
-  await new Promise<never>(() => {
-    const timer = setInterval(reportConfigurationError, 60_000)
-    const stop = () => {
-      clearInterval(timer)
-      process.exit(0)
+const credentialConfigurationErrors = (['APP_SECRET', 'ADMIN_PASSWORD'] as const)
+  .flatMap((name) => {
+    const value = process.env[name]
+    if (!value) return [{ en: `${name} is not set or is empty`, zh: `${name} 未设置或为空` }]
+    const errors: { en: string; zh: string }[] = []
+    if (/\s/u.test(value)) {
+      errors.push({ en: `${name} contains whitespace`, zh: `${name} 含有空白字符` })
     }
-    process.once('SIGTERM', stop)
-    process.once('SIGINT', stop)
+    if (value.length < 8) {
+      errors.push({ en: `${name} must contain at least 8 characters`, zh: `${name} 长度不足 8 个字符` })
+    }
+    return errors
+  })
+
+if (credentialConfigurationErrors.length) {
+  await pauseForCredentialConfiguration(credentialConfigurationErrors, {
+    host: process.env.HOST ?? '0.0.0.0',
+    port: Number(process.env.PORT ?? 8787),
+    basePath: normalizeBasePath(process.env.APP_BASE_PATH ?? ''),
+    webDistDir: path.resolve(process.env.WEB_DIST_DIR ?? path.join(process.cwd(), '..', 'dist')),
   })
 }
 
@@ -38,8 +41,8 @@ const envSchema = z.object({
   HOST: z.string().default('0.0.0.0'),
   DATA_DIR: z.string().optional(),
   WEB_DIST_DIR: z.string().optional(),
-  APP_SECRET: z.string().min(16).default('change-this-secret-in-production'),
-  ADMIN_PASSWORD: z.string().optional(),
+  APP_SECRET: z.string().min(8),
+  ADMIN_PASSWORD: z.string().min(8),
   CORS_ORIGIN: z.string().default('*'),
   ACCESS_LOG_VERBOSE: z.coerce.boolean().default(false),
   ACCESS_LOG_MEDIA_ONLY: z.coerce.boolean().default(false),
@@ -112,7 +115,7 @@ export const appConfig = {
   outputsDir: path.join(dataDir, 'media', 'outputs'),
   thumbsDir: path.join(dataDir, 'media', 'thumbs'),
   appSecret: parsed.APP_SECRET,
-  adminPassword: parsed.ADMIN_PASSWORD ?? '',
+  adminPassword: parsed.ADMIN_PASSWORD,
   corsOrigin: parsed.CORS_ORIGIN,
   accessLogVerbose: parsed.ACCESS_LOG_VERBOSE,
   accessLogMediaOnly: parsed.ACCESS_LOG_MEDIA_ONLY,

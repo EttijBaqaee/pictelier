@@ -66,9 +66,10 @@ export default function LoginPage() {
             type="button"
             onClick={() => canUseCode && setMode('code')}
             disabled={!canUseCode}
+            aria-pressed={mode === 'code'}
             className={`rounded-lg px-3 py-2 text-sm transition ${
               mode === 'code'
-                ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-300'
+                ? 'bg-white text-blue-600 shadow-sm ring-2 ring-inset ring-blue-500 dark:bg-gray-800 dark:text-blue-300 dark:ring-blue-400'
                 : 'text-gray-500 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-400'
             }`}
           >
@@ -76,9 +77,10 @@ export default function LoginPage() {
           <button
             type="button"
             onClick={() => setMode('admin')}
+            aria-pressed={mode === 'admin'}
             className={`rounded-lg px-3 py-2 text-sm transition ${
               mode === 'admin'
-                ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-300'
+                ? 'bg-white text-blue-600 shadow-sm ring-2 ring-inset ring-blue-500 dark:bg-gray-800 dark:text-blue-300 dark:ring-blue-400'
                 : 'text-gray-500 dark:text-gray-400'
             }`}
           >

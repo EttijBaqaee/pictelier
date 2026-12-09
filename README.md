@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.19
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.20
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
@@ -13,11 +13,26 @@
 
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-19) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-20) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
 - **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
+
+<a id="release-0-3-66-20"></a>
+
+## 0.3.66.20 更新说明
+
+- **凭据配置校验**：移除固定默认密钥；`APP_SECRET`、`ADMIN_PASSWORD` 均为必填，至少 8 个字符且不得含空白。不合格时暂停业务初始化、保持容器运行，并每分钟输出不包含凭据值的中英双语错误。
+- **临时配置提示页**：凭据不合格时，原访问地址显示项目风格的中英双语提示、具体原因和修正步骤，支持明暗主题与手机布局。提示页不开放登录、配置修改或任务接口，健康检查仍返回失败。
+- **登录选中描边**：“使用码／管理员”当前选中项增加蓝色圆角描边，切换时同步更新，提升明暗主题下的辨识度。
+- **运行镜像清理**：进一步裁剪生产依赖中的类型声明、源码映射、开发样例和已编译依赖的开发源码；保留运行代码、媒体处理能力和许可证，并按 SHA-256 比对省略基础运行层已有的同版本 FFmpeg 共享库副本。Linux amd64 实测镜像约 703 MB，较 0.3.66.19 的约 759 MB 减少约 7.4%。
+
+> [!CAUTION]
+> 升级前检查两项凭据。旧凭据缺失、为空、少于 8 个字符或含空白时，本版将显示配置提示页并暂停业务。已有 `APP_SECRET` 不可直接更换，须先迁移加密数据；正常升级继续保留原密钥和数据目录。
+
+<details>
+<summary>历史版本更新说明（0.3.66.15–0.3.66.19）</summary>
 
 <a id="release-0-3-66-19"></a>
 
@@ -26,9 +41,6 @@
 - **Pictelier 图标**：登录页、主页和设置页标题旁显示独立设计的画框 P 图标；浏览器标签页提供多尺寸 ICO 与 SVG，手机主屏幕和 PWA 提供 PNG 与自适应裁切图标，并适配手机窄屏布局。
 - **登录页版本号**：在登录框正下方居中显示当前版本，随项目版本自动更新，支持中英文和明暗主题。
 - **镜像精简**：从干净运行层组装，移除旧补丁层、包管理工具和 SQLite 编译残留；仅打包视频封面所需的 FFmpeg 运行文件与软件编解码库。镜像约 759 MB，离线压缩包约 208 MB，相比 0.3.66.18 分别减少约 40% 和 37%。
-
-<details>
-<summary>历史版本更新说明（0.3.66.15–0.3.66.18）</summary>
 
 <a id="release-0-3-66-18"></a>
 
@@ -93,12 +105,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.19
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.20
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.19`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.20`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -111,12 +123,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.19 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.20 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.19 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.19) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.20 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.20) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 生产镜像使用干净的 Debian 运行层，仅携带 Node 运行程序、生产依赖与当前构建产物，不叠加旧版本补丁；构建工具、npm、Yarn 和 SQLite 编译中间文件不会进入最终镜像。FFmpeg 保留视频封面提取所需的软件编解码库，不携带桌面 GPU 驱动；数据目录权限初始化功能保留。
 
@@ -139,7 +151,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.19
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.20
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -176,10 +188,10 @@ services:
       HOST: "0.0.0.0"
       DATA_DIR: /app/data
       WEB_DIST_DIR: /app/dist
-      # 必填：不含空白的固定随机密钥，至少 16 字符，建议 32 字符以上；升级继续使用原值。
+      # 必填：不含空白的固定随机密钥，至少 8 字符，建议 32 字符以上；升级继续使用原值。
       # 可执行 openssl rand -hex 32 生成；填入 .env 或 1Panel 环境变量，勿提交到仓库。
       APP_SECRET: "${APP_SECRET:?Set APP_SECRET in .env}"
-      # 必填：不含空白的应用管理员密码，与服务器和 1Panel 密码无关。
+      # 必填：不含空白且至少 8 字符的应用管理员密码，与服务器和 1Panel 密码无关。
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
       # 可选：跨域允许来源，默认 *；限定时填写完整协议、域名和端口，不含路径前缀。
       CORS_ORIGIN: "${CORS_ORIGIN:-*}"
@@ -266,7 +278,7 @@ UPLOAD_MAX_FILE_MB=32
 UPLOAD_MAX_TOTAL_MB=128
 ```
 
-`APP_SECRET` 和 `ADMIN_PASSWORD` 均不得含空白。发现空白时，容器保持运行并输出配置错误，但应用不会启动；修正后需重新创建容器。登录表单仅在提交时删除输入中的全部空白。
+`APP_SECRET` 和 `ADMIN_PASSWORD` 均为必填，至少 8 个字符且不得含空白，应用不提供默认密钥或默认管理员密码。任一变量未设置、为空、少于 8 个字符或含空白时，应用暂停业务启动，容器保持运行并在原访问地址显示临时配置提示页，健康检查仍失败；每分钟输出中英双语配置错误，日志和页面均不包含凭据值；修正后需重新创建容器。官方编排模板会提前阻止未填写必填变量的部署。登录表单仅在提交时删除输入中的全部空白。
 
 可用 `openssl rand -hex 32` 生成 `APP_SECRET`。请妥善保管 `.env` 和数据目录；会话签名及供应商密钥加密依赖 `APP_SECRET`。
 
@@ -316,7 +328,7 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.19`。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.20`。
 4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。六项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
@@ -326,7 +338,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.19
+image: pictelier:0.3.66.20
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -363,7 +375,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.19`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.20`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
@@ -714,17 +726,17 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.19-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.20-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-docker load -i pictelier-0.3.66.19-amd64.tar.gz
+docker load -i pictelier-0.3.66.20-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.19
+image: pictelier:0.3.66.20
 pull_policy: never
 ```
 

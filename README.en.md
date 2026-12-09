@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.19
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.20
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,26 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-19) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-20) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-20"></a>
+
+## What changes in 0.3.66.20
+
+- **Credential validation:** remove the fixed default secret. Both `APP_SECRET` and `ADMIN_PASSWORD` are required, must contain at least 8 characters, and cannot contain whitespace. Invalid credentials pause business initialization while the container keeps running, with bilingual errors every minute that never include credential values.
+- **Temporary configuration page:** invalid credentials display a bilingual page at the usual address, with the Pictelier appearance, specific problems, correction steps, light/dark themes, and mobile layouts. Login, configuration writes, and task APIs stay unavailable; health checks continue to fail.
+- **Selected login outline:** the active Access code / Administrator option has a blue rounded outline that follows the selection and improves visibility in both themes.
+- **Runtime image cleanup:** remove type declarations, source maps, development fixtures, and redundant TypeScript sources from production dependencies while retaining runtime code, media capabilities, and license notices. SHA-256 comparisons also avoid duplicate FFmpeg libraries already supplied by the runtime base. The Linux amd64 image measures about 703 MB, down 7.4% from about 759 MB in 0.3.66.19.
+
+> [!CAUTION]
+> Check both credentials before upgrading. Missing, empty, short (under 8 characters), or whitespace-containing values pause business startup and show the configuration page. Do not directly replace an existing `APP_SECRET`; migrate encrypted data first. Keep the original secret and data directory during a normal upgrade.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.19)</summary>
 
 <a id="release-0-3-66-19"></a>
 
@@ -26,9 +41,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Pictelier icons:** show an original framed P mark beside the login, home, and settings titles, with narrow-screen layouts, multi-size ICO and SVG favicons, PNG home-screen icons, and a maskable PWA icon.
 - **Login version:** display the current version below the login card. It updates with the project version and works in both languages and themes.
 - **Smaller image:** assemble a clean runtime without old patch layers, package managers, or SQLite build intermediates. Include only the FFmpeg runtime and software codec libraries needed for video posters. The image is approximately 759 MB and the offline archive 208 MB, about 40% and 37% smaller than 0.3.66.18.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.18)</summary>
 
 <a id="release-0-3-66-18"></a>
 
@@ -110,7 +122,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.19` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.20` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -119,7 +131,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.19 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.20 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -242,8 +254,8 @@ The application automatically checks historical input images at startup and afte
 
 | Variable | Meaning |
 | --- | --- |
-| `APP_SECRET` | Stable signing/encryption secret without whitespace, at least 16 characters; 32+ recommended |
-| `ADMIN_PASSWORD` | Web administrator login password without whitespace |
+| `APP_SECRET` | Required stable signing/encryption secret without whitespace, at least 8 characters; 32+ random characters recommended |
+| `ADMIN_PASSWORD` | Required web administrator login password without whitespace, at least 8 characters |
 | `APP_DATA_DIR` | Host persistence directory used by Compose |
 | `APP_PORT` | Host port, default 8787 |
 | `PORT` / `HOST` | Container listener, default 8787 / 0.0.0.0 |
@@ -257,6 +269,8 @@ The application automatically checks historical input images at startup and afte
 | `UPSTREAM_API_MODE` | Initial mode, default `images` |
 | `UPSTREAM_TIMEOUT_SECONDS` | Initial provider timeout, default 300 seconds |
 | `UPSTREAM_CODEX_CLI` | Optional initial compatibility flag, default false |
+
+Neither credential has an application default. If either is missing, empty, shorter than 8 characters, or contains whitespace, business startup pauses while the container stays running and serves a temporary configuration page at the usual address; health checks still fail. Bilingual Chinese/English errors repeat every minute, without exposing credential values in logs or on the page. Correct the environment and recreate the container. The official Compose template rejects missing required variables before container creation.
 
 Provider initialization applies when no default profile exists. For saved profiles, change the settings in the application. The path and trusted-proxy variables are described above.
 

@@ -16,3 +16,24 @@ for (const item of await readdir(path.join(sqlite, 'build'))) {
 for (const item of await readdir(release)) {
   if (item !== 'better_sqlite3.node') await rm(path.join(release, item), { recursive: true, force: true })
 }
+
+// Runtime packages keep JavaScript, native binaries, package metadata and license
+// notices. Type declarations, source maps and package development fixtures are
+// not loaded by the production server. Do not remove generic src/lib folders:
+// several packages use those directories as their actual JavaScript entrypoints.
+const developmentDirectories = new Set(['test', 'tests', '__tests__', 'benchmark', 'benchmarks', 'example', 'examples', '.github', '.nyc_output', 'coverage'])
+async function pruneDevelopmentFiles(directory) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue
+    const target = path.join(directory, entry.name)
+    if (entry.isDirectory()) {
+      if (developmentDirectories.has(entry.name)) await rm(target, { recursive: true, force: true })
+      else await pruneDevelopmentFiles(target)
+    } else if (entry.isFile() && (/\.d\.(?:c|m)?ts$|\.map$/i.test(entry.name) || /^(?:changelog|history|contributing)(?:\.|$)/i.test(entry.name))) {
+      await rm(target)
+    }
+  }
+}
+await pruneDevelopmentFiles(modules)
+// Zod ships compiled entrypoints alongside its TypeScript development sources.
+await rm(path.join(modules, 'zod', 'src'), { recursive: true, force: true })
