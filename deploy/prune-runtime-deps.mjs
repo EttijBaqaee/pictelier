@@ -1,4 +1,5 @@
 import { access, readdir, realpath, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 
 // Keep the SQLite runtime binding and JavaScript loader, not its build inputs.
@@ -54,5 +55,14 @@ async function pruneDevelopmentFiles(directory) {
   }
 }
 await pruneDevelopmentFiles(modules)
+// This image uses the verified native Sharp binding. The locked dependency tree
+// uses these optional helpers only for its unused WASM fallback.
+const require = createRequire(path.join(modules, 'sharp', 'package.json'))
+const sharpPlatform = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime
+  ? 'linuxmusl' : process.platform
+require(`@img/sharp-${sharpPlatform}-${process.arch}/sharp.node`)
+for (const name of ['@img/sharp-wasm32', '@emnapi/runtime', 'tslib']) {
+  await rm(path.join(modules, name), { recursive: true, force: true })
+}
 // Zod ships compiled entrypoints alongside its TypeScript development sources.
 await rm(path.join(modules, 'zod', 'src'), { recursive: true, force: true })

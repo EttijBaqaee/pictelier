@@ -28,7 +28,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Red paused status:** the startup-paused badge uses red text and a soft red background in both themes. The bilingual reminder to retain the original secret remains bold red.
 - **Provider setup guidance:** all provider initialization variables remain optional and are not recommended for normal setup. Complete deployment, sign in with the administrator password, and add or manage providers in the web UI.
 - **Dependency updates:** update the Node.js 22 runtime, Vite, TypeScript, Fastify plugins, SQLite driver, and HTTP dependencies while retaining Tailwind CSS 3 theme compatibility.
-- **Runtime image cleanup:** support the updated SQLite prebuild layout, retain only the target-platform binding, and continue removing build remnants and development files.
+- **Runtime image cleanup:** support the updated SQLite prebuild layout, retain only the target-platform binding, remove the unused Sharp WASM fallback dependencies, and continue removing build remnants and development files.
 
 > [!CAUTION]
 > Keep the original data directory and `APP_SECRET` when upgrading. Startup also pauses if a correctly formatted secret cannot decrypt stored data. Do not replace the original secret or delete the database.
