@@ -5,16 +5,35 @@ import path from 'node:path'
 const modules = await realpath(process.argv[2])
 const sqlite = await realpath(path.join(modules, 'better-sqlite3'))
 if (!sqlite.startsWith(`${modules}${path.sep}`)) throw new Error('SQLite is outside node_modules')
-const release = path.join(sqlite, 'build', 'Release')
-await access(path.join(release, 'better_sqlite3.node'))
+const prebuilds = path.join(sqlite, 'prebuilds')
+let hasPrebuilds = true
+try {
+  await access(prebuilds)
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+  hasPrebuilds = false
+}
+if (hasPrebuilds) {
+  const platform = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime
+    ? 'linuxmusl' : process.platform
+  const binding = `${platform}-${process.arch}.node`
+  await access(path.join(prebuilds, binding))
+  for (const name of await readdir(prebuilds)) {
+    if (name !== binding) await rm(path.join(prebuilds, name), { recursive: true, force: true })
+  }
+  await rm(path.join(sqlite, 'build'), { recursive: true, force: true })
+} else {
+  const release = path.join(sqlite, 'build', 'Release')
+  await access(path.join(release, 'better_sqlite3.node'))
+  for (const item of await readdir(path.join(sqlite, 'build'))) {
+    if (item !== 'Release') await rm(path.join(sqlite, 'build', item), { recursive: true, force: true })
+  }
+  for (const item of await readdir(release)) {
+    if (item !== 'better_sqlite3.node') await rm(path.join(release, item), { recursive: true, force: true })
+  }
+}
 for (const name of ['deps', 'src', 'binding.gyp']) {
   await rm(path.join(sqlite, name), { recursive: true, force: true })
-}
-for (const item of await readdir(path.join(sqlite, 'build'))) {
-  if (item !== 'Release') await rm(path.join(sqlite, 'build', item), { recursive: true, force: true })
-}
-for (const item of await readdir(release)) {
-  if (item !== 'better_sqlite3.node') await rm(path.join(release, item), { recursive: true, force: true })
 }
 
 // Runtime packages keep JavaScript, native binaries, package metadata and license

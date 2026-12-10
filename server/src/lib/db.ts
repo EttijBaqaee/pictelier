@@ -537,9 +537,14 @@ export class AppDatabase {
   constructor(dbPath: string) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true })
     this.sqlite = new Database(dbPath)
-    this.sqlite.pragma('journal_mode = WAL')
-    this.sqlite.pragma('foreign_keys = ON')
-    this.migrate()
+    try {
+      this.sqlite.pragma('journal_mode = WAL')
+      this.sqlite.pragma('foreign_keys = ON')
+      this.migrate()
+    } catch (error) {
+      this.sqlite.close()
+      throw error
+    }
   }
 
   private migrate() {

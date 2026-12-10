@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { z } from 'zod'
-import { pauseForCredentialConfiguration } from './startupConfiguration.js'
+import { pauseForStartupFailure } from './startupConfiguration.js'
 
 // Check raw credentials before schema parsing or opening the database. Changing
 // APP_SECRET silently would make existing encrypted data unreadable.
@@ -19,7 +19,7 @@ const credentialConfigurationErrors = (['APP_SECRET', 'ADMIN_PASSWORD'] as const
   })
 
 if (credentialConfigurationErrors.length) {
-  await pauseForCredentialConfiguration(credentialConfigurationErrors, {
+  await pauseForStartupFailure(credentialConfigurationErrors, {
     host: process.env.HOST ?? '0.0.0.0',
     port: Number(process.env.PORT ?? 8787),
     basePath: normalizeBasePath(process.env.APP_BASE_PATH ?? ''),

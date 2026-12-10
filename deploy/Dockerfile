@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS web-build
+FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS web-build
 
 WORKDIR /app
 ENV VITE_DEFAULT_API_URL=__VITE_DEFAULT_API_URL_PLACEHOLDER__
@@ -10,7 +10,7 @@ COPY . .
 RUN npm run build:web
 
 
-FROM node:22-bookworm-slim AS server-deps-base
+FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS server-deps-base
 
 # Native SQLite dependencies can compile locally if prebuilt downloads fail.
 RUN apt-get update \
@@ -82,7 +82,7 @@ COPY --from=server-build /app/server/dist /app/server/dist
 COPY --from=server-build /app/server/package.json /app/server/package.json
 COPY --from=web-build /app/dist /app/dist
 COPY LICENSE NOTICE /app/
-LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.20" org.opencontainers.image.licenses="AGPL-3.0-only"
+LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.21" org.opencontainers.image.licenses="AGPL-3.0-only"
 
 RUN mkdir -p /app/data && chown node:node /app/data \
   && node -e "new(require('/app/server/node_modules/better-sqlite3'))(':memory:').exec('SELECT 1'); require('/app/server/node_modules/sharp')" \

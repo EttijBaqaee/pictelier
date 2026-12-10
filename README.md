@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.20
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.21
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
@@ -13,11 +13,28 @@
 
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-20) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-21) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
 - **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
+
+<a id="release-0-3-66-21"></a>
+
+## 0.3.66.21 更新说明
+
+- **数据库异常提醒**：凭据格式校验通过后，再检查数据库打开、完整性、结构初始化及启动检索。失败时暂停业务，在原地址显示具体原因与处理建议，并每分钟输出不含凭据或数据内容的中英双语日志。
+- **APP_SECRET 解密校验**：迁移数据库和恢复任务前，逐条验证已保存的供应商密钥及使用码。无法解密时显示专用提醒，说明原密钥不匹配或加密数据损坏的可能，并提示恢复原密钥或可信备份。
+- **红色暂停状态**：“启动已暂停”标签改为红色与淡红背景，适配明暗主题；保留原密钥的中英文提醒继续标红加粗。
+- **供应商配置建议**：供应商初始化编排参数全部可选，不推荐填写。建议完成部署后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。
+- **依赖更新**：更新 Node.js 22 运行时、Vite、TypeScript、Fastify 插件、SQLite 驱动和网络请求依赖；保留 Tailwind CSS 3 的现有主题兼容性。
+- **镜像裁剪适配**：适配新版 SQLite 驱动的预编译目录，生产镜像仅保留目标平台绑定，并继续清理编译残留和开发文件。
+
+> [!CAUTION]
+> 升级继续使用原数据目录和原 `APP_SECRET`。密钥格式合格但不能解密已有数据时，也会暂停启动；不要直接更换原密钥或删除数据库。
+
+<details>
+<summary>历史版本更新说明（0.3.66.15–0.3.66.20）</summary>
 
 <a id="release-0-3-66-20"></a>
 
@@ -30,9 +47,6 @@
 
 > [!CAUTION]
 > 升级前检查两项凭据。旧凭据缺失、为空、少于 8 个字符或含空白时，本版将显示配置提示页并暂停业务。已有 `APP_SECRET` 不可直接更换，须先迁移加密数据；正常升级继续保留原密钥和数据目录。
-
-<details>
-<summary>历史版本更新说明（0.3.66.15–0.3.66.19）</summary>
 
 <a id="release-0-3-66-19"></a>
 
@@ -105,12 +119,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.20
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.21
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.20`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.21`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -123,12 +137,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.20 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.21 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.20 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.20) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.21 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.21) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 生产镜像使用干净的 Debian 运行层，仅携带 Node 运行程序、生产依赖与当前构建产物，不叠加旧版本补丁；构建工具、npm、Yarn 和 SQLite 编译中间文件不会进入最终镜像。FFmpeg 保留视频封面提取所需的软件编解码库，不携带桌面 GPU 驱动；数据目录权限初始化功能保留。
 
@@ -151,7 +165,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.20
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.21
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -195,8 +209,10 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
       # 可选：跨域允许来源，默认 *；限定时填写完整协议、域名和端口，不含路径前缀。
       CORS_ORIGIN: "${CORS_ORIGIN:-*}"
-      # 以下供应商初始化参数全部可选；URL 和 KEY 同时填写才启用，也可留空后在网页中配置。
-      # 供应商 API 地址与密钥，按供应商的接入说明填写。
+      # 以下供应商初始化参数全部可选，不推荐填写。
+      # 推荐完成部署配置后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。
+      # 仅需通过环境变量预置供应商时填写；URL 和 KEY 同时填写才启用。
+      # 供应商 API 地址与密钥，可留空。
       UPSTREAM_API_URL: "${UPSTREAM_API_URL:-}"
       UPSTREAM_API_KEY: "${UPSTREAM_API_KEY:-}"
       # 可选：初始化模型名称，默认 gpt-image-2，按供应商支持的模型填写。
@@ -282,7 +298,9 @@ UPLOAD_MAX_TOTAL_MB=128
 
 可用 `openssl rand -hex 32` 生成 `APP_SECRET`。请妥善保管 `.env` 和数据目录；会话签名及供应商密钥加密依赖 `APP_SECRET`。
 
-`UPSTREAM_API_URL` / `UPSTREAM_API_KEY` 可留空，登录网页后配置供应商。可选初始化参数见 [`deploy/.env.example`](deploy/.env.example)。
+启动顺序为：先校验 `APP_SECRET` 和 `ADMIN_PASSWORD`，再只读打开已有数据库、校验完整性并验证全部已保存供应商密钥和使用码能否解密，随后初始化数据库结构、检查启动读取和任务检索，最后启动业务。数据库打开、完整性校验、解密、结构初始化或检索失败时，原访问地址显示对应的临时提示页和处理建议，业务与健康检查返回 HTTP 503，每分钟输出不含凭据或数据内容的中英双语错误。解密失败可能是密钥不匹配或加密数据损坏，应恢复原密钥或可信备份。请保留并备份原数据目录，修复后重新启动容器；不要直接删除数据库或更换原密钥。
+
+全部 `UPSTREAM_*` 供应商初始化参数均为可选，不推荐填写。推荐完成部署配置后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。仅需通过环境变量预置供应商时再填写，且 `UPSTREAM_API_URL` / `UPSTREAM_API_KEY` 须同时填写才启用；这些参数不会覆盖网页中已保存的默认供应商。可选初始化参数见 [`deploy/.env.example`](deploy/.env.example)。
 
 ### 参考图使用公网 URL
 
@@ -328,7 +346,7 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.20`。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.21`。
 4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。六项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
@@ -338,7 +356,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.20
+image: pictelier:0.3.66.21
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -375,7 +393,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.20`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.21`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
@@ -726,17 +744,16 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.20-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.21-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
-sha256sum -c SHA256SUMS --ignore-missing
-docker load -i pictelier-0.3.66.20-amd64.tar.gz
+docker load -i pictelier-0.3.66.21-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.20
+image: pictelier:0.3.66.21
 pull_policy: never
 ```
 

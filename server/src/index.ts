@@ -5,7 +5,8 @@ import cors from '@fastify/cors'
 import multipart from '@fastify/multipart'
 import fastifyStatic from '@fastify/static'
 import { appConfig } from './config.js'
-import { AppDatabase } from './lib/db.js'
+import type { AppDatabase } from './lib/db.js'
+import { initializeStartupDatabase } from './startupDatabase.js'
 import { encryptText } from './lib/crypto.js'
 import { TaskEventBus } from './lib/eventBus.js'
 import { getBackupJobState, getMaintenanceMessage } from './lib/maintenance.js'
@@ -36,6 +37,11 @@ const app = Fastify({
   bodyLimit: 4 * 1024 * 1024 * 1024,
 })
 
+// Importing appConfig completes both credential checks first. Database checks
+// must finish before media maintenance, task workers, routes, or recovery start.
+app.decorate('config', appConfig)
+app.decorate('db', await initializeStartupDatabase(appConfig))
+
 for (const dir of [
   appConfig.dataDir,
   appConfig.backupsDir,
@@ -49,8 +55,6 @@ for (const dir of [
   fs.mkdirSync(dir, { recursive: true })
 }
 
-app.decorate('config', appConfig)
-app.decorate('db', new AppDatabase(appConfig.dbPath))
 const inputStorage = await deduplicateStoredInputImages(app.db, appConfig.mediaDir)
 if (inputStorage.scanned || inputStorage.missing || inputStorage.skipped || inputStorage.recoveredTemporaryLinks) {
   app.log.info(inputStorage, '已检查历史输入图并合并重复文件')

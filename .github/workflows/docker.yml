@@ -8,7 +8,7 @@ on:
       release_tag:
         description: Published release tag containing the Docker archive
         required: true
-        default: v0.3.66.20
+        default: v0.3.66.21
         type: string
 
 permissions:
@@ -25,18 +25,22 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || 'v0.3.66.20' }}
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || 'v0.3.66.21' }}
     steps:
       - name: Load the release image
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           version="${RELEASE_TAG#v}"
           archive="pictelier-${version}-amd64.tar.gz"
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
+            --jq ".assets[] | select(.name == \"$archive\") | .digest")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "$archive" --pattern SHA256SUMS --dir release
-          (cd release && sha256sum --check SHA256SUMS --ignore-missing)
+            --pattern "$archive" --dir release
+          printf '%s  %s\n' "${digest#sha256:}" "$archive" | (cd release && sha256sum --check -)
           docker load --input "release/$archive"
           source="pictelier:$version"
           [[ "$(docker image inspect "$source" --format '{{.Os}}/{{.Architecture}}')" == linux/amd64 ]]
@@ -45,6 +49,7 @@ jobs:
           printf 'IMAGE=%s\nVERSION=%s\n' "$image" "$version" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
+        timeout-minutes: 5
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -52,6 +57,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish the image
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail

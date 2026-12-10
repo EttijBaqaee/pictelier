@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.20
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.21
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,28 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-20) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-21) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-21"></a>
+
+## What changes in 0.3.66.21
+
+- **Database failure pages:** after credential format checks, verify database access, integrity, schema initialization, and startup retrieval. Failures pause business startup, show the cause and recovery steps at the usual address, and repeat bilingual logs every minute without exposing credentials or stored data.
+- **APP_SECRET decryption checks:** verify every saved provider key and access code before database migrations or task recovery. Decryption failures show a dedicated reminder explaining that the original secret may not match or encrypted data may be damaged, with steps to restore the original secret or a trusted backup.
+- **Red paused status:** the startup-paused badge uses red text and a soft red background in both themes. The bilingual reminder to retain the original secret remains bold red.
+- **Provider setup guidance:** all provider initialization variables remain optional and are not recommended for normal setup. Complete deployment, sign in with the administrator password, and add or manage providers in the web UI.
+- **Dependency updates:** update the Node.js 22 runtime, Vite, TypeScript, Fastify plugins, SQLite driver, and HTTP dependencies while retaining Tailwind CSS 3 theme compatibility.
+- **Runtime image cleanup:** support the updated SQLite prebuild layout, retain only the target-platform binding, and continue removing build remnants and development files.
+
+> [!CAUTION]
+> Keep the original data directory and `APP_SECRET` when upgrading. Startup also pauses if a correctly formatted secret cannot decrypt stored data. Do not replace the original secret or delete the database.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.20)</summary>
 
 <a id="release-0-3-66-20"></a>
 
@@ -30,9 +47,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 > [!CAUTION]
 > Check both credentials before upgrading. Missing, empty, short (under 8 characters), or whitespace-containing values pause business startup and show the configuration page. Do not directly replace an existing `APP_SECRET`; migrate encrypted data first. Keep the original secret and data directory during a normal upgrade.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.19)</summary>
 
 <a id="release-0-3-66-19"></a>
 
@@ -122,7 +136,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.20` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.21` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -131,7 +145,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.20 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.21 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -264,15 +278,17 @@ The application automatically checks historical input images at startup and afte
 | `CORS_ORIGIN` | Allowed origin, `*` by default; use full scheme/host/port when restricted |
 | `UPLOAD_MAX_FILE_MB` | Per-file limit, default 32 MiB, range 1–1024 |
 | `UPLOAD_MAX_TOTAL_MB` | Aggregate attachment limit, default 128 MiB, range 1–2048 |
-| `UPSTREAM_API_URL` / `UPSTREAM_API_KEY` | Optional initial provider; both must be supplied |
-| `UPSTREAM_MODEL` | Initial model, default `gpt-image-2` |
-| `UPSTREAM_API_MODE` | Initial mode, default `images` |
-| `UPSTREAM_TIMEOUT_SECONDS` | Initial provider timeout, default 300 seconds |
+| `UPSTREAM_API_URL` / `UPSTREAM_API_KEY` | Optional; not recommended. Prefer configuring providers in the web UI after deployment |
+| `UPSTREAM_MODEL` | Optional initial model, default `gpt-image-2` |
+| `UPSTREAM_API_MODE` | Optional initial mode, default `images` |
+| `UPSTREAM_TIMEOUT_SECONDS` | Optional initial provider timeout, default 300 seconds |
 | `UPSTREAM_CODEX_CLI` | Optional initial compatibility flag, default false |
 
 Neither credential has an application default. If either is missing, empty, shorter than 8 characters, or contains whitespace, business startup pauses while the container stays running and serves a temporary configuration page at the usual address; health checks still fail. Bilingual Chinese/English errors repeat every minute, without exposing credential values in logs or on the page. Correct the environment and recreate the container. The official Compose template rejects missing required variables before container creation.
 
-Provider initialization applies when no default profile exists. For saved profiles, change the settings in the application. The path and trusted-proxy variables are described above.
+Startup validates `APP_SECRET` and `ADMIN_PASSWORD` first, then opens existing databases read-only, checks integrity, and verifies decryption of every saved provider key and access code. Schema initialization and startup/task retrieval checks follow before business services start. Database open, integrity, decryption, schema initialization, or retrieval failures display a temporary page with the corresponding cause and recovery steps at the usual address. Business endpoints and health checks return HTTP 503; bilingual errors repeat every minute without exposing credentials or stored data. Decryption failures may indicate a mismatched secret or damaged encrypted data; restore the original secret or a trusted backup. Keep and back up the original data directory, fix the problem, and restart the container. Do not delete the database or replace the original secret.
+
+All `UPSTREAM_*` provider initialization parameters are optional and are not recommended for normal setup. Complete the deployment, sign in with the administrator password, and add or manage providers in the web UI. Use these variables only when intentionally preconfiguring a provider; both URL and key must be set to enable initialization. They apply only when no default profile exists and do not overwrite a saved default provider. The path and trusted-proxy variables are described above.
 
 <a id="section-9"></a>
 
