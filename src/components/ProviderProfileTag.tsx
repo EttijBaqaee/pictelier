@@ -48,21 +48,7 @@ export function formatProviderProfileTagText(input: {
     parts.push(t("默认"))
   }
   if (input.includeMode !== false && input.apiMode) {
-    parts.push(
-      input.apiMode === 'videos'
-        ? t("视频")
-        : input.apiMode === 'completions'
-          ? 'Completions'
-          : input.apiMode === 'responses'
-          ? 'Responses'
-          : input.apiMode === 'venice_images'
-            ? 'Venice'
-            : input.apiMode === 'wavespeed'
-              ? 'WaveSpeed'
-              : input.apiMode === 'kie'
-                ? 'Kie'
-                : t("图片"),
-    )
+    parts.push(input.apiMode === 'videos' ? t("视频") : t("图片"))
   }
   parts.push(input.preferRemarkName && input.remarkName ? input.remarkName : input.name)
   return parts.join(' · ')
