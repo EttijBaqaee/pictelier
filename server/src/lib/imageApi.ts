@@ -947,6 +947,7 @@ async function callCompletionsApi(
           }],
           modalities: ['image', 'text'],
           stream: false,
+          size: payload.params.size.trim() || 'auto',
         }),
       }, timeoutSeconds, payload.provider)
       if (!response.ok) throw new Error(await readErrorMessage(response))
