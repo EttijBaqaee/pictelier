@@ -9,7 +9,7 @@ export type GeneratedImageResult = {
 }
 
 export type ExtractedProviderImage = GeneratedImageResult & {
-  source: 'images' | 'responses' | 'fallback'
+  source: 'images' | 'responses' | 'completions' | 'fallback'
 }
 
 function normalizeBase64Image(value: string): GeneratedImageResult {
@@ -118,6 +118,30 @@ function collectUrlCandidates(value: unknown, out: string[], depth = 0) {
   }
 }
 
+function collectCompletionImages(value: unknown, base64: string[], urls: string[], depth = 0) {
+  if (value == null || depth > 8) return
+  if (typeof value === 'string') {
+    const text = value.trim()
+    const embedded = Array.from(text.matchAll(/data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/]+={0,2}/gi))
+    if (embedded.length) base64.push(...embedded.map(match => match[0]))
+    else if (looksLikeBase64Image(text)) base64.push(text)
+    if (/^https?:\/\/\S+$/i.test(text)) urls.push(text)
+    for (const match of text.matchAll(/!\[[^\]]*\]\(\s*(https?:\/\/[^\s)]+)(?:\s+["'][^"']*["'])?\s*\)/gi)) {
+      urls.push(match[1])
+    }
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectCompletionImages(item, base64, urls, depth + 1)
+    return
+  }
+  if (typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  for (const key of ['content', 'text', 'images', 'image_url', 'url', 'b64_json', 'image_base64']) {
+    if (key in record) collectCompletionImages(record[key], base64, urls, depth + 1)
+  }
+}
+
 export function summarizeResponseForError(json: unknown) {
   if (json == null) return '空响应'
   if (typeof json !== 'object') return `响应类型=${typeof json}`
@@ -153,7 +177,7 @@ async function fetchRemoteImage(url: string, timeoutSeconds: number): Promise<Ge
 }
 
 /**
- * 统一从 Images / Responses / 反代变体响应中提取图片。
+ * 统一从 Images / Responses / Completions / 反代变体响应中提取图片。
  * 成功条件：至少解析出一张可解码图片。
  */
 export async function extractImagesFromProviderResponse(json: unknown, timeoutSeconds = 300): Promise<ExtractedProviderImage[]> {
@@ -225,7 +249,29 @@ export async function extractImagesFromProviderResponse(json: unknown, timeoutSe
 
   if (images.length > 0) return images
 
-  // 3) 兜底：递归收集 base64 / url
+  // Completions: message.content may contain Markdown data URLs or image parts.
+  const choices = json && typeof json === 'object' ? (json as { choices?: unknown }).choices : undefined
+  if (Array.isArray(choices)) {
+    const base64: string[] = []
+    const urls: string[] = []
+    for (const choice of choices) {
+      if (!choice || typeof choice !== 'object') continue
+      collectCompletionImages((choice as { message?: unknown }).message, base64, urls)
+    }
+    for (const value of new Set(base64)) {
+      pushUniqueImage(images, { ...normalizeBase64Image(value), source: 'completions' })
+    }
+    for (const url of new Set(urls)) {
+      try {
+        pushUniqueImage(images, { ...(await fetchRemoteImage(url, timeoutSeconds)), source: 'completions' })
+      } catch {
+        // A stale result URL must not discard other images in the same response.
+      }
+    }
+    if (images.length > 0) return images
+  }
+
+  // 兜底：递归收集 base64 / url
   const b64List: string[] = []
   collectBase64Candidates(json, b64List)
   for (const item of b64List) {
@@ -339,6 +385,13 @@ export async function parseProviderImageJsonResponse(response: Response, context
 
   const images = await extractImagesFromProviderResponse(json, timeoutSeconds)
   if (!images.length) {
+    const data = json && typeof json === 'object' ? (json as { data?: unknown }).data : undefined
+    const errors = Array.isArray(data) ? data.flatMap(item => {
+      if (!item || typeof item !== 'object' || !item.error) return []
+      const code = typeof item.error === 'object' && typeof item.error.code === 'string' ? item.error.code : ''
+      return [`${code ? `${code}: ` : ''}${normalizeProviderErrorMessage(item.error)}`]
+    }) : []
+    if (errors.length) throw new Error(`${context}: ${Array.from(new Set(errors)).join(' | ')}`)
     throw new Error(`接口未返回图片数据：响应中缺少 b64_json/result（${context}；${summarizeResponseForError(json)}）`)
   }
   const upstreamCompletedAt = json && typeof json === 'object' && 'completed_at' in json

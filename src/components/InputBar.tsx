@@ -1,5 +1,6 @@
 import MarkupEditorModal from './MarkupEditorModal'
 import AdvancedImageParameters from './AdvancedImageParameters'
+import { isSeedream50Pro } from '../../server/src/lib/arkImageProtocol'
 import { compatibleImageDraft, resolveImageCapabilities } from '../../server/src/lib/imageCapabilities'
 import { t, getLocale } from '../lib/i18n'
 import { readPromptEditor, promptEditorBoundaryOffset, insertPromptPlainText } from '../lib/promptEditorDom'
@@ -590,13 +591,16 @@ export default function InputBar() {
       ?? modeProviderOptions[0]?.id
       ?? null
   const activeProviderOption = modeProviderOptions.find((option) => option.id === activeProviderProfileId) ?? null
+  const arkMode = settings.apiMode === 'ark_images'
+  const qualityDisabled = settings.codexCli || arkMode
+  const compressionSupported = !arkMode && ['jpeg', 'webp'].includes(params.output_format)
   const imageCaps = resolveImageCapabilities(settings)
   const capsKey = JSON.stringify(imageCaps)
   useEffect(() => {
     if (!activeProviderOption || settings.providerProfileId !== activeProviderOption.id || settings.model !== activeProviderOption.model) return
-    const compatible = compatibleImageDraft(useStore.getState().params, imageCaps, inputImages.length > 0)
+    const compatible = compatibleImageDraft(useStore.getState().params, imageCaps, inputImages.length > 0, settings)
     if (JSON.stringify(compatible) !== JSON.stringify(useStore.getState().params)) useStore.setState({ params: compatible })
-  }, [capsKey, inputImages.length, params.output_format, settings.providerProfileId, settings.model, activeProviderOption?.id, activeProviderOption?.model])
+  }, [capsKey, inputImages.length, params.output_format, settings.providerProfileId, settings.model, settings.apiMode, activeProviderOption?.id, activeProviderOption?.model])
   const imageCapabilityError = taskMode === 'image'
     ? getVeniceImageCapability(activeProviderOption, inputImages.length, authStatus?.role === 'admin')
     : null
@@ -913,10 +917,10 @@ export default function InputBar() {
     : []
   const showAtImageMenu = atImageOptions.length > 0 && !isCursorInSelectedImageMention(prompt, cursorPos) && !isComposingRef.current
   const compressionHint = useHintTooltip()
-  // 仅 Responses 禁用审核；Venice/WaveSpeed/Kie 前端无感可选，后端忽略
-  const moderationIgnored = settings.apiMode === 'responses'
+  // Responses 和 Ark 不接收通用审核字段。
+  const moderationIgnored = settings.apiMode === 'responses' || arkMode
   const moderationHint = useHintTooltip({ enabled: () => moderationIgnored })
-  const qualityHint = useHintTooltip({ enabled: () => settings.codexCli })
+  const qualityHint = useHintTooltip({ enabled: () => qualityDisabled })
   const sizeHint = useHintTooltip()
   const nLimitHint = useHintTooltip({ autoHideMs: 2000 })
   const veniceImageLimit = getVeniceImageLimit(activeProviderOption)
@@ -1785,9 +1789,9 @@ export default function InputBar() {
       >
         <span className="text-gray-400 dark:text-gray-500 ml-1">{t("质量")}</span>
         <Select
-          value={settings.codexCli ? 'auto' : params.quality}
+          value={qualityDisabled ? 'auto' : params.quality}
           onChange={(val) => {
-            if (!settings.codexCli) setParams({ quality: val as any })
+            if (!qualityDisabled) setParams({ quality: val as any })
           }}
           options={[
             { label: 'auto', value: 'auto' },
@@ -1796,14 +1800,14 @@ export default function InputBar() {
             { label: 'high', value: 'high' },
             ...(imageCaps.extendedQuality ? [{ label: 'xhigh', value: 'xhigh' }, { label: 'max', value: 'max' }] : []),
           ]}
-          disabled={settings.codexCli}
-          className={settings.codexCli
+          disabled={qualityDisabled}
+          className={qualityDisabled
             ? 'px-3 py-1.5 rounded-xl border border-gray-200/60 dark:border-white/[0.08] bg-gray-100/50 dark:bg-white/[0.05] opacity-50 cursor-not-allowed text-xs transition-all duration-200 shadow-sm'
             : selectClass}
         />
         <ButtonTooltip
-          visible={settings.codexCli && qualityHint.visible}
-          text={t("Codex CLI 不支持质量参数")}
+          visible={qualityDisabled && qualityHint.visible}
+          text={arkMode ? t("Seedream 请在扩展参数中设置生成速度") : t("Codex CLI 不支持质量参数")}
         />
       </label>
       <label className="flex flex-col gap-0.5">
@@ -1814,7 +1818,7 @@ export default function InputBar() {
           options={[
             { label: 'PNG', value: 'png' },
             { label: 'JPEG', value: 'jpeg' },
-            { label: 'WebP', value: 'webp' },
+            ...(!arkMode ? [{ label: 'WebP', value: 'webp' }] : []),
             ...(imageCaps.svg && !inputImages.length ? [{ label: 'SVG', value: 'svg' }] : []),
             ...(imageCaps.gif && !inputImages.length ? [{ label: 'GIF', value: 'gif' }] : []),
           ]}
@@ -1835,20 +1839,20 @@ export default function InputBar() {
           value={outputCompressionInput}
           onChange={(e) => setOutputCompressionInput(e.target.value)}
           onBlur={commitOutputCompression}
-          disabled={!['jpeg', 'webp'].includes(params.output_format)}
+          disabled={!compressionSupported}
           type="number"
           min={0}
           max={100}
           placeholder="0-100"
           className={`px-3 py-1.5 rounded-xl border border-gray-200/60 dark:border-white/[0.08] focus:outline-none text-xs transition-all duration-200 shadow-sm ${
-            !['jpeg', 'webp'].includes(params.output_format)
+            !compressionSupported
               ? 'bg-gray-100/50 dark:bg-white/[0.05] opacity-50 cursor-not-allowed'
               : 'bg-white/50 dark:bg-white/[0.03]'
             }`}
         />
         <ButtonTooltip
           visible={compressionHint.visible}
-          text={t("仅 JPEG 和 WebP 支持压缩率")}
+          text={arkMode ? t("Seedream 不支持压缩率参数") : t("仅 JPEG 和 WebP 支持压缩率")}
         />
       </label>
       <label
@@ -1877,7 +1881,7 @@ export default function InputBar() {
         />
         <ButtonTooltip
           visible={moderationIgnored && moderationHint.visible}
-          text={t("Responses API 不支持审核参数")}
+          text={arkMode ? t("Seedream 使用供应商内置审核") : t("Responses API 不支持审核参数")}
         />
       </label>
       <label className="flex flex-col gap-0.5">
@@ -1942,13 +1946,13 @@ export default function InputBar() {
         <>
       <button type="button" onClick={() => setShowSizePicker(true)} className={mobileChipClass}>
         <span className="text-gray-400 dark:text-gray-500">{t("尺寸")}</span>
-        <span>{normalizeImageSize(params.size) || DEFAULT_PARAMS.size}</span>
+        <span>{arkMode ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)}</span>
       </button>
-      <button type="button" onClick={() => !settings.codexCli && setMobileParamSheet('quality')} className={`${mobileChipClass} ${settings.codexCli ? 'opacity-50' : ''}`}>
+      <button type="button" onClick={() => !qualityDisabled && setMobileParamSheet('quality')} className={`${mobileChipClass} ${qualityDisabled ? 'opacity-50' : ''}`}>
         <span className="text-gray-400 dark:text-gray-500">{t("质量")}</span>
-        <span>{settings.codexCli ? 'auto' : params.quality}</span>
+        <span>{qualityDisabled ? 'auto' : params.quality}</span>
       </button>
-      {Object.keys(imageCaps).length > 0 && <button type="button" onClick={() => setShowParamsModal(true)} className={mobileChipClass}>{t('扩展参数')}</button>}
+      {((arkMode && isSeedream50Pro(settings.model)) || Object.keys(imageCaps).length > 0) && <button type="button" onClick={() => setShowParamsModal(true)} className={mobileChipClass}>{t('扩展参数')}</button>}
       <button type="button" onClick={() => setMobileParamSheet('format')} className={mobileChipClass}>
         <span className="text-gray-400 dark:text-gray-500">{t("格式")}</span>
         <span>{params.output_format.toUpperCase()}</span>
@@ -2066,7 +2070,7 @@ export default function InputBar() {
         options: [
           { label: 'PNG', value: 'png' },
           { label: 'JPEG', value: 'jpeg' },
-          { label: 'WebP', value: 'webp' },
+          ...(!arkMode ? [{ label: 'WebP', value: 'webp' }] : []),
             ...(imageCaps.svg && !inputImages.length ? [{ label: 'SVG', value: 'svg' }] : []),
             ...(imageCaps.gif && !inputImages.length ? [{ label: 'GIF', value: 'gif' }] : []),
         ],
@@ -2517,7 +2521,7 @@ export default function InputBar() {
                       className="flex h-10 w-[132px] items-center justify-between rounded-xl border border-gray-200/60 bg-white/70 px-3 text-sm text-gray-700 shadow-sm transition-all hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:hover:bg-white/[0.06]"
                     >
                       <span className="text-gray-400 dark:text-gray-500">{t("尺寸")}</span>
-                      <span>{normalizeImageSize(params.size) || DEFAULT_PARAMS.size}</span>
+                      <span>{arkMode ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)}</span>
                     </button>
                   </div>
                 )}

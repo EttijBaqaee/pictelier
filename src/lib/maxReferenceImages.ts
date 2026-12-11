@@ -9,6 +9,7 @@ export function isMultiModelImageMode(apiMode: ApiMode | null | undefined): bool
 
 /** 按端点类型返回默认参考图上限 */
 export function defaultMaxReferenceImages(apiMode: ApiMode | null | undefined): number {
+  if (apiMode === 'ark_images') return 10
   return isMultiModelImageMode(apiMode) ? 3 : MAX_REFERENCE_IMAGES_HARD_LIMIT
 }
 
@@ -22,7 +23,7 @@ export function normalizeMaxReferenceImages(
   const numberValue = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(numberValue)) return fallback
   const intValue = Math.floor(numberValue)
-  return Math.min(MAX_REFERENCE_IMAGES_HARD_LIMIT, Math.max(1, intValue))
+  return Math.min(apiMode === 'ark_images' ? 10 : MAX_REFERENCE_IMAGES_HARD_LIMIT, Math.max(1, intValue))
 }
 
 function isEnabledFlag(value: boolean | number | null | undefined): boolean {

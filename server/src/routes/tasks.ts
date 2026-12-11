@@ -27,6 +27,7 @@ const taskParamsSchema = z.object({
   output_compression: z.number().int().min(0).max(100).nullable().default(null),
   moderation: z.enum(['auto', 'low']).default('auto'),
   n: z.number().int().positive().max(16).default(1),
+  ark: z.object({ quality: z.enum(['standard', 'fast']).optional() }).optional(),
   complexity: z.enum(['low', 'medium', 'high']).optional(),
   annotation_mode: z.literal('markup').optional(),
   frame_count: z.number().int().min(2).max(64).optional(),

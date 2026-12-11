@@ -4,13 +4,15 @@ import { useStore, replaceInputImageWithDataUrl } from '../store'
 import { prepareInputImageDataUrl } from '../lib/inputImagePreprocess'
 import { t } from '../lib/i18n'
 import MarkupEditorModal from './MarkupEditorModal'
+import { isSeedream50Pro } from '../../server/src/lib/arkImageProtocol'
 
 export default function AdvancedImageParameters() {
   const settings = useStore(s => s.settings), params = useStore(s => s.params), images = useStore(s => s.inputImages)
   const mask = useStore(s => s.maskDraft), setParams = useStore(s => s.setParams)
   const [editor, setEditor] = useState<{ id: string; source: string } | null>(null)
   const caps = resolveImageCapabilities(settings)
-  if (!Object.keys(caps).length) return null
+  const arkSpeed = settings.apiMode === 'ark_images' && isSeedream50Pro(settings.model)
+  if (!Object.keys(caps).length && !arkSpeed) return null
   const inputClass = 'w-full rounded-xl border border-gray-200 bg-transparent px-3 py-2 text-xs dark:border-white/10'
   const openEditor = async () => {
     try {
@@ -24,6 +26,7 @@ export default function AdvancedImageParameters() {
     <details className="mt-4 rounded-2xl border border-gray-200 p-3 dark:border-white/10">
       <summary className="cursor-pointer text-xs font-medium">{t('扩展参数')}</summary>
       <div className="mt-3 space-y-3 text-xs">
+        {arkSpeed && <label className="block">{t('生成速度')}<select className={`${inputClass} mt-1`} value={params.ark?.quality ?? 'standard'} onChange={e => setParams({ ark: { quality: e.target.value as 'standard' | 'fast' } })}><option value="standard">{t('标准')}</option><option value="fast">{t('快速')}</option></select></label>}
         {caps.complexity && <label className="block">{t('规划程度')}<select className={`${inputClass} mt-1`} value={params.complexity ?? ''} onChange={e => setParams({ complexity: (e.target.value || undefined) as typeof params.complexity })}><option value="">{t('模型默认')}</option>{['low','medium','high'].map(v => <option key={v} value={v}>{v}</option>)}</select></label>}
         {(params.output_format === 'svg' || params.output_format === 'gif') && <p className="leading-5 text-gray-500">{t('SVG / GIF 仅用于无参考图的文生图；SVG 数量固定为 1。下载保留原格式，GIF 可在大图预览中播放。')}</p>}
         {caps.gif && params.output_format === 'gif' && <div className="grid grid-cols-2 gap-2">

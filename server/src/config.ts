@@ -49,7 +49,7 @@ const envSchema = z.object({
   UPSTREAM_API_URL: z.string().optional(),
   UPSTREAM_API_KEY: z.string().optional(),
   UPSTREAM_MODEL: z.string().optional(),
-  UPSTREAM_API_MODE: z.enum(['images', 'responses', 'videos', 'venice_images', 'wavespeed', 'kie']).optional(),
+  UPSTREAM_API_MODE: z.enum(['images', 'responses', 'completions', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']).optional(),
   UPSTREAM_TIMEOUT_SECONDS: z.coerce.number().int().positive().optional(),
   UPSTREAM_CODEX_CLI: z.string().optional(),
   VERSION_CHECK_REPO_OWNER: z.string().default('EttijBaqaee'),
@@ -125,7 +125,9 @@ export const appConfig = {
     ? {
         baseUrl: parsed.UPSTREAM_API_URL,
         apiKey: parsed.UPSTREAM_API_KEY,
-        model: parsed.UPSTREAM_MODEL ?? 'gpt-image-2',
+        model: parsed.UPSTREAM_MODEL ?? (parsed.UPSTREAM_API_MODE === 'ark_images'
+          ? (/bytepluses\.com/i.test(parsed.UPSTREAM_API_URL) ? 'dola-seedream-5-5-261028' : 'doubao-seedream-5-5-261028')
+          : 'gpt-image-2'),
         apiMode: parsed.UPSTREAM_API_MODE ?? 'images',
         timeoutSeconds: parsed.UPSTREAM_TIMEOUT_SECONDS ?? 300,
         codexCli: parsed.UPSTREAM_CODEX_CLI?.trim().toLowerCase() === 'true',

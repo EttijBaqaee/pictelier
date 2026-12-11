@@ -13,6 +13,7 @@ import { resolveAdminGatedResolution } from './specialProviderQuality.js'
 import { isImagesOnlyModel, parseProviderImageJsonResponse, type GeneratedImageResult } from './providerImageExtract.js'
 import { resolveEffectiveMaxReferenceImages } from './maxReferenceImages.js'
 import { getGrokBlankReferencePng } from './grokBlankReference.js'
+import { buildArkImageRequest, buildArkImagesUrl } from './arkImageProtocol.js'
 
 const MIME_MAP: Record<string, string> = {
   png: 'image/png',
@@ -270,7 +271,8 @@ async function extractBinaryImageResult(response: Response, outputFormatHint?: s
 }
 
 function buildApiUrl(baseUrl: string, pathName: string) {
-  const normalizedBaseUrl = baseUrl.endsWith('/v1') ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/v1`
+  const base = baseUrl.trim().replace(/\/+$/, '')
+  const normalizedBaseUrl = base.endsWith('/v1') ? base : `${base}/v1`
   return `${normalizedBaseUrl}/${pathName.replace(/^\/+/, '')}`
 }
 
@@ -487,6 +489,29 @@ async function runConcurrentSingles(
   }
 
   return settled.flatMap((item) => item.status === 'fulfilled' ? item.value : [])
+}
+
+async function callArkImagesApi(payload: TaskExecutionPayload, apiKey: string, options: ExecuteImageTaskOptions) {
+  if (payload.maskImage) throw new Error('Seedream 不支持独立遮罩或标注层，请将标记画在参考图上并在提示词中描述编辑要求')
+  return withOutgoingReferenceRequest(payload.provider.publicReferenceEnabled ? [] : payload.inputImages, async () => {
+    const references = payload.provider.publicReferenceEnabled
+      ? await Promise.all(payload.inputImages.map(image => {
+          if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
+          return options.publicReferenceImageUrl(image)
+        }))
+      : await Promise.all(payload.inputImages.map(image => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)))
+    const runSingle = async () => {
+      const response = await fetchWithTimeout(buildArkImagesUrl(payload.provider.baseUrl), {
+        method: 'POST',
+        headers: { ...buildHeaders(apiKey), 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildArkImageRequest(payload.provider.model, payload.prompt, payload.params, references, Boolean(payload.provider.responseFormatB64Json))),
+      }, resolveImageTimeoutSeconds(payload), payload.provider)
+      if (!response.ok) throw new Error(await readErrorMessage(response))
+      return parseProviderImageJsonResponse(response, 'Ark Images API', resolveImageTimeoutSeconds(payload))
+    }
+    // Seedream 5.x generates one image per request; preserve the existing per-image callbacks and quota accounting.
+    return runConcurrentSingles(payload.params.n, runSingle, options)
+  })
 }
 
 async function callImagesApi(
@@ -888,6 +913,51 @@ async function callResponsesApi(
   return all
 }
 
+async function callCompletionsApi(
+  payload: TaskExecutionPayload,
+  apiKey: string,
+  options: ExecuteImageTaskOptions = {},
+): Promise<GeneratedImageResult[]> {
+  if (payload.maskImage || payload.params.annotation_mode) {
+    throw new Error('Completions 不支持独立遮罩或标注层，请在参考图上标记并在提示词中描述编辑要求')
+  }
+  const timeoutSeconds = resolveImageTimeoutSeconds(payload)
+  return withOutgoingReferenceRequest(payload.provider.publicReferenceEnabled ? [] : payload.inputImages, async () => {
+    const references = await Promise.all(payload.inputImages.map(image => {
+      if (!payload.provider.publicReferenceEnabled) {
+        return fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)
+      }
+      if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
+      return options.publicReferenceImageUrl(image)
+    }))
+    const runSingle = async () => {
+      const response = await fetchWithTimeout(buildApiUrl(payload.provider.baseUrl, 'chat/completions'), {
+        method: 'POST',
+        headers: { ...buildHeaders(apiKey), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: payload.provider.model,
+          messages: [{
+            role: 'user',
+            content: references.length
+              ? [
+                  { type: 'text', text: payload.prompt },
+                  ...references.map(url => ({ type: 'image_url', image_url: { url } })),
+                ]
+              : payload.prompt,
+          }],
+          modalities: ['image', 'text'],
+          stream: false,
+        }),
+      }, timeoutSeconds, payload.provider)
+      if (!response.ok) throw new Error(await readErrorMessage(response))
+      return parseProviderImageJsonResponse(response, 'Completions API', timeoutSeconds)
+    }
+    return payload.params.n > 1
+      ? runConcurrentSingles(payload.params.n, runSingle, options)
+      : runSingle()
+  })
+}
+
 function isResponsesCapableModel(model: string | null | undefined) {
   const value = String(model ?? '').trim().toLowerCase()
   if (!value) return false
@@ -919,6 +989,12 @@ export async function executeImageTask(
   }
   if (payload.provider.apiMode === 'responses') {
     return callResponsesApi(payload, apiKey, options)
+  }
+  if (payload.provider.apiMode === 'completions') {
+    return callCompletionsApi(payload, apiKey, options)
+  }
+  if (payload.provider.apiMode === 'ark_images') {
+    return callArkImagesApi(payload, apiKey, options)
   }
   if (payload.provider.apiMode === 'wavespeed') {
     return executeWaveSpeedImageTask(payload, apiKey, options)

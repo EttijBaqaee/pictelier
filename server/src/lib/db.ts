@@ -18,7 +18,7 @@ export interface ProviderProfileRecord {
   apiKeyEncrypted: string
   model: string
   modelOptions: string[] | null
-  apiMode: 'images' | 'responses' | 'videos' | 'venice_images' | 'wavespeed' | 'kie'
+  apiMode: 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
   timeoutSeconds: number
   codexCli: number
   referenceImageMode?: ReferenceImageMode
@@ -196,7 +196,7 @@ export interface UsageQuotaEventRecord {
   providerProfileId: string | null
   providerProfileName: string | null
   providerProfileTagColor: string | null
-  providerProfileApiMode: 'images' | 'responses' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | null
+  providerProfileApiMode: 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images' | null
   createdAt: string
 }
 
@@ -1259,7 +1259,7 @@ export class AppDatabase {
     apiKeyEncrypted: string
     model: string
     modelOptions?: string[] | null
-    apiMode: 'images' | 'responses' | 'videos' | 'venice_images' | 'wavespeed' | 'kie'
+    apiMode: 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
     timeoutSeconds: number
     codexCli?: boolean
     referenceImageMode?: ReferenceImageMode
@@ -1291,7 +1291,7 @@ export class AppDatabase {
     const now = new Date().toISOString()
     const current = this.getProviderProfile(input.id)
     const publicReferenceEnabled = (input.publicReferenceEnabled ?? Boolean(current?.publicReferenceEnabled))
-      && input.apiMode === 'images' && !input.codexCli
+      && (input.apiMode === 'images' || input.apiMode === 'completions' || input.apiMode === 'ark_images') && !input.codexCli
     const videoResolutionOptions = normalizeVideoResolutionOptions(input.videoResolutionOptions ?? [input.videoMaxResolution ?? '480p'])
     const videoMaxResolution = videoResolutionOptions[videoResolutionOptions.length - 1] ?? '480p'
     const videoDurationOptions = normalizeVideoDurationOptions(input.videoDurationOptions ?? [input.videoMaxDuration ?? 6])
@@ -1825,7 +1825,7 @@ ${selectUsageCodeFields()}
 
   appendProviderQuotaOverrideForUsageCodes(input: {
     providerProfileId: string
-    apiMode: 'images' | 'responses' | 'videos' | 'venice_images' | 'wavespeed' | 'kie'
+    apiMode: 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
   }) {
     const now = new Date().toISOString()
     const isVideoMode = input.apiMode === 'videos'

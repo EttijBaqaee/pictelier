@@ -67,4 +67,4 @@ jobs:
           args=()
           if [[ "$REPLACE_EXISTING" == true ]]; then args+=(--clobber); fi
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            "release/$archive" release/docker-compose.yml release/SHA256SUMS "${args[@]}"
+            "release/$archive" release/docker-compose.yml "${args[@]}"

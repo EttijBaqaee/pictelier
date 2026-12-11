@@ -1,23 +1,49 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.21
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.22
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
 Pictelier (绘坊) is an AI creative workspace that stores generated images on your own server, built on [GPT Image Playground](https://github.com/XianYuDaXian/gpt_image_playground). Sign in to the same instance from your phone, computer, or another device to browse, download, and manage previous creations without relying on one browser’s history.
 
 - **Server-hosted gallery and access across devices:** generated images and task records stay on your server and are available when you sign in to the same instance from another device.
-- **Multiple providers:** connect Images, Responses, Videos, Venice, WaveSpeed, and Kie endpoints. Configure models and optional capabilities according to each provider's documentation.
+- **Multiple providers:** connect Images, Responses, Completions, Videos, Volcengine / BytePlus Seedream, Venice, WaveSpeed, and Kie endpoints. Configure models and optional capabilities according to each provider's documentation.
 - **Creation and editing:** generate images, edit with references, masks, and transparent markup, preview static SVGs and animated GIFs, and download original formats. Available features depend on the selected endpoint and model.
 - **Tasks and assets:** retain task history, reuse prompts and input images, organize favorites and archives, perform batch actions, and back up data.
 - **Administration and usage codes:** manage upstream APIs, access, and quotas centrally. Provider API keys remain on the server.
 - **Localization and deployment:** Chinese and English interfaces, light and dark themes, Docker and 1Panel deployment, independent path settings, and private-network support.
 
+<details>
+<summary>Volcengine / BytePlus: Seedream 5.5 and 5.0 Pro</summary>
+
+Choose the Seedream API mode under provider settings and enter the matching platform's API URL, key and model ID. If no saved model contains `seedream`, the two BytePlus model IDs below are added automatically. For Volcengine, replace them with the corresponding `doubao-` IDs. Both regions use JSON `POST /images/generations` for generation and editing.
+
+| Platform | Base URL | Seedream 5.5 | Seedream 5.0 Pro |
+| --- | --- | --- | --- |
+| Volcengine | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seedream-5-5-261028` | `doubao-seedream-5-0-pro-260628` |
+| BytePlus | `https://ark.ap-southeast.bytepluses.com/api/v3` | `dola-seedream-5-5-261028` | `dola-seedream-5-0-pro-260628` |
+
+Up to 10 references are supported, using Base64 or verified temporary public URLs. Original, lossless and pixel perturbation modes remain available; lossy WebP retains alpha. Image size uses the existing size picker without additional model-specific pixel limits. The returned image determines the final size. Watermarks are disabled, and background uses the model default. Seedream 5.0 Pro offers standard / fast generation in advanced parameters. Multiple outputs use individual requests. Separate masks, markup attachments and layer decomposition are not supported; marks can be drawn into a reference image and described in the prompt.
+
+Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh) · [BytePlus](https://docs.byteplus.com/en/docs/modelark/image-generation-api)
+
+</details>
+
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-21) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-22) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-22"></a>
+
+## What changes in 0.3.66.22
+
+- **Volcengine / BytePlus Seedream:** add Seedream 5.5 and 5.0 Pro generation and reference-image editing, using Base64 or public URLs. Reuse existing size settings, disable watermarks by default, and offer standard / fast generation for 5.0 Pro.
+- **OpenAI Completions:** add image generation and single- or multiple-reference editing through `/v1/chat/completions`, including Base64, Markdown and image-link responses. The Base64 response toggle is not required.
+- **Protocol selection:** update labels and order, and wrap both selected labels and dropdown options on narrow screens.
+- **Model suggestions:** add `dola-seedream-5-5-261028` and `dola-seedream-5-0-pro-260628` only when no saved model contains `seedream`; add `grok-imagine-image-2.0` in Grok compatibility mode only when no saved model contains `grok`. Seedream does not prefill an API URL.
+- **Runtime image cleanup:** keep the runtime lean and exclude build caches and development remnants.
 
 <a id="release-0-3-66-21"></a>
 
@@ -136,7 +162,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.21` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.22` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -145,7 +171,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.21 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.22 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.

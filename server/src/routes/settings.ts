@@ -82,7 +82,7 @@ interface UsageCodeEventItem {
   providerProfileId: string | null
   providerProfileName: string | null
   providerProfileTagColor: string | null
-  providerProfileApiMode?: 'images' | 'responses' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | null
+  providerProfileApiMode?: 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images' | null
 }
 
 const videoDurationOptionSchema = z.union([z.literal(6), z.literal(10), z.literal(15)])
@@ -105,7 +105,7 @@ function validatePublicReferenceProfile(app: Parameters<FastifyPluginAsync>[0], 
   payload.publicReferenceEnabled ??= Boolean(current?.publicReferenceEnabled)
   payload.publicReferenceBaseUrl ??= current?.publicReferenceBaseUrl ?? ''
   payload.publicReferenceVerification ??= current?.publicReferenceVerification ?? ''
-  if (payload.apiMode !== 'images' || payload.codexCli) payload.publicReferenceEnabled = false
+  if ((payload.apiMode !== 'images' && payload.apiMode !== 'completions' && payload.apiMode !== 'ark_images') || payload.codexCli) payload.publicReferenceEnabled = false
   assertPublicReferenceSettings(app.config, payload)
   if (payload.publicReferenceEnabled) payload.publicReferenceBaseUrl = normalizePublicReferenceBaseUrl(payload.publicReferenceBaseUrl || '')
 }
@@ -150,7 +150,7 @@ const providerProfileSchema = z.object({
   proxyEnabled: z.boolean().default(false),
   proxyUrl: z.string().trim().max(500).optional().nullable().default(''),
   autoAspectFromReference: z.boolean().default(true),
-  apiMode: z.enum(['images', 'responses', 'videos', 'venice_images', 'wavespeed', 'kie']),
+  apiMode: z.enum(['images', 'responses', 'completions', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']),
   timeoutSeconds: z.coerce.number().int().positive().max(1800),
   codexCli: z.boolean().default(false),
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
@@ -177,7 +177,7 @@ const runtimeSettingsSchemaBase = z.object({
   baseUrl: z.string().url(),
   apiKey: z.string().min(1),
   model: z.string().min(1),
-  apiMode: z.enum(['images', 'responses', 'videos', 'venice_images', 'wavespeed', 'kie']),
+  apiMode: z.enum(['images', 'responses', 'completions', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']),
   timeoutSeconds: z.coerce.number().int().positive().max(1800),
   codexCli: z.boolean().default(false),
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
@@ -294,7 +294,7 @@ const fullBackupProviderProfileSchema = z.object({
   apiKey: z.string(),
   model: z.string().min(1),
   modelOptions: z.array(z.string().min(1)).nullable().optional(),
-  apiMode: z.enum(['images', 'responses', 'videos', 'venice_images', 'wavespeed', 'kie']),
+  apiMode: z.enum(['images', 'responses', 'completions', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']),
   timeoutSeconds: z.number().int().positive(),
   codexCli: z.boolean(),
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
@@ -639,7 +639,7 @@ const usageCodeMediaExportDownloadCompleteSchema = z.object({
   fileName: z.string().min(1),
 })
 
-function formatQuotaEventLabel(event: { eventType: string; reason?: string | null; providerProfileApiMode?: 'images' | 'responses' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | null }) {
+function formatQuotaEventLabel(event: { eventType: string; reason?: string | null; providerProfileApiMode?: 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images' | null }) {
   const isVideoProvider = event.providerProfileApiMode === 'videos'
   if (event.reason === 'admin_adjust_total') {
     if (event.eventType === 'video_admin_increase' || event.eventType === 'video_admin_decrease') {
@@ -4140,7 +4140,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     const body = z.object({
       apiKey: z.string().optional(),
       baseUrl: z.string().optional(),
-      apiMode: z.enum(['images', 'responses', 'videos', 'venice_images', 'wavespeed', 'kie']).optional(),
+      apiMode: z.enum(['images', 'responses', 'completions', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']).optional(),
       timeoutSeconds: z.coerce.number().int().positive().max(1800).optional(),
       proxyEnabled: z.boolean().optional(),
       proxyUrl: z.string().trim().max(500).optional().nullable(),

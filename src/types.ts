@@ -2,7 +2,7 @@ import type { ReferenceImageMode } from '../server/src/lib/referenceImageMode'
 import type { ImageExtensionsConfig, ImageRequestParams } from "../server/src/lib/imageCapabilities"
 // ===== 设置 =====
 
-export type ApiMode = 'images' | 'responses' | 'videos' | 'venice_images' | 'wavespeed' | 'kie'
+export type ApiMode = 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type VideoResolutionOption = '480p' | '720p' | '1080p'
 export type VideoDurationOption = 6 | 10 | 15

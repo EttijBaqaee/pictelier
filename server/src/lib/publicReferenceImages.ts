@@ -47,8 +47,8 @@ export function isPublicReferenceVerified(config: Config, settings: PublicRefere
 }
 export function assertPublicReferenceSettings(config: Config, settings: PublicReferenceSettings & { apiMode: string; codexCli?: boolean; grokApiCompat?: boolean }) {
   if (!settings.publicReferenceEnabled) return
-  if (settings.apiMode !== 'images' || settings.codexCli) {
-    throw configurationError('公网参考图仅支持 Images 模式，请关闭 Codex CLI 模式')
+  if ((settings.apiMode !== 'images' && settings.apiMode !== 'completions' && settings.apiMode !== 'ark_images') || settings.codexCli) {
+    throw configurationError('公网参考图仅支持 Images、Completions 或火山方舟 / BytePlus 模式，请关闭 Codex CLI 模式')
   }
   normalizePublicReferenceBaseUrl(settings.publicReferenceBaseUrl || '')
   if (!isPublicReferenceVerified(config, settings)) throw configurationError('请先检测公网参考图地址，检测通过后才能保存')

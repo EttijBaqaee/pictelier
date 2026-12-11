@@ -423,7 +423,7 @@ export async function saveBackendRuntimeSettings(settings: {
     },
     body: JSON.stringify({
       ...settings,
-      baseUrl: normalizeBaseUrl(settings.baseUrl, { preservePath: settings.apiMode === 'wavespeed' || settings.apiMode === 'kie' }),
+      baseUrl: normalizeBaseUrl(settings.baseUrl, { preservePath: settings.apiMode === 'wavespeed' || settings.apiMode === 'kie' || settings.apiMode === 'ark_images' }),
     }),
   })
 
@@ -480,7 +480,7 @@ export async function createBackendProviderProfile(profile: Omit<BackendProvider
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       ...profile,
-      baseUrl: normalizeBaseUrl(profile.baseUrl, { preservePath: profile.apiMode === 'wavespeed' || profile.apiMode === 'kie' }),
+      baseUrl: normalizeBaseUrl(profile.baseUrl, { preservePath: profile.apiMode === 'wavespeed' || profile.apiMode === 'kie' || profile.apiMode === 'ark_images' }),
     }),
   })
   return readResponseJson<BackendProviderProfile>(response)
@@ -492,7 +492,7 @@ export async function updateBackendProviderProfile(profile: BackendProviderProfi
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       ...profile,
-      baseUrl: normalizeBaseUrl(profile.baseUrl, { preservePath: profile.apiMode === 'wavespeed' || profile.apiMode === 'kie' }),
+      baseUrl: normalizeBaseUrl(profile.baseUrl, { preservePath: profile.apiMode === 'wavespeed' || profile.apiMode === 'kie' || profile.apiMode === 'ark_images' }),
     }),
   })
   return readResponseJson<BackendProviderProfile>(response)

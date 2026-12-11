@@ -429,7 +429,7 @@ function normalizeSettings(settings: Partial<AppSettings>, fallback: number): Ap
     (settings.apiKey ?? DEFAULT_SETTINGS.apiKey) === DEFAULT_SETTINGS.apiKey &&
     (settings.model ?? DEFAULT_SETTINGS.model) === DEFAULT_SETTINGS.model &&
     (settings.timeout ?? DEFAULT_SETTINGS.timeout) === DEFAULT_SETTINGS.timeout &&
-    (settings.apiMode === 'responses' ? 'responses' : 'images') === DEFAULT_SETTINGS.apiMode &&
+    (settings.apiMode === 'completions' ? 'completions' : settings.apiMode === 'responses' ? 'responses' : 'images') === DEFAULT_SETTINGS.apiMode &&
     (settings.storageMode === 'webdav' ? 'webdav' : 'local') === DEFAULT_SETTINGS.storageMode &&
     (settings.webdav?.url ?? DEFAULT_SETTINGS.webdav.url) === DEFAULT_SETTINGS.webdav.url &&
     (settings.webdav?.username ?? DEFAULT_SETTINGS.webdav.username) === DEFAULT_SETTINGS.webdav.username &&
@@ -442,7 +442,7 @@ function normalizeSettings(settings: Partial<AppSettings>, fallback: number): Ap
     apiKey: settings.apiKey ?? '',
     model: settings.model ?? '',
     timeout: settings.timeout ?? 0,
-    apiMode: settings.apiMode === 'responses' ? 'responses' : 'images',
+    apiMode: settings.apiMode === 'completions' ? 'completions' : settings.apiMode === 'responses' ? 'responses' : 'images',
     storageMode: settings.storageMode === 'webdav' ? 'webdav' : 'local',
     webdav: {
       url: settings.webdav?.url ?? '',

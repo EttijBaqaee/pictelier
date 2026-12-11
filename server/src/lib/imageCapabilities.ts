@@ -1,4 +1,5 @@
 import type { ReferenceImageMode } from './referenceImageMode.js'
+import { arkImageRequestError, isSeedream50Pro } from './arkImageProtocol.js'
 // Pure capability rules shared by the browser and server. No network or platform dependencies.
 export const IMAGE_FEATURES = ['complexity', 'extendedQuality', 'markup', 'svg', 'gif', 'svgModelSelection'] as const
 export type ImageFeature = typeof IMAGE_FEATURES[number]
@@ -28,6 +29,7 @@ export interface ImageRequestParams {
   svg?: { model: string; reasoning?: { effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' } }
   // The existing single annotation attachment is either a legacy mask or a markup overlay.
   annotation_mode?: 'markup'
+  ark?: { quality?: 'standard' | 'fast' }
 }
 
 export function normalizeImageExtensions(value: unknown): ImageExtensionsConfig {
@@ -54,8 +56,18 @@ export function resolveImageCapabilities(provider: ImageCapabilityProvider): Ima
   return result
 }
 
-export function compatibleImageDraft(params: ImageRequestParams, caps: ImageModelFeatures, hasInputs = false): ImageRequestParams {
+export function compatibleImageDraft(params: ImageRequestParams, caps: ImageModelFeatures, hasInputs = false, provider?: ImageCapabilityProvider): ImageRequestParams {
   const result = { ...params }
+  if (provider?.apiMode === 'ark_images') {
+    result.quality = 'auto'
+    result.moderation = 'auto'
+    result.output_compression = null
+    if (result.output_format !== 'png' && result.output_format !== 'jpeg') result.output_format = 'png'
+    if (result.ark) {
+      result.ark = { quality: result.ark.quality }
+      if (!isSeedream50Pro(provider.model) && result.ark.quality === 'fast') delete result.ark.quality
+    }
+  } else if (provider) delete result.ark
   if (!caps.extendedQuality && (result.quality === 'xhigh' || result.quality === 'max')) result.quality = 'high'
   if ((result.output_format === 'svg' && (!caps.svg || hasInputs)) || (result.output_format === 'gif' && (!caps.gif || hasInputs))) result.output_format = 'png'
   if (!caps.complexity) delete result.complexity
@@ -68,6 +80,10 @@ export function compatibleImageDraft(params: ImageRequestParams, caps: ImageMode
 }
 
 export function imageExtensionError(params: ImageRequestParams, provider: ImageCapabilityProvider, inputCount: number, hasAnnotation = false): string | null {
+  if (provider.apiMode === 'ark_images') {
+    const error = arkImageRequestError(params, provider.model, hasAnnotation)
+    if (error) return error
+  } else if (params.ark) return 'Seedream 参数仅适用于火山方舟 / BytePlus 接口'
   const caps = resolveImageCapabilities(provider)
   if (params.complexity && !caps.complexity) return '当前模型未启用规划程度参数'
   if ((params.quality === 'xhigh' || params.quality === 'max') && !caps.extendedQuality) return '当前模型不支持扩展质量档位'

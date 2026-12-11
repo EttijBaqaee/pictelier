@@ -51,7 +51,9 @@ export function formatProviderProfileTagText(input: {
     parts.push(
       input.apiMode === 'videos'
         ? t("视频")
-        : input.apiMode === 'responses'
+        : input.apiMode === 'completions'
+          ? 'Completions'
+          : input.apiMode === 'responses'
           ? 'Responses'
           : input.apiMode === 'venice_images'
             ? 'Venice'

@@ -14,6 +14,7 @@ import ProviderProfileTag from './ProviderProfileTag'
 function formatTaskEndpointLabel(apiMode?: TaskRecord['providerProfileApiMode'] | null) {
   if (apiMode === 'videos') return 'Videos'
   if (apiMode === 'responses') return 'Responses'
+  if (apiMode === 'completions') return 'Completions'
   if (apiMode === 'venice_images') return 'Venice'
   if (apiMode === 'wavespeed') return 'WaveSpeed'
   if (apiMode === 'kie') return 'Kie'

@@ -1,23 +1,51 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.21
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.22
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
 绘坊（Pictelier）是一款将生成图片保存在自己服务器上的 AI 创作工作台，基于 [GPT Image Playground](https://github.com/XianYuDaXian/gpt_image_playground) 开发。登录同一实例，即可在手机、电脑等设备上随时查看、下载和管理已生成的图片，不必依赖单台设备的浏览器记录。
 
 - **服务器图库与跨设备访问**：生成图片和任务记录集中保存在服务器；在不同设备上登录同一实例，即可访问已有作品。
-- **多供应商接入**：支持 Images、Responses、Videos、Venice、WaveSpeed 和 Kie 等接口模式；按供应商文档配置模型与扩展能力。
+- **多供应商接入**：支持 Images、Responses、Completions、Videos、火山方舟／BytePlus Seedream、Venice、WaveSpeed 和 Kie 等接口模式；按供应商文档配置模型与扩展能力。
 - **图像创作与编辑**：支持文生图、参考图编辑、遮罩和透明标注层，以及 SVG 静态预览、GIF 动画预览与原格式下载。具体能力取决于所选接口和模型。
 - **任务与素材管理**：保存任务历史、复用提示词和输入图片，支持收藏、归档、批量操作与数据备份。
 - **后台与使用码分发**：由管理员集中配置上游 API、访问方式和额度；供应商密钥保存在服务端。
 - **本地化与自部署**：提供中英文界面和明暗主题，可通过 Docker 或 1Panel 部署，支持独立路径配置及内网使用。
 
+<details>
+<summary>火山方舟 / BytePlus：Seedream 5.5 与 5.0 Pro</summary>
+
+在“供应商/API 配置”中选择“字节火山方舟 / BytePlus Seedream API (/api/v3)”，填写对应平台的 API 地址、Key 和模型 ID。没有已保存的 Seedream 模型时，会自动补充下表中的两个 BytePlus 模型 ID；使用国内火山方舟时请改为对应的 `doubao-` 模型 ID。国内与海外版使用相同的 JSON `POST /images/generations` 协议，但地址、Key 和模型 ID 必须对应。
+
+| 平台 | Base URL | Seedream 5.5 | Seedream 5.0 Pro |
+| --- | --- | --- | --- |
+| 火山方舟 | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seedream-5-5-261028` | `doubao-seedream-5-0-pro-260628` |
+| BytePlus | `https://ark.ap-southeast.bytepluses.com/api/v3` | `dola-seedream-5-5-261028` | `dola-seedream-5-0-pro-260628` |
+
+文生图和参考图编辑共用一个模型，最多 10 张参考图；默认使用 Base64，也可开启“参考图使用公网 URL”，检测地址通过后保存。公网链接沿用原图、无损和轻微像素扰动方案；有损 WebP 仍保留透明通道。
+
+尺寸沿用现有设置，不增加模型专用像素上限；最终尺寸以返回图片为准。默认不添加水印，背景由模型默认处理。5.0 Pro 可在扩展参数中选择标准／快速生成。一次选择多张输出时分别请求单图。不支持独立遮罩／标注附件；可将标记画入参考图并通过提示词编辑。图层拆分暂未接入。
+
+官方协议：[火山方舟](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh) · [BytePlus](https://docs.byteplus.com/en/docs/modelark/image-generation-api)
+
+</details>
+
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-21) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-22) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
 - **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
+
+<a id="release-0-3-66-22"></a>
+
+## 0.3.66.22 更新说明
+
+- **火山方舟 / BytePlus Seedream**：新增 Seedream 5.5、5.0 Pro 协议适配，支持文生图、单图和多图参考图；可选择 Base64 或公网 URL 提交参考图。沿用现有尺寸设置，默认关闭水印，5.0 Pro 可选择标准或快速生成。
+- **OpenAI Completions 生图**：新增 `/v1/chat/completions` 协议，支持文生图、单图和多图参考图，并解析消息中的 Base64、Markdown 图片及图片链接。该协议无需额外开启“返回 Base64 图片数据”。
+- **协议列表调整**：统一接口名称和顺序，选中项及下拉选项在空间不足时自动换行，适配手机窄屏。
+- **模型预设补全**：选择 Seedream 协议后，已保存模型中不含 `seedream` 时补充 `dola-seedream-5-5-261028` 和 `dola-seedream-5-0-pro-260628`；启用 Grok 兼容模式且没有包含 `grok` 的模型时，补充 `grok-imagine-image-2.0`，避免重复添加。Seedream 不预填 API 地址。
+- **运行镜像精简**：继续复用必要运行依赖，保持精简运行层，移除构建缓存及开发残留。
 
 <a id="release-0-3-66-21"></a>
 
@@ -119,12 +147,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.21
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.22
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.21`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.22`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -137,12 +165,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.21 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.22 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.21 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.21) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.22 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.22) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 生产镜像使用干净的 Debian 运行层，仅携带 Node 运行程序、生产依赖与当前构建产物，不叠加旧版本补丁；构建工具、npm、Yarn 和 SQLite 编译中间文件不会进入最终镜像。FFmpeg 保留视频封面提取所需的软件编解码库，不携带桌面 GPU 驱动；数据目录权限初始化功能保留。
 
@@ -165,7 +193,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.21
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.22
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -217,7 +245,7 @@ services:
       UPSTREAM_API_KEY: "${UPSTREAM_API_KEY:-}"
       # 可选：初始化模型名称，默认 gpt-image-2，按供应商支持的模型填写。
       UPSTREAM_MODEL: "${UPSTREAM_MODEL:-gpt-image-2}"
-      # 可选：接口模式，默认 images；支持 images/responses/videos/venice_images/wavespeed/kie。
+      # 可选：接口模式，默认 images；支持 images/responses/completions/ark_images/videos/venice_images/wavespeed/kie。
       UPSTREAM_API_MODE: "${UPSTREAM_API_MODE:-images}"
       # 可选：首次初始化节点的请求超时，单位秒，默认 300；填写正整数。
       # 已有节点请在网页的供应商/API 配置中修改“请求超时”，此变量不会覆盖已保存节点。
@@ -346,7 +374,7 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.21`。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.22`。
 4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。六项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
@@ -356,7 +384,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.21
+image: pictelier:0.3.66.22
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -393,7 +421,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.21`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.22`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
@@ -744,16 +772,16 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.21-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.22-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
-docker load -i pictelier-0.3.66.21-amd64.tar.gz
+docker load -i pictelier-0.3.66.22-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.21
+image: pictelier:0.3.66.22
 pull_policy: never
 ```
 

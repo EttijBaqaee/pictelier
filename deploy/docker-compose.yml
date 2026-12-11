@@ -6,7 +6,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.21
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.22
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -58,7 +58,7 @@ services:
       UPSTREAM_API_KEY: "${UPSTREAM_API_KEY:-}"
       # 可选：初始化模型名称，默认 gpt-image-2，按供应商支持的模型填写。
       UPSTREAM_MODEL: "${UPSTREAM_MODEL:-gpt-image-2}"
-      # 可选：接口模式，默认 images；支持 images/responses/videos/venice_images/wavespeed/kie。
+      # 可选：接口模式，默认 images；支持 images/responses/completions/ark_images/videos/venice_images/wavespeed/kie。
       UPSTREAM_API_MODE: "${UPSTREAM_API_MODE:-images}"
       # 可选：首次初始化节点的请求超时，单位秒，默认 300；填写正整数。
       # 已有节点请在网页的供应商/API 配置中修改“请求超时”，此变量不会覆盖已保存节点。
