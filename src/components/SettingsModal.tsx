@@ -96,6 +96,7 @@ import {
   sumProviderUsedUsageCodes,
   formatProviderUsedCount,
 } from '../lib/providerUnusedUsageCodes'
+import { API_PROVIDER_TYPES, PROVIDER_API_OPTIONS, getApiProviderType, type ApiProviderType } from '../lib/apiProviderTypes'
 import Select from './Select'
 import ProviderProfileTag, { getProviderProfileDisplayName } from './ProviderProfileTag'
 import HelpModal from './HelpModal'
@@ -663,6 +664,7 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
       DEFAULT_KIE_MODEL,
       DEFAULT_KIE_EDIT_MODEL,
       ...SEEDREAM_MODEL_PRESETS,
+      'grok-imagine-image-2.0',
       'grok-imagine-video',
     ].includes(normalized)
   }
@@ -692,6 +694,11 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
       .filter(Boolean)
     return defaults.includes(normalized)
   }
+
+  const profileProviderType = getApiProviderType(profileDraft)
+  const profileApiMode = profileProviderType === 'xai' && profileDraft.apiMode !== 'videos' ? 'images' : profileDraft.apiMode
+  const profileDefaultModel = profileProviderType === 'xai' && profileApiMode === 'images' ? 'grok-imagine-image-2.0' : getDefaultModelForMode(profileApiMode)
+  const profileDefaultBaseUrl = profileProviderType === 'xai' ? '' : getDefaultBaseUrlForMode(profileDraft.apiMode)
 
   const selectedProfileId = profileDraft.id || '__new__'
   const isAdmin = authStatus?.role === 'admin'
@@ -1689,6 +1696,11 @@ const hasUnreadEndedReminders = useMemo(
   const updateProfileDraft = (patch: Partial<BackendProviderProfile>) => {
     setProfileDraft((prev) => {
       const next = { ...prev, ...patch }
+      if (getApiProviderType(next) === 'xai') {
+        if (next.apiMode !== 'videos') next.apiMode = 'images'
+        next.codexCli = false
+        next.grokApiCompat = true
+      }
       if (patch.baseUrl !== undefined && patch.baseUrl !== prev.baseUrl) next.imageExtensions = { enabled: false, models: {} }
       if (next.publicReferenceBaseUrl !== prev.publicReferenceBaseUrl || next.publicReferenceEnabled !== prev.publicReferenceEnabled) {
         next.publicReferenceVerification = ''
@@ -1699,6 +1711,75 @@ const hasUnreadEndedReminders = useMemo(
       }
       return next
     })
+  }
+
+  const changeProfileApiMode = (apiMode: AppSettings['apiMode'], providerType: ApiProviderType = profileProviderType) => {
+    const enteringXaiImageApi = providerType === 'xai' && apiMode === 'images'
+      && !(profileProviderType === 'xai' && profileDraft.apiMode === 'images')
+    const nextIsMulti = isMultiModelMode(apiMode)
+    const defaultGenerate = providerType === 'xai' && apiMode === 'images'
+      ? (profileDraft.modelOptions?.find(savedModel => /grok/i.test(savedModel) && !/video/i.test(savedModel)) ?? 'grok-imagine-image-2.0')
+      : (apiMode === 'ark_images'
+        ? profileDraft.modelOptions?.find(savedModel => /seedream/i.test(savedModel))
+        : undefined) ?? getDefaultModelForMode(apiMode)
+    const defaultEdit = getDefaultEditModelForMode(apiMode)
+    const model = isBuiltinDefaultModel(profileDraft.model)
+      ? defaultGenerate
+      : profileDraft.model
+    const baseUrl = isBuiltinDefaultBaseUrl(profileDraft.baseUrl)
+      ? (providerType === 'xai' || providerType === 'bytedance' ? '' : getDefaultBaseUrlForMode(apiMode))
+      : profileDraft.baseUrl
+    const generateModel = nextIsMulti
+      ? (isBuiltinDefaultModel(profileDraft.veniceGenerateModel ?? '')
+        ? defaultGenerate
+        : (profileDraft.veniceGenerateModel ?? ''))
+      : ''
+    const editModel = nextIsMulti
+      ? (isBuiltinDefaultModel(profileDraft.veniceEditModel ?? '')
+        ? (defaultEdit || defaultGenerate)
+        : (profileDraft.veniceEditModel ?? ''))
+      : ''
+    const multiEditModel = nextIsMulti
+      ? (isBuiltinDefaultModel(profileDraft.veniceMultiEditModel ?? '')
+        ? (defaultEdit || defaultGenerate)
+        : (profileDraft.veniceMultiEditModel ?? ''))
+      : ''
+    updateProfileDraft({
+      apiMode,
+      codexCli: providerType === 'xai' || providerType === 'bytedance' || apiMode === 'completions' || apiMode === 'videos' || apiMode === 'wavespeed' || apiMode === 'kie'
+        ? false : profileDraft.codexCli,
+      grokApiCompat: providerType === 'xai' || (providerType === 'other' && profileProviderType === 'other'
+        && apiMode === 'venice_images' && profileDraft.grokApiCompat),
+      ...(enteringXaiImageApi ? { xaiImage2kEnabled: true, grokAddBlankReferenceForSingleImage: true } : {}),
+      ...(apiMode === 'completions' ? { responseFormatB64Json: false } : {}),
+      modelOptions: Array.from(new Set([
+        ...(profileDraft.modelOptions ?? []),
+        ...(providerType === 'openai' && apiMode === 'images' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /gpt/i.test(savedModel))
+          ? ['gpt-image-2'] : []),
+        ...(providerType === 'bytedance' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /seedream/i.test(savedModel))
+          ? SEEDREAM_MODEL_PRESETS : []),
+        ...(providerType === 'xai' && apiMode === 'images' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /grok/i.test(savedModel))
+          ? ['grok-imagine-image-2.0'] : []),
+      ])),
+      model,
+      baseUrl,
+      veniceGenerateModel: generateModel,
+      veniceEditModel: editModel,
+      veniceMultiEditModel: multiEditModel,
+      maxReferenceImages: (() => {
+        const previousDefault = defaultMaxReferenceImages(profileDraft.apiMode)
+        const current = profileDraft.maxReferenceImages
+        if (current == null || current === previousDefault) {
+          return defaultMaxReferenceImages(apiMode)
+        }
+        return normalizeMaxReferenceImages(apiMode, current)
+      })(),
+    })
+  }
+
+  const changeProfileProviderType = (providerType: ApiProviderType) => {
+    if (providerType === profileProviderType) return
+    changeProfileApiMode(PROVIDER_API_OPTIONS[providerType][0].value, providerType)
   }
 
   const handleCheckPublicReference = async () => {
@@ -1858,7 +1939,7 @@ const hasUnreadEndedReminders = useMemo(
       useStore.getState().showToast(t("请先检测公网参考图地址，检测通过后才能保存"), 'error')
       return
     }
-    if (profileDraft.apiMode === 'ark_images' && !profileDraft.baseUrl.trim()) {
+    if ((profileProviderType === 'bytedance' || profileProviderType === 'xai') && !profileDraft.baseUrl.trim()) {
       useStore.getState().showToast(t("请先填写 API URL"), 'error')
       return
     }
@@ -1866,84 +1947,82 @@ const hasUnreadEndedReminders = useMemo(
       ...profileDraft,
       name: profileDraft.name.trim() || t("默认节点"),
       remarkName: profileDraft.remarkName?.trim() || null,
-      baseUrl: normalizeBaseUrl(profileDraft.baseUrl.trim() || getDefaultBaseUrlForMode(profileDraft.apiMode), { preservePath: profileDraft.apiMode === 'wavespeed' || profileDraft.apiMode === 'kie' || profileDraft.apiMode === 'ark_images' }),
-      model: isMultiModelMode(profileDraft.apiMode)
-        ? (profileDraft.veniceGenerateModel?.trim() || profileDraft.model.trim() || getDefaultModelForMode(profileDraft.apiMode))
-        : (profileDraft.model.trim() || getDefaultModelForMode(profileDraft.apiMode)),
-      veniceGenerateModel: isMultiModelMode(profileDraft.apiMode)
-        ? (profileDraft.veniceGenerateModel?.trim() || profileDraft.model.trim() || getDefaultModelForMode(profileDraft.apiMode))
+      baseUrl: normalizeBaseUrl(profileDraft.baseUrl.trim() || profileDefaultBaseUrl, { preservePath: profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' }),
+      model: isMultiModelMode(profileApiMode)
+        ? (profileDraft.veniceGenerateModel?.trim() || profileDraft.model.trim() || profileDefaultModel)
+        : (profileDraft.model.trim() || profileDefaultModel),
+      veniceGenerateModel: isMultiModelMode(profileApiMode)
+        ? (profileDraft.veniceGenerateModel?.trim() || profileDraft.model.trim() || profileDefaultModel)
         : null,
-      veniceEditModel: isMultiModelMode(profileDraft.apiMode)
-        ? (profileDraft.veniceEditModel?.trim() || profileDraft.model.trim() || getDefaultModelForMode(profileDraft.apiMode))
+      veniceEditModel: isMultiModelMode(profileApiMode)
+        ? (profileDraft.veniceEditModel?.trim() || profileDraft.model.trim() || profileDefaultModel)
         : null,
-      veniceMultiEditModel: isMultiModelMode(profileDraft.apiMode)
-        ? (profileDraft.veniceMultiEditModel?.trim() || profileDraft.veniceEditModel?.trim() || profileDraft.model.trim() || getDefaultModelForMode(profileDraft.apiMode))
+      veniceMultiEditModel: isMultiModelMode(profileApiMode)
+        ? (profileDraft.veniceMultiEditModel?.trim() || profileDraft.veniceEditModel?.trim() || profileDraft.model.trim() || profileDefaultModel)
         : null,
-      veniceGenerateEnabled: isMultiModelMode(profileDraft.apiMode)
+      veniceGenerateEnabled: isMultiModelMode(profileApiMode)
         ? profileDraft.veniceGenerateEnabled !== false
         : true,
-      veniceEditEnabled: isMultiModelMode(profileDraft.apiMode)
+      veniceEditEnabled: isMultiModelMode(profileApiMode)
         ? profileDraft.veniceEditEnabled !== false
         : true,
-      veniceMultiEditEnabled: isMultiModelMode(profileDraft.apiMode)
+      veniceMultiEditEnabled: isMultiModelMode(profileApiMode)
         ? profileDraft.veniceMultiEditEnabled !== false
         : true,
-      veniceSkipResolution: profileDraft.apiMode === 'venice_images'
+      veniceSkipResolution: profileApiMode === 'venice_images'
         ? profileDraft.veniceSkipResolution === true
         : false,
-      modelOptions: isMultiModelMode(profileDraft.apiMode)
+      modelOptions: isMultiModelMode(profileApiMode)
         ? (() => {
-            const base = profileDraft.model.trim() || getDefaultModelForMode(profileDraft.apiMode)
+            const base = profileDraft.model.trim() || profileDefaultModel
             const generateModel = profileDraft.veniceGenerateModel?.trim() || base
             const editModel = profileDraft.veniceEditModel?.trim() || base
             const multiEditModel = profileDraft.veniceMultiEditModel?.trim() || editModel || base
             return [base, generateModel, editModel, multiEditModel]
           })()
         : Array.from(new Set(
-          [profileDraft.model.trim() || getDefaultModelForMode(profileDraft.apiMode), ...(profileDraft.modelOptions ?? [])]
+          [profileDraft.model.trim() || profileDefaultModel, ...(profileDraft.modelOptions ?? [])]
             .map((item) => String(item ?? '').trim())
             .filter(Boolean),
         )),
       timeoutSeconds: Number(profileDraft.timeoutSeconds) || DEFAULT_SETTINGS.timeout,
-      apiMode: profileDraft.apiMode,
-      codexCli: (profileDraft.apiMode === 'videos' || profileDraft.apiMode === 'wavespeed' || profileDraft.apiMode === 'kie' || profileDraft.apiMode === 'ark_images' || profileDraft.apiMode === 'completions') ? false : profileDraft.codexCli,
+      apiMode: profileApiMode,
+      codexCli: (profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'completions') ? false : profileDraft.codexCli,
       referenceImageMode: profileDraft.referenceImageMode ?? 'original',
       imageExtensions: profileDraft.imageExtensions,
-      grokApiCompat: (profileDraft.apiMode === 'wavespeed' || profileDraft.apiMode === 'kie' || profileDraft.apiMode === 'ark_images' || profileDraft.apiMode === 'completions') ? false : profileDraft.grokApiCompat,
-      grokAddBlankReferenceForSingleImage: profileDraft.apiMode === 'images' && !profileDraft.codexCli && profileDraft.grokApiCompat
-        ? profileDraft.grokAddBlankReferenceForSingleImage
-        : false,
+      grokApiCompat: profileProviderType === 'xai' ? true : (profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'completions') ? false : profileDraft.grokApiCompat,
+      grokAddBlankReferenceForSingleImage: profileDraft.grokAddBlankReferenceForSingleImage === true,
       xaiImage2kEnabled: (
-        profileDraft.apiMode === 'wavespeed'
-        || profileDraft.apiMode === 'kie'
-        || ((profileDraft.apiMode === 'images' || profileDraft.apiMode === 'venice_images') && profileDraft.grokApiCompat)
+        profileApiMode === 'wavespeed'
+        || profileApiMode === 'kie'
+        || ((profileApiMode === 'images' || profileApiMode === 'venice_images') && profileDraft.grokApiCompat)
       ) ? profileDraft.xaiImage2kEnabled : false,
-      responseFormatB64Json: (profileDraft.apiMode === 'completions' || profileDraft.apiMode === 'videos' || profileDraft.apiMode === 'wavespeed' || profileDraft.apiMode === 'kie') ? false : profileDraft.responseFormatB64Json,
-      nsfwChecker: profileDraft.apiMode === 'kie' ? profileDraft.nsfwChecker !== false : true,
-      enableSyncMode: profileDraft.apiMode === 'wavespeed' ? profileDraft.enableSyncMode === true : false,
-      enableBase64Output: profileDraft.apiMode === 'wavespeed' ? profileDraft.enableBase64Output === true : false,
+      responseFormatB64Json: (profileApiMode === 'completions' || profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie') ? false : profileDraft.responseFormatB64Json,
+      nsfwChecker: profileApiMode === 'kie' ? profileDraft.nsfwChecker !== false : true,
+      enableSyncMode: profileApiMode === 'wavespeed' ? profileDraft.enableSyncMode === true : false,
+      enableBase64Output: profileApiMode === 'wavespeed' ? profileDraft.enableBase64Output === true : false,
       proxyEnabled: profileDraft.proxyEnabled === true,
       proxyUrl: profileDraft.proxyEnabled === true ? (profileDraft.proxyUrl?.trim() || '') : (profileDraft.proxyUrl?.trim() || ''),
       autoAspectFromReference: profileDraft.autoAspectFromReference !== false,
-      videoMaxResolution: profileDraft.apiMode === 'videos' && profileDraft.grokApiCompat
+      videoMaxResolution: profileApiMode === 'videos' && profileProviderType === 'xai'
         ? (() => {
             const videoResolutionOptions = normalizeVideoResolutionOptions(profileDraft.videoResolutionOptions ?? [profileDraft.videoMaxResolution ?? '480p'])
             return videoResolutionOptions[videoResolutionOptions.length - 1] ?? '480p'
           })()
         : '480p',
-      videoResolutionOptions: profileDraft.apiMode === 'videos' && profileDraft.grokApiCompat
+      videoResolutionOptions: profileApiMode === 'videos' && profileProviderType === 'xai'
         ? normalizeVideoResolutionOptions(profileDraft.videoResolutionOptions ?? [profileDraft.videoMaxResolution ?? '480p'])
         : ['480p'],
-      videoMaxDuration: profileDraft.apiMode === 'videos' && profileDraft.grokApiCompat
+      videoMaxDuration: profileApiMode === 'videos' && profileProviderType === 'xai'
         ? (() => {
             const videoDurationOptions = normalizeVideoDurationOptions(profileDraft.videoDurationOptions ?? [profileDraft.videoMaxDuration ?? 6])
             return videoDurationOptions[videoDurationOptions.length - 1] ?? 6
           })()
         : 6,
-      videoDurationOptions: profileDraft.apiMode === 'videos' && profileDraft.grokApiCompat
+      videoDurationOptions: profileApiMode === 'videos' && profileProviderType === 'xai'
         ? normalizeVideoDurationOptions(profileDraft.videoDurationOptions ?? [profileDraft.videoMaxDuration ?? 6])
         : [6],
-      maxReferenceImages: normalizeMaxReferenceImages(profileDraft.apiMode, profileDraft.maxReferenceImages),
+      maxReferenceImages: normalizeMaxReferenceImages(profileApiMode, profileDraft.maxReferenceImages),
       isDefault: Boolean(profileDraft.isDefault),
     }
 
@@ -3027,12 +3106,36 @@ const hasUnreadEndedReminders = useMemo(
               </label>
 
               <label className="block">
+                <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("服务商类型")}</span>
+                <Select
+                  value={profileProviderType}
+                  onChange={(value) => changeProfileProviderType(value as ApiProviderType)}
+                  options={API_PROVIDER_TYPES.map(option => ({ ...option, label: t(option.label) }))}
+                  selectedLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
+                  optionLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
+                  className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("API 接口")}</span>
+                <Select
+                  value={profileApiMode}
+                  onChange={(value) => changeProfileApiMode(value as AppSettings['apiMode'])}
+                  options={PROVIDER_API_OPTIONS[profileProviderType]}
+                  selectedLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
+                  optionLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
+                  className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
+                />
+              </label>
+
+              <label className="block">
                 <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">API URL</span>
                 <ClearableInput
                   value={profileDraft.baseUrl}
                   onChange={(event) => updateProfileDraft({ baseUrl: event.target.value })}
                   onClear={() => updateProfileDraft({ baseUrl: '' })}
-                  placeholder={getDefaultBaseUrlForMode(profileDraft.apiMode)}
+                  placeholder={profileDefaultBaseUrl}
                   className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                 />
               </label>
@@ -3085,81 +3188,7 @@ const hasUnreadEndedReminders = useMemo(
                 )}
               </div>
 
-              <label className="block">
-                <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("API 接口")}</span>
-                <Select
-                  value={profileDraft.apiMode}
-                  onChange={(value) => {
-                    const apiMode = value as AppSettings['apiMode']
-                    const nextIsMulti = isMultiModelMode(apiMode)
-                    const defaultGenerate = (apiMode === 'ark_images'
-                      ? profileDraft.modelOptions?.find(savedModel => /seedream/i.test(savedModel))
-                      : undefined) ?? getDefaultModelForMode(apiMode)
-                    const defaultEdit = getDefaultEditModelForMode(apiMode)
-                    const model = isBuiltinDefaultModel(profileDraft.model)
-                      ? defaultGenerate
-                      : profileDraft.model
-                    const baseUrl = apiMode !== 'ark_images' && isBuiltinDefaultBaseUrl(profileDraft.baseUrl)
-                      ? getDefaultBaseUrlForMode(apiMode)
-                      : profileDraft.baseUrl
-                    const generateModel = nextIsMulti
-                      ? (isBuiltinDefaultModel(profileDraft.veniceGenerateModel ?? '')
-                        ? defaultGenerate
-                        : (profileDraft.veniceGenerateModel ?? ''))
-                      : ''
-                    const editModel = nextIsMulti
-                      ? (isBuiltinDefaultModel(profileDraft.veniceEditModel ?? '')
-                        ? (defaultEdit || defaultGenerate)
-                        : (profileDraft.veniceEditModel ?? ''))
-                      : ''
-                    const multiEditModel = nextIsMulti
-                      ? (isBuiltinDefaultModel(profileDraft.veniceMultiEditModel ?? '')
-                        ? (defaultEdit || defaultGenerate)
-                        : (profileDraft.veniceMultiEditModel ?? ''))
-                      : ''
-                    updateProfileDraft({
-                      apiMode,
-                      ...(apiMode === 'completions' ? { codexCli: false, grokApiCompat: false, responseFormatB64Json: false } : {}),
-                      ...(apiMode === 'ark_images' ? {
-                        codexCli: false,
-                        grokApiCompat: false,
-                        modelOptions: Array.from(new Set([
-                          ...(profileDraft.modelOptions ?? []),
-                          ...((profileDraft.modelOptions ?? []).some(savedModel => /seedream/i.test(savedModel))
-                            ? []
-                            : SEEDREAM_MODEL_PRESETS),
-                        ])),
-                      } : {}),
-                      model,
-                      baseUrl,
-                      veniceGenerateModel: generateModel,
-                      veniceEditModel: editModel,
-                      veniceMultiEditModel: multiEditModel,
-                      maxReferenceImages: (() => {
-                        const previousDefault = defaultMaxReferenceImages(profileDraft.apiMode)
-                        const current = profileDraft.maxReferenceImages
-                        if (current == null || current === previousDefault) {
-                          return defaultMaxReferenceImages(apiMode)
-                        }
-                        return normalizeMaxReferenceImages(apiMode, current)
-                      })(),
-                    })
-                  }}
-                  options={[
-                    { label: 'OpenAI Images API (/v1/images)', value: 'images' },
-                    { label: 'OpenAI Responses API (/v1/responses)', value: 'responses' },
-                    { label: 'OpenAI Completions API (/v1/chat/completions)', value: 'completions' },
-                    { label: t('字节火山方舟 / BytePlus Seedream API (/api/v3)'), value: 'ark_images' },
-                    { label: 'Videos API (/v1/videos)', value: 'videos' },
-                    { label: 'Venice Images (/image/*)', value: 'venice_images' },
-                    { label: 'WaveSpeed API (/api/v3)', value: 'wavespeed' },
-                    { label: 'Kie AI Jobs (/api/v1/jobs)', value: 'kie' },
-                  ]}
-                  selectedLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
-                  optionLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
-                  className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
-                />
-              </label>
+
                 {profileDraft.apiMode === 'venice_images' && (
                   <div className="mt-2 rounded-2xl border border-amber-200/70 bg-amber-50/80 px-3 py-2 text-xs leading-5 text-amber-700 dark:border-amber-400/20 dark:bg-amber-500/10 dark:text-amber-200">
                     {t("此模式需要分别填写 Venice 文生图、单图编辑、多图编辑三个模型。系统会自动分发：不上传图片时走文生图，上传 1 张图时走单图编辑，上传 2 到 N 张图时走多图编辑（N 为下方参考图上限）。")}</div>
@@ -3181,7 +3210,7 @@ const hasUnreadEndedReminders = useMemo(
                     onChange={(event) => updateProfileDraft({ model: event.target.value })}
                     onBlur={saveCurrentModelToDraft}
                     onClear={() => updateProfileDraft({ model: '' })}
-                    placeholder={getDefaultModelForMode(profileDraft.apiMode)}
+                    placeholder={profileDefaultModel}
                     className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                   />
                 </label>
@@ -3435,26 +3464,18 @@ const hasUnreadEndedReminders = useMemo(
               </div>
 
                             <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
-                {(profileDraft.apiMode === 'images' || profileDraft.apiMode === 'venice_images' || profileDraft.apiMode === 'responses' || profileDraft.apiMode === 'videos') && (
+                {profileDraft.apiMode === 'venice_images' && (
                   <PreferenceRow
                     title={t("Grok API 兼容")}
-                    description={profileDraft.apiMode === 'videos'
-                      ? t("启用后该视频配置会显示 Grok 相关能力设置。")
-                      : profileDraft.apiMode === 'venice_images'
-                        ? t("启用后按 Grok 风格提交尺寸参数。尺寸会换算成接口支持的比例与分辨率。遮罩编辑不会提交到该接口。")
-                        : t("启用后改用 xAI Images 接口的字段。尺寸会换算成 xAI 支持的比例与分辨率。遮罩编辑不会提交到该接口。")}
+                    description={t("启用后按 Grok 风格提交尺寸参数。尺寸会换算成接口支持的比例与分辨率。遮罩编辑不会提交到该接口。")}
                     checked={profileDraft.grokApiCompat}
                     onChange={(checked) => updateProfileDraft({
                       grokApiCompat: checked,
-                      ...(checked && profileDraft.apiMode !== 'videos' && !isMultiModelMode(profileDraft.apiMode)
-                        && !(profileDraft.modelOptions ?? []).some(savedModel => /grok/i.test(savedModel))
-                        ? { modelOptions: Array.from(new Set([...(profileDraft.modelOptions ?? []), 'grok-imagine-image-2.0'])) }
-                        : {}),
                       ...(checked ? { codexCli: false } : { xaiImage2kEnabled: false }),
                     })}
                   />
                 )}
-                {profileDraft.apiMode === 'videos' && profileDraft.grokApiCompat && (
+                {profileApiMode === 'videos' && profileProviderType === 'xai' && (
                   <div className="space-y-4 py-3">
                     <VideoResolutionOptionSelector
                       value={normalizeVideoResolutionOptions(profileDraft.videoResolutionOptions ?? [profileDraft.videoMaxResolution ?? '480p'])}
@@ -3490,17 +3511,17 @@ const hasUnreadEndedReminders = useMemo(
                     onChange={(checked) => updateProfileDraft({ xaiImage2kEnabled: checked })}
                   />
                 )}
-                {profileDraft.apiMode === 'images' && profileDraft.grokApiCompat && !profileDraft.codexCli && (
+                {profileProviderType === 'xai' && profileApiMode === 'images' && (
                   <PreferenceRow
                     title={t("单参考图时附加空白图")}
-                    description={t("默认关闭。开启后，Grok 编辑请求只有一张参考图时，会自动补一张很小的 64×64 纯白 PNG，以多图格式提交。适用于直接上传和公网参考图，空白图不会加入图库。任务开始后切换开关不影响当前请求；比例是否生效取决于上游。")}
+                    description={t("Grok 编辑请求只有一张参考图时，会自动补一张很小的 64×64 纯白 PNG，以多图格式提交。适用于直接上传和公网参考图，空白图不会加入图库。任务开始后切换开关不影响当前请求；比例是否生效取决于上游。")}
                     checked={profileDraft.grokAddBlankReferenceForSingleImage === true}
                     onChange={(checked) => updateProfileDraft({ grokAddBlankReferenceForSingleImage: checked })}
                   />
                 )}
                 {(profileDraft.apiMode === 'images' || profileDraft.apiMode === 'venice_images' || profileDraft.apiMode === 'responses' || profileDraft.apiMode === 'completions' || profileDraft.apiMode === 'ark_images') && (
                   <>
-                    {profileDraft.apiMode !== 'ark_images' && profileDraft.apiMode !== 'completions' && <PreferenceRow
+                    {profileProviderType !== 'xai' && profileDraft.apiMode !== 'ark_images' && profileDraft.apiMode !== 'completions' && <PreferenceRow
                       title={t("Codex CLI 模式")}
                       description={t("禁用该接口不支持的质量参数，并使用兼容的多图提交方式。")}
                       checked={profileDraft.codexCli}

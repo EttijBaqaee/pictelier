@@ -9,8 +9,8 @@ import {
   type SizeTier,
 } from '../lib/size'
 
-const TIERS: SizeTier[] = ['1K', '2K', '4K']
-const SIZE_LIMIT_TEXT = "由于模型限制，最终输出会自动规整到合法尺寸：宽高均为 16 的倍数，最大边长 3840px，宽高比不超过 3:1，总像素限制为 655360-8294400。"
+const TIERS: SizeTier[] = ['1K', '2K', '4K', '8K']
+const SIZE_LIMIT_TEXT = "尺寸会规整到通用范围：宽高为 16 的倍数，最大边长 7680px，宽高比不超过 3:1，总像素范围为 655360-58982400。上游模型可能再次调整实际分辨率。"
 const RATIOS = [
   { label: '1:1', value: '1:1' },
   { label: '3:2', value: '3:2' },
@@ -226,13 +226,18 @@ export default function SizePickerModal({ currentSize, onSelect, onClose }: Prop
               <div className="space-y-5 animate-fade-in">
                 <section>
                   <div className="mb-2 text-xs font-medium text-gray-400 dark:text-gray-500">{t("基准分辨率")}</div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-4 gap-2">
                     {TIERS.map((item) => (
                       <button key={item} className={buttonClass(tier === item)} onClick={() => setTier(item)}>
                         {item}
                       </button>
                     ))}
                   </div>
+                  {tier === '8K' && (
+                    <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">
+                      {t("慎用！除非你确认模型真的支持！")}
+                    </p>
+                  )}
                 </section>
 
                 <section>

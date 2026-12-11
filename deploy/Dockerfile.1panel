@@ -45,7 +45,7 @@ COPY --from=build /app/LICENSE /app/NOTICE /app/
 RUN mkdir -p /app/data && chown node:node /app/data \
   && node -e "new(require('/app/server/node_modules/better-sqlite3'))(':memory:').exec('SELECT 1'); require('/app/server/node_modules/sharp')" \
   && ffmpeg -version >/dev/null && ffprobe -version >/dev/null
-LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.22" org.opencontainers.image.licenses="AGPL-3.0-only"
+LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.23" org.opencontainers.image.licenses="AGPL-3.0-only"
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 VOLUME ["/app/data"]

@@ -1,12 +1,14 @@
 const SIZE_PATTERN = /^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/
 const RATIO_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*[:xX×]\s*(\d+(?:\.\d+)?)\s*$/
 const SIZE_MULTIPLE = 16
-const MAX_EDGE = 3840
+const MAX_EDGE = 7680
 const MAX_ASPECT_RATIO = 3
 const MIN_PIXELS = 655_360
-const MAX_PIXELS = 8_294_400
+const MAX_PIXELS = 58_982_400
+const STANDARD_SIZE_LIMITS = { maxEdge: 3840, maxPixels: 8_294_400 }
+const EIGHT_K_SIZE_LIMITS = { maxEdge: MAX_EDGE, maxPixels: MAX_PIXELS }
 
-export type SizeTier = '1K' | '2K' | '4K'
+export type SizeTier = '1K' | '2K' | '4K' | '8K'
 
 function roundToMultiple(value: number, multiple: number) {
   return Math.max(multiple, Math.round(value / multiple) * multiple)
@@ -20,7 +22,7 @@ function ceilToMultiple(value: number, multiple: number) {
   return Math.max(multiple, Math.ceil(value / multiple) * multiple)
 }
 
-function normalizeDimensions(width: number, height: number) {
+function normalizeDimensions(width: number, height: number, limits = EIGHT_K_SIZE_LIMITS) {
   let normalizedWidth = roundToMultiple(width, SIZE_MULTIPLE)
   let normalizedHeight = roundToMultiple(height, SIZE_MULTIPLE)
 
@@ -36,8 +38,8 @@ function normalizeDimensions(width: number, height: number) {
 
   for (let i = 0; i < 4; i++) {
     const maxEdge = Math.max(normalizedWidth, normalizedHeight)
-    if (maxEdge > MAX_EDGE) {
-      scaleToFit(MAX_EDGE / maxEdge)
+    if (maxEdge > limits.maxEdge) {
+      scaleToFit(limits.maxEdge / maxEdge)
     }
 
     if (normalizedWidth / normalizedHeight > MAX_ASPECT_RATIO) {
@@ -47,8 +49,8 @@ function normalizeDimensions(width: number, height: number) {
     }
 
     const pixels = normalizedWidth * normalizedHeight
-    if (pixels > MAX_PIXELS) {
-      scaleToFit(Math.sqrt(MAX_PIXELS / pixels))
+    if (pixels > limits.maxPixels) {
+      scaleToFit(Math.sqrt(limits.maxPixels / pixels))
     } else if (pixels < MIN_PIXELS) {
       scaleToFill(Math.sqrt(MIN_PIXELS / pixels))
     }
@@ -57,12 +59,12 @@ function normalizeDimensions(width: number, height: number) {
   return { width: normalizedWidth, height: normalizedHeight }
 }
 
-export function normalizeImageDimensions(width: number, height: number) {
+export function normalizeImageDimensions(width: number, height: number, limits = EIGHT_K_SIZE_LIMITS) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     return null
   }
 
-  const normalized = normalizeDimensions(width, height)
+  const normalized = normalizeDimensions(width, height, limits)
   return `${normalized.width}x${normalized.height}`
 }
 
@@ -163,8 +165,8 @@ export function calculateImageSize(tier: SizeTier, ratio: string) {
 
   const { width: ratioWidth, height: ratioHeight } = parsed
   if (ratioWidth === ratioHeight) {
-    const side = tier === '1K' ? 1024 : tier === '2K' ? 2048 : 3840
-    return normalizeImageSize(`${side}x${side}`)
+    const side = tier === '1K' ? 1024 : tier === '2K' ? 2048 : tier === '4K' ? 3840 : 7680
+    return normalizeImageDimensions(side, side, tier === '8K' ? EIGHT_K_SIZE_LIMITS : STANDARD_SIZE_LIMITS)
   }
 
   if (tier === '1K') {
@@ -178,14 +180,14 @@ export function calculateImageSize(tier: SizeTier, ratio: string) {
     return `${width}x${height}`
   }
 
-  const longSide = tier === '2K' ? 2048 : 3840
+  const longSide = tier === '2K' ? 2048 : tier === '4K' ? 3840 : 7680
   const width = ratioWidth > ratioHeight
     ? longSide
     : roundToMultiple(longSide * ratioWidth / ratioHeight, SIZE_MULTIPLE)
   const height = ratioWidth > ratioHeight
     ? roundToMultiple(longSide * ratioHeight / ratioWidth, SIZE_MULTIPLE)
     : longSide
-  return normalizeImageSize(`${width}x${height}`)
+  return normalizeImageDimensions(width, height, tier === '8K' ? EIGHT_K_SIZE_LIMITS : STANDARD_SIZE_LIMITS)
 }
 
 function calculateBaseImageDimensions(tier: SizeTier, ratio: string) {
@@ -194,7 +196,7 @@ function calculateBaseImageDimensions(tier: SizeTier, ratio: string) {
 
   const { width: ratioWidth, height: ratioHeight } = parsed
   if (ratioWidth === ratioHeight) {
-    const side = tier === '1K' ? 1024 : tier === '2K' ? 2048 : 3840
+    const side = tier === '1K' ? 1024 : tier === '2K' ? 2048 : tier === '4K' ? 3840 : 7680
     return { width: side, height: side }
   }
 
@@ -210,7 +212,7 @@ function calculateBaseImageDimensions(tier: SizeTier, ratio: string) {
     }
   }
 
-  const longSide = tier === '2K' ? 2048 : 3840
+  const longSide = tier === '2K' ? 2048 : tier === '4K' ? 3840 : 7680
   return {
     width: ratioWidth > ratioHeight
       ? longSide
@@ -244,5 +246,5 @@ export function calculateImageSizeWithScale(tier: SizeTier, ratio: string, scale
   const safePercent = Math.max(1, Math.min(100, scalePercent))
   const scaledWidth = base.width * safePercent / 100
   const scaledHeight = base.height * safePercent / 100
-  return normalizeImageDimensions(scaledWidth, scaledHeight)
+  return normalizeImageDimensions(scaledWidth, scaledHeight, tier === '8K' ? EIGHT_K_SIZE_LIMITS : STANDARD_SIZE_LIMITS)
 }

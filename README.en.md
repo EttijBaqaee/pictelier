@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.22
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.23
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -14,7 +14,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 <details>
 <summary>Volcengine / BytePlus: Seedream 5.5 and 5.0 Pro</summary>
 
-Choose the Seedream API mode under provider settings and enter the matching platform's API URL, key and model ID. If no saved model contains `seedream`, the two BytePlus model IDs below are added automatically. For Volcengine, replace them with the corresponding `doubao-` IDs. Both regions use JSON `POST /images/generations` for generation and editing.
+Choose **ByteDance/BytePlus → Images API (/v1/images)** under provider settings and enter the matching platform's API URL, key and model ID. If no saved model contains `seedream`, the two BytePlus model IDs below are added automatically. For Volcengine, replace them with the corresponding `doubao-` IDs. Both regions use JSON `POST /images/generations` for generation and editing.
 
 | Platform | Base URL | Seedream 5.5 | Seedream 5.0 Pro |
 | --- | --- | --- | --- |
@@ -29,11 +29,21 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-22) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-23) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-23"></a>
+
+## What changes in 0.3.66.23
+
+- **Provider groups:** choose a provider type before its API, grouped into OpenAI compatible, xAI, ByteDance/BytePlus, and Other protocols. xAI includes image and video APIs; existing profiles are classified automatically.
+- **8K sizes:** add an 8K tier to aspect-ratio sizing, with a red warning to confirm model support. Existing 1K, 2K, and 4K tiers retain their size rules.
+- **Model suggestions:** OpenAI compatible defaults to Images. Only Images adds `gpt-image-2`, and only when neither the current model nor saved models contain `gpt`.
+- **xAI image options:** entering xAI Images enables 2K and the blank-image option for single-reference edits. Saved manual off settings are preserved. Blank images work with uploads and public reference URLs.
+- **Retained controls:** keep GPT image extensions, generation parameters, and protocol-specific settings. Provider and API labels wrap on narrow screens.
 
 <a id="release-0-3-66-22"></a>
 
@@ -162,7 +172,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.22` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.23` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -171,7 +181,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.22 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.23 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -227,11 +237,16 @@ Set `TRUSTED_PROXIES` to the actual proxy IP addresses or restricted CIDRs, comm
 
 Log in as administrator and open **Settings → API configuration**. Add the provider URL, server-side API key, exact model name, and interface mode. Set one profile as the default. Provider-specific timeout and proxy options belong to each profile.
 
-- **Images** submits image generation and editing requests. Ordinary edits use multipart file uploads.
-- **Responses** uses a model/tool-compatible Responses endpoint.
-- **Grok API compatibility** selects xAI-style image fields, aspect ratios, and resolution options. Enable it only if the provider requires that format.
-- **Venice, WaveSpeed, and Kie** retain their separate request paths and capability controls.
-- **Videos** provides video generation with the configured resolution and duration choices.
+Choose a provider type, then its API:
+
+| Provider type | APIs |
+| --- | --- |
+| OpenAI compatible | Images (`/v1/images`), Responses (`/v1/responses`), Completions (`/v1/chat/completions`) |
+| xAI | Images (`/v1/images`), Videos (`/v1/videos`) |
+| ByteDance/BytePlus | Images (`/v1/images`); requests use the Ark / BytePlus `/api/v3/images/generations` protocol |
+| Other protocols | Venice Images (`/image/*`), WaveSpeed (`/api/v3`), Kie AI Jobs (`/api/v1/jobs`) |
+
+OpenAI compatible defaults to Images and retains GPT image extensions. xAI shows separate image and video options. Aspect-ratio sizing includes 8K; confirm model support before using it.
 
 The request timeout is configured per provider. Existing saved profiles are not overwritten by environment initialization values.
 
@@ -262,7 +277,7 @@ Confirmed official model IDs include `gpt-image-2.6-sunburst` and `gpt-image-2.6
 
 ### Public reference URLs
 
-For providers that require JSON image URLs, enable **Use public reference URLs** in an Images profile and enter the public origin, such as `https://example.com` or `http://public-ip:port`. Do not include a path. Grok profiles can also enable **Grok API compatibility**; Codex CLI mode remains mutually exclusive with public reference URLs.
+For providers that require JSON image URLs, enable **Use public reference URLs** in an Images profile and enter the public origin, such as `https://example.com` or `http://public-ip:port`. Do not include a path. Choose **xAI → Images** for Grok image requests. Codex CLI mode remains mutually exclusive with public reference URLs.
 
 Standard Images profiles send `images[].image_url` and optional `mask.image_url`. Grok profiles send `image.url` for one reference or `images[].url` for multiple references in their selected order, without masks. Both use `/v1/images/edits`. Disabling public URLs restores file uploads for standard Images or Base64 images for Grok. Without references, text-to-image behavior is unchanged.
 
