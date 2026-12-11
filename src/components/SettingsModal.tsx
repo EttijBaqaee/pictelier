@@ -1,3 +1,4 @@
+import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCodeName'
 import ImageExtensionSettings from './ImageExtensionSettings'
 import { appUrl } from '../lib/appUrl'
 import AppearanceControls, { AppearancePreferences } from './AppearanceControls'
@@ -424,6 +425,58 @@ function ClearButton({ onClear, label }: { onClear: () => void; label: string })
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M6 18L18 6M6 6l12 12" />
       </svg>
     </button>
+  )
+}
+
+function UsageCodeSaveButton({ label, onSave, disabled, className = '' }: {
+  label: string
+  onSave: () => void
+  disabled: boolean
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onSave}
+      className={`absolute top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-emerald-600 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40 dark:text-emerald-400 dark:hover:bg-emerald-500/10 ${className}`}
+    >
+      <svg className="h-4 w-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="m5 12 4 4L19 6" />
+      </svg>
+    </button>
+  )
+}
+
+function UsageCodeQuotaInput({ value, savedQuota, onChange, onSave, disabled }: {
+  value: string
+  savedQuota: number
+  onChange: (value: string) => void
+  onSave: () => void
+  disabled: boolean
+}) {
+  const isChanged = (value || '0') !== String(savedQuota)
+  return (
+    <div className="relative">
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value.replace(/\s/gu, ''))}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            if (isChanged && !disabled) onSave()
+          }
+        }}
+        inputMode="text"
+        disabled={disabled}
+        className={`w-full rounded-xl border border-gray-200/70 bg-white/70 py-2 pl-3 ${isChanged ? 'pr-20' : 'pr-10'} text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-500/15 dark:border-white/[0.08] dark:bg-white/[0.03]`}
+        placeholder={t("0 表示禁用")}
+      />
+      {isChanged && <UsageCodeSaveButton label={t("保存额度")} disabled={disabled} onSave={onSave} className="right-9" />}
+      {value && !disabled && <ClearButton onClear={() => onChange('')} label={t("清空输入")} />}
+    </div>
   )
 }
 
@@ -2564,6 +2617,10 @@ const hasUnreadEndedReminders = useMemo(
   }
 
   const handleCreateUsageCode = async () => {
+    if (isUsageCodeNameTooLong(newCodeName)) {
+      useStore.getState().showToast(t("使用码名称最多相当于 32 个中文字符（英文和数字按半个计算）"), 'error')
+      return
+    }
     const createQuotaMap = (
       quotaProfiles: BackendProviderProfile[],
       draftValues: Record<string, string>,
@@ -2596,7 +2653,7 @@ const hasUnreadEndedReminders = useMemo(
 
     try {
       const result = await createBackendUsageCode({
-        name: newCodeName.trim() || t("未命名使用码"),
+        name: normalizeUsageCodeName(newCodeName) || t("未命名使用码"),
         userTier: newCodeUserTier,
         allowedProviderProfileIds: newCodeAllowedProviderProfileIds,
         providerImageQuotas,
@@ -2652,7 +2709,11 @@ const hasUnreadEndedReminders = useMemo(
   const handleSubmitUsageCodeName = async (code: BackendUsageCode) => {
     const draft = usageCodeNameDrafts[code.id]
     if (draft === undefined) return
-    const name = draft.trim() || t("未命名使用码")
+    const name = normalizeUsageCodeName(draft) || t("未命名使用码")
+    if (isUsageCodeNameTooLong(name)) {
+      useStore.getState().showToast(t("使用码名称最多相当于 32 个中文字符（英文和数字按半个计算）"), 'error')
+      return
+    }
     if (name !== code.name && !(await handleUpdateUsageCode(code.id, { name }))) return
     setUsageCodeNameDrafts((prev) => {
       if (prev[code.id] !== draft) return prev
@@ -2672,7 +2733,7 @@ const hasUnreadEndedReminders = useMemo(
     const draftValue = draftState[code.id]?.[providerProfileId]
     if (draftValue === undefined) return
 
-    const trimmedValue = draftValue.trim()
+    const trimmedValue = draftValue.replace(/\s/gu, '')
     const currentQuota = quotaType === 'video'
       ? code.providerVideoQuotas?.[providerProfileId] ?? 0
       : code.providerImageQuotas?.[providerProfileId] ?? 0
@@ -3990,7 +4051,9 @@ const hasUnreadEndedReminders = useMemo(
                 <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_5rem]">
                   <ClearableInput
                     value={newCodeName}
-                    onChange={(event) => setNewCodeName(event.target.value)}
+                    onChange={(event) => setNewCodeName(normalizeUsageCodeName(event.target.value))}
+                    aria-invalid={isUsageCodeNameTooLong(newCodeName)}
+                    aria-describedby={isUsageCodeNameTooLong(newCodeName) ? 'new-usage-code-name-error' : undefined}
                     onClear={() => setNewCodeName('')}
                     placeholder={t("使用码名称")}
                     className="rounded-xl border border-gray-200/70 bg-white/70 px-3 py-2 text-sm outline-none dark:border-white/[0.08] dark:bg-white/[0.03]"
@@ -3998,10 +4061,14 @@ const hasUnreadEndedReminders = useMemo(
                   <button
                     type="button"
                     onClick={handleCreateUsageCode}
-                    className="rounded-xl bg-blue-500 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-600"
+                    disabled={isUsageCodeNameTooLong(newCodeName)}
+                    className="rounded-xl bg-blue-500 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {t("生成")}</button>
                 </div>
+                {isUsageCodeNameTooLong(newCodeName) && (
+                  <p id="new-usage-code-name-error" role="alert" className="mt-1 text-xs leading-5 text-red-600 dark:text-red-400">{t("使用码名称最多相当于 32 个中文字符（英文和数字按半个计算）")}</p>
+                )}
                 {latestPlainCode && (
                   <div className="mt-3 flex items-center gap-2 rounded-xl bg-white px-3 py-2 text-sm dark:bg-black/20">
                     <span className="shrink-0 text-gray-500 dark:text-gray-400">{t("新使用码：")}</span>
@@ -4100,7 +4167,7 @@ const hasUnreadEndedReminders = useMemo(
                             <ClearableInput
                               value={newCodeProviderImageQuotas[profile.id] ?? ''}
                               onChange={(event) => {
-                                const value = event.target.value
+                                const value = event.target.value.replace(/\s/gu, '')
                                 const nextProviderImageQuotas = {
                                   ...newCodeProviderImageQuotas,
                                   [profile.id]: value,
@@ -4148,7 +4215,7 @@ const hasUnreadEndedReminders = useMemo(
                               onChange={(event) => {
                                 setNewCodeProviderVideoQuotas((prev) => ({
                                   ...prev,
-                                  [profile.id]: event.target.value,
+                                  [profile.id]: event.target.value.replace(/\s/gu, ''),
                                 }))
                               }}
                               onClear={() => setNewCodeProviderVideoQuotas((prev) => ({
@@ -4196,6 +4263,10 @@ const hasUnreadEndedReminders = useMemo(
                   const videoQuotaEditorProfiles = getQuotaEditorProfiles(code.allowedProviderProfileIds, 'video')
                   const isExpanded = expandedUsageCodeIds.includes(code.id)
                   const isCodeSaving = savingUsageCodeIds.includes(code.id)
+                  const usageCodeNameValue = usageCodeNameDrafts[code.id] ?? code.name
+                  const isNameChanged = usageCodeNameDrafts[code.id] !== undefined
+                    && (normalizeUsageCodeName(usageCodeNameValue) || t("未命名使用码")) !== code.name
+                  const isNameTooLong = isUsageCodeNameTooLong(usageCodeNameValue)
                   const enabledProfiles = getEnabledProfilesForUsageCode(code.allowedProviderProfileIds)
                   const legacyImageUsageCount = getLegacyImageUsageCount(code)
                   return (
@@ -4223,27 +4294,39 @@ const hasUnreadEndedReminders = useMemo(
                               <div className="relative">
                                 <input
                                   aria-label={t("使用码名称")}
-                                  title={t("修改名称后，按回车或移开焦点保存")}
+                                  title={t("修改名称后，点击 √ 或按回车保存")}
                                   placeholder={t("使用码名称")}
                                   disabled={isCodeSaving}
-                                  value={usageCodeNameDrafts[code.id] ?? code.name}
+                                  value={usageCodeNameValue}
+                                  aria-invalid={isNameTooLong}
+                                  aria-describedby={isNameTooLong ? `usage-code-name-error-${code.id}` : undefined}
                                   onChange={(event) => {
-                                    const name = event.target.value
+                                    const name = normalizeUsageCodeName(event.target.value)
                                     setUsageCodeNameDrafts((prev) => ({ ...prev, [code.id]: name }))
                                   }}
-                                  onBlur={() => void handleSubmitUsageCodeName(code)}
                                   onKeyDown={(event) => {
                                     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                                       event.preventDefault()
-                                      event.currentTarget.blur()
+                                      if (isNameChanged && !isCodeSaving && !isNameTooLong) void handleSubmitUsageCodeName(code)
                                     }
                                   }}
-                                  className="w-full rounded-lg border border-gray-200/70 bg-white/70 py-1.5 pl-2.5 pr-8 text-sm font-medium text-gray-800 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-500/15 disabled:opacity-60 dark:border-white/[0.12] dark:bg-white/[0.03] dark:text-gray-100"
+                                  className={`w-full rounded-lg border border-gray-200/70 bg-white/70 py-1.5 pl-2.5 ${isNameChanged ? 'pr-16' : 'pr-8'} text-sm font-medium text-gray-800 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-500/15 disabled:opacity-60 dark:border-white/[0.12] dark:bg-white/[0.03] dark:text-gray-100`}
                                 />
+                                {isNameChanged && (
+                                  <UsageCodeSaveButton
+                                    label={t("保存使用码名称")}
+                                    disabled={isCodeSaving || isNameTooLong}
+                                    onSave={() => void handleSubmitUsageCodeName(code)}
+                                    className="right-7"
+                                  />
+                                )}
                                 <svg className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M16.862 4.487a2.1 2.1 0 0 1 2.97 2.97L8.25 19.04 4 20l.96-4.25L16.862 4.487Z" />
                                 </svg>
                               </div>
+                              {isNameTooLong && (
+                                <p id={`usage-code-name-error-${code.id}`} role="alert" className="mt-1 text-[11px] leading-4 text-red-600 dark:text-red-400">{t("使用码名称最多相当于 32 个中文字符（英文和数字按半个计算）")}</p>
+                              )}
                               <div className="mt-1">
                                 <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
                                   code.userTier === 'paid'
@@ -4347,7 +4430,7 @@ const hasUnreadEndedReminders = useMemo(
                           </div>
                           {isExpanded && (
                             <div id={`usage-code-editor-${code.id}`}>
-                              <p className="mt-3 text-xs leading-5 text-gray-500 dark:text-gray-400">{t("修改后自动保存。额度可填总数，也可输入 +10 或 -5；已用次数不会重置。")}</p>
+                              <p className="mt-3 text-xs leading-5 text-gray-500 dark:text-gray-400">{t("名称和额度有变化时，点击 √ 或在输入框按回车保存。额度支持 +10 或 -5，已用次数不会重置。")}</p>
                               <label className="mt-3 block">
                                 <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("用户类型")}</span>
                                 <Select
@@ -4440,30 +4523,18 @@ const hasUnreadEndedReminders = useMemo(
                                               {t("已用：")}{code.providerUsedImageCredits?.[profile.id] ?? 0}
                                             </span>
                                           </div>
-                                          <ClearableInput
+                                          <UsageCodeQuotaInput
                                             value={providerQuotaValue}
-                                            onChange={(event) => setUsageCodeProviderImageQuotaDrafts((prev) => ({
+                                            savedQuota={code.providerImageQuotas?.[profile.id] ?? 0}
+                                            onChange={(value) => setUsageCodeProviderImageQuotaDrafts((prev) => ({
                                               ...prev,
                                               [code.id]: {
                                                 ...(prev[code.id] ?? {}),
-                                                [profile.id]: event.target.value,
+                                                [profile.id]: value,
                                               },
                                             }))}
-                                            onClear={() => setUsageCodeProviderImageQuotaDrafts((prev) => ({
-                                              ...prev,
-                                              [code.id]: {
-                                                ...(prev[code.id] ?? {}),
-                                                [profile.id]: '',
-                                              },
-                                            }))}
-                                            onBlur={() => void handleSubmitProviderQuota(code, profile.id, 'image')}
-                                            onKeyDown={(event) => {
-                                              if (event.key === 'Enter') event.currentTarget.blur()
-                                            }}
-                                            inputMode="text"
+                                            onSave={() => void handleSubmitProviderQuota(code, profile.id, 'image')}
                                             disabled={isCodeSaving}
-                                            className="w-full rounded-xl border border-gray-200/70 bg-white/70 px-3 py-2 text-sm outline-none dark:border-white/[0.08] dark:bg-white/[0.03]"
-                                            placeholder={t("0 表示禁用")}
                                           />
                                         </label>
                                       )
@@ -4490,30 +4561,18 @@ const hasUnreadEndedReminders = useMemo(
                                               {t("已用：")}{code.providerUsedVideoCredits?.[profile.id] ?? 0}
                                             </span>
                                           </div>
-                                          <ClearableInput
+                                          <UsageCodeQuotaInput
                                             value={providerQuotaValue}
-                                            onChange={(event) => setUsageCodeProviderVideoQuotaDrafts((prev) => ({
+                                            savedQuota={code.providerVideoQuotas?.[profile.id] ?? 0}
+                                            onChange={(value) => setUsageCodeProviderVideoQuotaDrafts((prev) => ({
                                               ...prev,
                                               [code.id]: {
                                                 ...(prev[code.id] ?? {}),
-                                                [profile.id]: event.target.value,
+                                                [profile.id]: value,
                                               },
                                             }))}
-                                            onClear={() => setUsageCodeProviderVideoQuotaDrafts((prev) => ({
-                                              ...prev,
-                                              [code.id]: {
-                                                ...(prev[code.id] ?? {}),
-                                                [profile.id]: '',
-                                              },
-                                            }))}
-                                            onBlur={() => void handleSubmitProviderQuota(code, profile.id, 'video')}
-                                            onKeyDown={(event) => {
-                                              if (event.key === 'Enter') event.currentTarget.blur()
-                                            }}
-                                            inputMode="text"
+                                            onSave={() => void handleSubmitProviderQuota(code, profile.id, 'video')}
                                             disabled={isCodeSaving}
-                                            className="w-full rounded-xl border border-gray-200/70 bg-white/70 px-3 py-2 text-sm outline-none dark:border-white/[0.08] dark:bg-white/[0.03]"
-                                            placeholder={t("0 表示禁用")}
                                           />
                                         </label>
                                       )

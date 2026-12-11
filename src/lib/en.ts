@@ -1,8 +1,11 @@
 export const englishMessages: Record<string, string> = {
-  "修改名称后，按回车或移开焦点保存": "After renaming, press Enter or leave the field to save",
+  "修改名称后，点击 √ 或按回车保存": "After renaming, click √ or press Enter to save",
+  "保存使用码名称": "Save access code name",
+  "保存额度": "Save quota",
+  "使用码名称最多相当于 32 个中文字符（英文和数字按半个计算）": "Access code names allow up to 32 Chinese characters or 64 English letters/digits, or an equivalent mix",
   "编辑授权与额度": "Edit access and quotas",
   "使用码已更新": "Access code updated",
-  "修改后自动保存。额度可填总数，也可输入 +10 或 -5；已用次数不会重置。": "Changes save automatically. Enter a total quota or +10 / -5. Used credits are preserved.",
+  "名称和额度有变化时，点击 √ 或在输入框按回车保存。额度支持 +10 或 -5，已用次数不会重置。": "When a name or quota changes, click √ or press Enter in the field to save. Quotas support +10 / -5. Used credits are preserved.",
   "服务商类型": "Provider type",
   "OpenAI 兼容接口": "OpenAI compatible",
   "字节跳动/BytePlus": "ByteDance/BytePlus",

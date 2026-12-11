@@ -1,3 +1,4 @@
+import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCodeName.js'
 import { REFERENCE_IMAGE_MODES, normalizeReferenceImageMode } from '../lib/referenceImageMode.js'
 import { normalizeImageExtensions } from "../lib/imageCapabilities.js"
 import { deduplicateStoredInputImages } from '../lib/inputImageStorage.js'
@@ -558,8 +559,15 @@ const reminderListSchema = z.object({
   items: z.array(reminderItemSchema),
 })
 
+const usageCodeNameSchema = z.string().transform(normalizeUsageCodeName).pipe(
+  z.string().min(1).refine(
+    (value) => !isUsageCodeNameTooLong(value),
+    { message: '使用码名称最多相当于 32 个中文字符（英文和数字按半个计算）' },
+  ),
+)
+
 const usageCodeCreateSchema = z.object({
-  name: z.string().min(1).optional(),
+  name: usageCodeNameSchema.optional(),
   userTier: z.enum(['free', 'paid']).optional(),
   allowedProviderProfileIds: z.array(z.string().min(1)).nullable().optional(),
   providerImageQuotas: z.record(z.string().min(1), z.number().int().nonnegative()).nullable().optional(),
@@ -567,7 +575,7 @@ const usageCodeCreateSchema = z.object({
 })
 
 const usageCodePatchSchema = z.object({
-  name: z.string().min(1).optional(),
+  name: usageCodeNameSchema.optional(),
   userTier: z.enum(['free', 'paid']).optional(),
   isEnabled: z.boolean().optional(),
   allowedProviderProfileIds: z.array(z.string().min(1)).nullable().optional(),
@@ -4303,7 +4311,12 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.post('/api/admin/usage-codes', async (request, reply) => {
     await requireAdmin(app, request, reply)
-    const payload = usageCodeCreateSchema.parse(request.body)
+    const parsed = usageCodeCreateSchema.safeParse(request.body)
+    if (!parsed.success) {
+      reply.code(400)
+      return { message: parsed.error.issues[0]?.message ?? '使用码设置无效' }
+    }
+    const payload = parsed.data
     const code = createPlainUsageCode()
     const usageCode = app.db.createUsageCode({
       id: crypto.randomUUID(),
@@ -4369,7 +4382,12 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
   app.patch('/api/admin/usage-codes/:codeId', async (request, reply) => {
     await requireAdmin(app, request, reply)
     const params = z.object({ codeId: z.string().min(1) }).parse(request.params)
-    const payload = usageCodePatchSchema.parse(request.body)
+    const parsed = usageCodePatchSchema.safeParse(request.body)
+    if (!parsed.success) {
+      reply.code(400)
+      return { message: parsed.error.issues[0]?.message ?? '使用码设置无效' }
+    }
+    const payload = parsed.data
     const current = app.db.getUsageCode(params.codeId)
     if (!current) {
       reply.code(404)
