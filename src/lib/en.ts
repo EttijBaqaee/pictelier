@@ -1,4 +1,5 @@
 export const englishMessages: Record<string, string> = {
+  "修改名称后，按回车或移开焦点保存": "After renaming, press Enter or leave the field to save",
   "编辑授权与额度": "Edit access and quotas",
   "使用码已更新": "Access code updated",
   "修改后自动保存。额度可填总数，也可输入 +10 或 -5；已用次数不会重置。": "Changes save automatically. Enter a total quota or +10 / -5. Used credits are preserved.",

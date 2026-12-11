@@ -587,6 +587,7 @@ export default function SettingsModal() {
   const [latestPlainCode, setLatestPlainCode] = useState('')
   const [usageCodeProviderImageQuotaDrafts, setUsageCodeProviderImageQuotaDrafts] = useState<Record<string, Record<string, string>>>({})
   const [usageCodeProviderVideoQuotaDrafts, setUsageCodeProviderVideoQuotaDrafts] = useState<Record<string, Record<string, string>>>({})
+  const [usageCodeNameDrafts, setUsageCodeNameDrafts] = useState<Record<string, string>>({})
   const [usageCodeSearchQuery, setUsageCodeSearchQuery] = useState('')
   const [expandedUsageCodeIds, setExpandedUsageCodeIds] = useState<string[]>([])
   const [savingUsageCodeIds, setSavingUsageCodeIds] = useState<string[]>([])
@@ -2648,6 +2649,19 @@ const hasUnreadEndedReminders = useMemo(
     }
   }
 
+  const handleSubmitUsageCodeName = async (code: BackendUsageCode) => {
+    const draft = usageCodeNameDrafts[code.id]
+    if (draft === undefined) return
+    const name = draft.trim() || t("未命名使用码")
+    if (name !== code.name && !(await handleUpdateUsageCode(code.id, { name }))) return
+    setUsageCodeNameDrafts((prev) => {
+      if (prev[code.id] !== draft) return prev
+      const next = { ...prev }
+      delete next[code.id]
+      return next
+    })
+  }
+
   const handleSubmitProviderQuota = async (
     code: BackendUsageCode,
     providerProfileId: string,
@@ -4206,17 +4220,30 @@ const hasUnreadEndedReminders = useMemo(
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
-                              <ClearableInput
-                                disabled={isCodeSaving}
-                                value={code.name}
-                                onChange={(event) => {
-                                  const name = event.target.value
-                                  setUsageCodes((prev) => prev.map((item) => item.id === code.id ? { ...item, name } : item))
-                                }}
-                                onClear={() => setUsageCodes((prev) => prev.map((item) => item.id === code.id ? { ...item, name: '' } : item))}
-                                onBlur={() => handleUpdateUsageCode(code.id, { name: code.name.trim() || t("未命名使用码") })}
-                                className="w-full rounded-lg bg-transparent pr-2 text-sm font-medium text-gray-800 outline-none dark:text-gray-100"
-                              />
+                              <div className="relative">
+                                <input
+                                  aria-label={t("使用码名称")}
+                                  title={t("修改名称后，按回车或移开焦点保存")}
+                                  placeholder={t("使用码名称")}
+                                  disabled={isCodeSaving}
+                                  value={usageCodeNameDrafts[code.id] ?? code.name}
+                                  onChange={(event) => {
+                                    const name = event.target.value
+                                    setUsageCodeNameDrafts((prev) => ({ ...prev, [code.id]: name }))
+                                  }}
+                                  onBlur={() => void handleSubmitUsageCodeName(code)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                      event.preventDefault()
+                                      event.currentTarget.blur()
+                                    }
+                                  }}
+                                  className="w-full rounded-lg border border-gray-200/70 bg-white/70 py-1.5 pl-2.5 pr-8 text-sm font-medium text-gray-800 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-500/15 disabled:opacity-60 dark:border-white/[0.12] dark:bg-white/[0.03] dark:text-gray-100"
+                                />
+                                <svg className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M16.862 4.487a2.1 2.1 0 0 1 2.97 2.97L8.25 19.04 4 20l.96-4.25L16.862 4.487Z" />
+                                </svg>
+                              </div>
                               <div className="mt-1">
                                 <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
                                   code.userTier === 'paid'
