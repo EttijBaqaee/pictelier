@@ -40,9 +40,9 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 ## What changes in 0.3.66.22
 
 - **Volcengine / BytePlus Seedream:** add Seedream 5.5 and 5.0 Pro generation and reference-image editing, using Base64 or public URLs. Reuse existing size settings, disable watermarks by default, and offer standard / fast generation for 5.0 Pro.
-- **OpenAI Completions:** add image generation and single- or multiple-reference editing through `/v1/chat/completions`, including Base64, Markdown and image-link responses. The Base64 response toggle is not required.
+- **OpenAI Completions:** add image generation and single- or multiple-reference editing through `/v1/chat/completions`, including Base64, Markdown and image-link responses.
 - **Protocol selection:** update labels and order, and wrap both selected labels and dropdown options on narrow screens.
-- **Model suggestions:** add `dola-seedream-5-5-261028` and `dola-seedream-5-0-pro-260628` only when no saved model contains `seedream`; add `grok-imagine-image-2.0` in Grok compatibility mode only when no saved model contains `grok`. Seedream does not prefill an API URL.
+- **Model suggestions:** add `dola-seedream-5-5-261028` and `dola-seedream-5-0-pro-260628` only when no saved model contains `seedream`; add `grok-imagine-image-2.0` in Grok compatibility mode only when no saved model contains `grok`.
 - **Runtime image cleanup:** keep the runtime lean and exclude build caches and development remnants.
 
 <a id="release-0-3-66-21"></a>
