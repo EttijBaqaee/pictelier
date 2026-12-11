@@ -316,6 +316,11 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         reply.code(403)
         return { message: '使用码不可用' }
       }
+      const selectedUsageCode = auth.usageCodes.find((code) => code.id === selectedUsageCodeId)
+      if (selectedUsageCode?.allowedProviderProfileIds != null && !selectedUsageCode.allowedProviderProfileIds.includes(providerProfile.id)) {
+        reply.code(403)
+        return { message: '当前使用码无权调用该 API 配置' }
+      }
       reservedImageCredits = taskType === 'video' ? 1 : parsedParams.n
     }
 

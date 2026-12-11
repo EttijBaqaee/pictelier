@@ -1,4 +1,7 @@
 export const englishMessages: Record<string, string> = {
+  "编辑授权与额度": "Edit access and quotas",
+  "使用码已更新": "Access code updated",
+  "修改后自动保存。额度可填总数，也可输入 +10 或 -5；已用次数不会重置。": "Changes save automatically. Enter a total quota or +10 / -5. Used credits are preserved.",
   "服务商类型": "Provider type",
   "OpenAI 兼容接口": "OpenAI compatible",
   "字节跳动/BytePlus": "ByteDance/BytePlus",

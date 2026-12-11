@@ -45,6 +45,8 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 - **xAI image options:** entering xAI Images enables 2K and the blank-image option for single-reference edits. Saved manual off settings are preserved. Blank images work with uploads and public reference URLs.
 - **Retained controls:** keep GPT image extensions, generation parameters, and protocol-specific settings. Provider and API labels wrap on narrow screens.
 
+- **Access-code editing:** add a clear edit entry for existing codes, including API grants and image/video quotas while retaining used credits. Empty grants now deny all APIs, and each charged code must authorize the requested API.
+
 <a id="release-0-3-66-22"></a>
 
 ## What changes in 0.3.66.22
@@ -298,6 +300,8 @@ Use the appearance control to choose system, light, or dark. System follows the 
 ## Usage codes, tasks, and data
 
 Administrators can create usage codes, limit which providers they may use, set image/video quotas, and manage distribution settings. Users access only their permitted tasks and media. Tasks support reference reuse, favorites, archiving, and deletion.
+
+To edit an existing code, open **Settings → Distribution**, then select **Edit access and quotas** on its card. Toggle API tags to grant or revoke access. No selected APIs means no API access. Enter a total image/video quota or a relative change such as `+10` or `-5`; press Enter or leave the field to save automatically. Used credits remain unchanged, remaining credits stop at zero, and quota changes are logged. Grants apply to API profiles; create separate profiles when models need separate access.
 
 The server stores its SQLite database and uploaded/generated media under `/app/data`. Persist the entire directory. Use the administrator data controls to export or restore application backups and manage media exports. Keep backup archives private because they contain application data and provider configuration.
 

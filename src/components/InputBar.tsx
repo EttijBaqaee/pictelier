@@ -616,7 +616,7 @@ export default function InputBar() {
   const currentUsageCodesForProvider = useMemo(() => (
     authStatus?.role === 'user' && activeProviderProfileId
       ? userUsageCodes.filter((code) =>
-          (!code.allowedProviderProfileIds?.length || code.allowedProviderProfileIds.includes(activeProviderProfileId))
+          (code.allowedProviderProfileIds == null || code.allowedProviderProfileIds.includes(activeProviderProfileId))
           && ((taskMode === 'video'
             ? code.providerRemainingVideoCredits?.[activeProviderProfileId]
             : code.providerRemainingImageCredits?.[activeProviderProfileId]) ?? 0) > 0,
@@ -650,7 +650,7 @@ export default function InputBar() {
   const getProviderQuotaSummary = useCallback((providerProfileId: string) => {
     if (authStatus?.role !== 'user') return null
     const availableCodes = userUsageCodes.filter((code) => (
-      !code.allowedProviderProfileIds?.length || code.allowedProviderProfileIds.includes(providerProfileId)
+      code.allowedProviderProfileIds == null || code.allowedProviderProfileIds.includes(providerProfileId)
     ))
     if (availableCodes.length === 0) {
       return {
@@ -717,7 +717,7 @@ export default function InputBar() {
   }) => {
     if (
       activeProviderProfileId
-      && code.allowedProviderProfileIds?.length
+      && code.allowedProviderProfileIds != null
       && !code.allowedProviderProfileIds.includes(activeProviderProfileId)
     ) {
       return false
@@ -746,7 +746,7 @@ export default function InputBar() {
   }) => {
     if (
       activeProviderProfileId
-      && code.allowedProviderProfileIds?.length
+      && code.allowedProviderProfileIds != null
       && !code.allowedProviderProfileIds.includes(activeProviderProfileId)
     ) {
       return t("当前使用码无权调用 {0}", activeProviderOption?.name ?? t("当前端点"))

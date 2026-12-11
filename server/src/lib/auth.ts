@@ -18,7 +18,7 @@ export interface AuthContext {
 
 export function getAllowedProviderProfileIds(auth: AuthContext) {
   if (auth.role === 'admin') return null
-  if (auth.usageCodes.some((code) => !code.allowedProviderProfileIds?.length)) return null
+  if (auth.usageCodes.some((code) => code.allowedProviderProfileIds == null)) return null
   const ids = new Set<string>()
   for (const code of auth.usageCodes) {
     for (const id of code.allowedProviderProfileIds ?? []) {
@@ -109,7 +109,7 @@ function getUsageCodeDisplayValue(code: UsageCodeRecord, appSecret: string) {
 }
 
 export function serializeUsageQuota(code: UsageCodeRecord, appSecret: string) {
-  const allowedProviderProfileIdSet = code.allowedProviderProfileIds?.length
+  const allowedProviderProfileIdSet = code.allowedProviderProfileIds != null
     ? new Set(code.allowedProviderProfileIds)
     : null
   const providerRemainingImageCredits = Object.fromEntries(

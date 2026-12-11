@@ -371,15 +371,18 @@ function toServerDateTimeValue(value: string) {
 function Switch({
   checked,
   onChange,
+  disabled = false,
 }: {
   checked: boolean
   onChange: (checked: boolean) => void
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${checked ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+      disabled={disabled}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:cursor-wait disabled:opacity-60 ${checked ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
     >
       <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-5' : 'translate-x-1'}`} />
     </button>
@@ -586,6 +589,8 @@ export default function SettingsModal() {
   const [usageCodeProviderVideoQuotaDrafts, setUsageCodeProviderVideoQuotaDrafts] = useState<Record<string, Record<string, string>>>({})
   const [usageCodeSearchQuery, setUsageCodeSearchQuery] = useState('')
   const [expandedUsageCodeIds, setExpandedUsageCodeIds] = useState<string[]>([])
+  const [savingUsageCodeIds, setSavingUsageCodeIds] = useState<string[]>([])
+  const savingUsageCodeIdsRef = useRef(new Set<string>())
   const [expandedReminderIds, setExpandedReminderIds] = useState<string[]>([])
   const [addCodeValue, setAddCodeValue] = useState('')
   const [activeTab, setActiveTab] = useState<SettingsTab>('habits')
@@ -1179,7 +1184,7 @@ const hasUnreadEndedReminders = useMemo(
 
   const parseUsageCodeAccessLabel = (label: string) => {
     const normalizedLabel = label.trim()
-    if (!normalizedLabel) return { kind: 'none' as const, names: [] as string[] }
+    if (!normalizedLabel || normalizedLabel === '未启用 API') return { kind: 'none' as const, names: [] as string[] }
     if (normalizedLabel === '全部 API') return { kind: 'all' as const, names: [] as string[] }
     if (normalizedLabel === '未匹配 API') return { kind: 'unknown' as const, names: [] as string[] }
     return {
@@ -1236,9 +1241,11 @@ const hasUnreadEndedReminders = useMemo(
       const next = parseUsageCodeAccessLabel(nextLabel)
       const nextNameSet = new Set(next.names)
       let disabledNames: string[] = []
-      if (previous.kind === 'profiles') {
+      if (next.kind === 'all') {
+        disabledNames = []
+      } else if (previous.kind === 'profiles') {
         disabledNames = previous.names.filter((name) => !nextNameSet.has(name))
-      } else if (previous.kind === 'all' && next.kind !== 'all') {
+      } else if (previous.kind === 'all') {
         disabledNames = profiles
           .map((profile) => profile.name)
           .filter((name) => !nextNameSet.has(name))
@@ -2621,14 +2628,23 @@ const hasUnreadEndedReminders = useMemo(
       providerVideoQuotas?: Record<string, number> | null
     },
   ) => {
+    if (savingUsageCodeIdsRef.current.has(codeId)) return false
+    savingUsageCodeIdsRef.current.add(codeId)
+    setSavingUsageCodeIds((prev) => [...prev, codeId])
     try {
       const updated = await updateBackendUsageCode(codeId, patch)
       setUsageCodes((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
+      useStore.getState().showToast(t("使用码已更新"), 'success')
+      return true
     } catch (err) {
       useStore.getState().showToast(
         t("更新使用码失败：{0}", err instanceof Error ? err.message : String(err)),
         'error',
       )
+      return false
+    } finally {
+      savingUsageCodeIdsRef.current.delete(codeId)
+      setSavingUsageCodeIds((prev) => prev.filter((id) => id !== codeId))
     }
   }
 
@@ -2666,12 +2682,13 @@ const hasUnreadEndedReminders = useMemo(
       ...(quotaType === 'video' ? code.providerVideoQuotas ?? {} : code.providerImageQuotas ?? {}),
       [providerProfileId]: nextQuota,
     }
-    await handleUpdateUsageCode(
+    const saved = await handleUpdateUsageCode(
       code.id,
       quotaType === 'video'
         ? { providerVideoQuotas: nextProviderQuotas }
         : { providerImageQuotas: nextProviderQuotas },
     )
+    if (!saved) return
     setDraftState((prev) => ({
       ...prev,
       [code.id]: {
@@ -2832,7 +2849,7 @@ const hasUnreadEndedReminders = useMemo(
                       {providerOptions.length > 0 && (
                         <div className="mt-2 space-y-1">
                           {providerOptions
-                            .filter((option) => !code.allowedProviderProfileIds?.length || code.allowedProviderProfileIds.includes(option.id))
+                            .filter((option) => code.allowedProviderProfileIds == null || code.allowedProviderProfileIds.includes(option.id))
                             .map((option) => {
                               const isVideoProvider = option.apiMode === 'videos'
                               const providerRemaining = isVideoProvider
@@ -4164,11 +4181,13 @@ const hasUnreadEndedReminders = useMemo(
                   const imageQuotaEditorProfiles = getQuotaEditorProfiles(code.allowedProviderProfileIds, 'image')
                   const videoQuotaEditorProfiles = getQuotaEditorProfiles(code.allowedProviderProfileIds, 'video')
                   const isExpanded = expandedUsageCodeIds.includes(code.id)
+                  const isCodeSaving = savingUsageCodeIds.includes(code.id)
                   const enabledProfiles = getEnabledProfilesForUsageCode(code.allowedProviderProfileIds)
                   const legacyImageUsageCount = getLegacyImageUsageCount(code)
                   return (
                     <div
                       key={code.id}
+                      data-usage-code-id={code.id}
                       className="rounded-2xl border border-gray-200/70 bg-white/60 p-3 dark:border-white/[0.08] dark:bg-white/[0.03]"
                     >
                       <div className="flex items-start gap-3">
@@ -4176,7 +4195,9 @@ const hasUnreadEndedReminders = useMemo(
                           type="button"
                           onClick={() => toggleUsageCodeExpanded(code.id)}
                           className="mt-0.5 rounded-lg p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-white/[0.06] dark:hover:text-gray-200"
-                          title={isExpanded ? t("收起设置") : t("展开设置")}
+                          title={isExpanded ? t("收起设置") : t("编辑授权与额度")}
+                          aria-expanded={isExpanded}
+                          aria-controls={`usage-code-editor-${code.id}`}
                         >
                           <svg className={`h-4 w-4 transition-transform ${isExpanded ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -4186,6 +4207,7 @@ const hasUnreadEndedReminders = useMemo(
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
                               <ClearableInput
+                                disabled={isCodeSaving}
                                 value={code.name}
                                 onChange={(event) => {
                                   const name = event.target.value
@@ -4218,6 +4240,7 @@ const hasUnreadEndedReminders = useMemo(
                               </p>
                             </div>
                             <Switch
+                              disabled={isCodeSaving}
                               checked={code.isEnabled}
                               onChange={(checked) => handleUpdateUsageCode(code.id, { isEnabled: checked })}
                             />
@@ -4280,16 +4303,28 @@ const hasUnreadEndedReminders = useMemo(
                             </button>
                             <button
                               type="button"
+                              aria-expanded={isExpanded}
+                              aria-controls={`usage-code-editor-${code.id}`}
+                              onClick={() => toggleUsageCodeExpanded(code.id)}
+                              className="rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-500/10 dark:text-blue-300 dark:hover:bg-blue-500/20"
+                            >
+                              {isExpanded ? t("收起设置") : t("编辑授权与额度")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isCodeSaving}
                               onClick={() => handleDeleteUsageCode(code)}
                               className="rounded-lg bg-red-50 px-2 py-1 text-xs font-medium text-red-500 transition hover:bg-red-100 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
                             >
                               {t("删除")}</button>
                           </div>
                           {isExpanded && (
-                            <>
+                            <div id={`usage-code-editor-${code.id}`}>
+                              <p className="mt-3 text-xs leading-5 text-gray-500 dark:text-gray-400">{t("修改后自动保存。额度可填总数，也可输入 +10 或 -5；已用次数不会重置。")}</p>
                               <label className="mt-3 block">
                                 <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("用户类型")}</span>
                                 <Select
+                                  disabled={isCodeSaving}
                                   value={code.userTier}
                                   onChange={(value) => void handleUpdateUsageCode(code.id, { userTier: value as BackendUsageCodeUserTier })}
                                   options={[
@@ -4314,6 +4349,7 @@ const hasUnreadEndedReminders = useMemo(
                                       return (
                                     <button
                                       type="button"
+                                      disabled={isCodeSaving}
                                       onClick={() => void handleUpdateUsageCode(code.id, { allowedProviderProfileIds: allSelected ? [] : null })}
                                       className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                                         allSelected
@@ -4325,15 +4361,18 @@ const hasUnreadEndedReminders = useMemo(
                                       )
                                     })()}
                                     {profiles.map((profile) => {
-                                      const selected = code.allowedProviderProfileIds?.includes(profile.id) ?? false
+                                      const selected = code.allowedProviderProfileIds == null || code.allowedProviderProfileIds.includes(profile.id)
+                                      const selectedIds = code.allowedProviderProfileIds ?? profiles.map((item) => item.id)
                                       const nextIds = selected
-                                        ? (code.allowedProviderProfileIds ?? []).filter((id) => id !== profile.id)
-                                        : [...(code.allowedProviderProfileIds ?? []), profile.id]
+                                        ? selectedIds.filter((id) => id !== profile.id)
+                                        : [...selectedIds, profile.id]
                                       return (
                                         <button
                                           key={profile.id}
                                           type="button"
-                                          onClick={() => void handleUpdateUsageCode(code.id, { allowedProviderProfileIds: nextIds.length ? nextIds : [] })}
+                                          aria-pressed={selected}
+                                          disabled={isCodeSaving}
+                                          onClick={() => void handleUpdateUsageCode(code.id, { allowedProviderProfileIds: nextIds })}
                                           className="transition"
                                         >
                                           <ProviderProfileTag
@@ -4394,7 +4433,8 @@ const hasUnreadEndedReminders = useMemo(
                                             onKeyDown={(event) => {
                                               if (event.key === 'Enter') event.currentTarget.blur()
                                             }}
-                                            inputMode="numeric"
+                                            inputMode="text"
+                                            disabled={isCodeSaving}
                                             className="w-full rounded-xl border border-gray-200/70 bg-white/70 px-3 py-2 text-sm outline-none dark:border-white/[0.08] dark:bg-white/[0.03]"
                                             placeholder={t("0 表示禁用")}
                                           />
@@ -4443,7 +4483,8 @@ const hasUnreadEndedReminders = useMemo(
                                             onKeyDown={(event) => {
                                               if (event.key === 'Enter') event.currentTarget.blur()
                                             }}
-                                            inputMode="numeric"
+                                            inputMode="text"
+                                            disabled={isCodeSaving}
                                             className="w-full rounded-xl border border-gray-200/70 bg-white/70 px-3 py-2 text-sm outline-none dark:border-white/[0.08] dark:bg-white/[0.03]"
                                             placeholder={t("0 表示禁用")}
                                           />
@@ -4518,7 +4559,7 @@ const hasUnreadEndedReminders = useMemo(
                                     {t("暂无最近记录")}</div>
                                 )}
                               </div>
-                            </>
+                            </div>
                           )}
                         </div>
                       </div>

@@ -878,7 +878,8 @@ function getUsageCodeQueryRange(timePreset: UsageCodeEventTimePreset, startAt?: 
 }
 
 function formatUsageCodeAccessLabel(app: Parameters<FastifyPluginAsync>[0], providerIds: string[] | null | undefined) {
-  if (!providerIds?.length) return '全部 API'
+  if (providerIds == null) return '全部 API'
+  if (providerIds.length === 0) return '未启用 API'
   const names = providerIds
     .map((id) => {
       const profile = app.db.getProviderProfile(id)
@@ -1179,7 +1180,7 @@ function serializeUsageCode(app: Parameters<FastifyPluginAsync>[0], code: UsageC
       .map((event) => event.taskId)
       .filter((taskId): taskId is string => Boolean(taskId)),
   )
-  const allowedProviderProfileIdSet = code.allowedProviderProfileIds?.length
+  const allowedProviderProfileIdSet = code.allowedProviderProfileIds != null
     ? new Set(code.allowedProviderProfileIds)
     : null
   const providerRemainingImageCredits = Object.fromEntries(
@@ -4334,7 +4335,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         userTier: usageCode.userTier,
         isEnabled: Boolean(usageCode.isEnabled),
         remainingImageCredits: Object.entries(usageCode.providerImageQuotas ?? {}).reduce((sum, [providerProfileId, quota]) => {
-          if (usageCode.allowedProviderProfileIds?.length && !usageCode.allowedProviderProfileIds.includes(providerProfileId)) {
+          if (usageCode.allowedProviderProfileIds != null && !usageCode.allowedProviderProfileIds.includes(providerProfileId)) {
             return sum
           }
           return sum + quota
@@ -4345,7 +4346,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         videoQuota: usageCode.videoQuota,
         usedVideoCredits: usageCode.usedVideoCredits,
         remainingVideoCredits: Object.entries(usageCode.providerVideoQuotas ?? {}).reduce((sum, [providerProfileId, quota]) => {
-          if (usageCode.allowedProviderProfileIds?.length && !usageCode.allowedProviderProfileIds.includes(providerProfileId)) {
+          if (usageCode.allowedProviderProfileIds != null && !usageCode.allowedProviderProfileIds.includes(providerProfileId)) {
             return sum
           }
           return sum + quota

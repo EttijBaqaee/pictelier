@@ -283,18 +283,18 @@ function parseAllowedProviderProfileIds(value: string | null | undefined) {
     const ids = parsed
       .map((item) => String(item ?? '').trim())
       .filter(Boolean)
-    return ids.length ? Array.from(new Set(ids)) : null
+    return Array.from(new Set(ids))
   } catch {
     return null
   }
 }
 
 function stringifyAllowedProviderProfileIds(value: string[] | null | undefined) {
-  if (!value?.length) return null
+  if (value == null) return null
   const ids = value
     .map((item) => String(item ?? '').trim())
     .filter(Boolean)
-  return ids.length ? JSON.stringify(Array.from(new Set(ids))) : null
+  return JSON.stringify(Array.from(new Set(ids)))
 }
 
 function parseProviderImageQuotaMap(value: string | null | undefined) {
