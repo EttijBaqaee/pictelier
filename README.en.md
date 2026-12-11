@@ -45,7 +45,10 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 - **xAI image options:** entering xAI Images enables 2K and the blank-image option for single-reference edits. Saved manual off settings are preserved. Blank images work with uploads and public reference URLs.
 - **Retained controls:** keep GPT image extensions, generation parameters, and protocol-specific settings. Provider and API labels wrap on narrow screens.
 
-- **Access-code editing:** add a clear edit entry for existing codes, including API grants and image/video quotas while retaining used credits. Empty grants now deny all APIs, and each charged code must authorize the requested API.
+- **Access-code editing:** add a clear edit entry for existing codes, including renaming, API grants, and image/video quotas while retaining used credits. Changed names and quotas show a √ button; click it or press Enter in the field to save. Leaving a field does not save. Whitespace is removed, and names allow up to the equivalent of 32 Chinese characters. Empty grants now deny all APIs, and each charged code must authorize the requested API.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.22)</summary>
 
 <a id="release-0-3-66-22"></a>
 
@@ -70,9 +73,6 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 
 > [!CAUTION]
 > Keep the original data directory and `APP_SECRET` when upgrading. Startup also pauses if a correctly formatted secret cannot decrypt stored data. Do not replace the original secret or delete the database.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.20)</summary>
 
 <a id="release-0-3-66-20"></a>
 
