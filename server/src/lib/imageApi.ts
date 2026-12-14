@@ -1,4 +1,6 @@
-import { alignReferenceMask, assertReferenceModeSupported, readOutgoingReference, withOutgoingReferenceRequest } from './outgoingReferenceImages.js'
+import { geminiImageConfig } from './geminiImageSize.js'
+import { buildGeminiUrl, parseGeminiImages } from './geminiImageProtocol.js'
+import { outgoingReferenceMime, alignReferenceMask, assertReferenceModeSupported, readOutgoingReference, withOutgoingReferenceRequest } from './outgoingReferenceImages.js'
 import { imageExtensionError, imageExtensionFields, resolveImageCapabilities, type ImageRequestParams } from './imageCapabilities.js'
 import { prepareImageOutput } from './imageOutput.js'
 import fs from 'node:fs/promises'
@@ -489,6 +491,38 @@ async function runConcurrentSingles(
   }
 
   return settled.flatMap((item) => item.status === 'fulfilled' ? item.value : [])
+}
+
+async function callGeminiApi(payload: TaskExecutionPayload, apiKey: string, options: ExecuteImageTaskOptions) {
+  const { provider, params, inputImages } = payload
+  const url = buildGeminiUrl(provider.baseUrl, provider.model)
+  const imageConfig = geminiImageConfig(params)
+  return withOutgoingReferenceRequest(provider.publicReferenceEnabled ? [] : inputImages, async () => {
+    const references = await Promise.all(inputImages.map(async image => {
+      if (provider.publicReferenceEnabled) {
+        if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
+        const mimeType = outgoingReferenceMime(image.mimeType, provider.referenceImageMode ?? 'original')
+        return { fileData: { mimeType, fileUri: await options.publicReferenceImageUrl(image) } }
+      }
+      const prepared = await readOutgoingReference(image, provider.referenceImageMode)
+      return { inlineData: { mimeType: prepared.mimeType, data: prepared.buffer.toString('base64') } }
+    }))
+    const body = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: payload.prompt }, ...references] }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig },
+    })
+    const runSingle = async () => {
+      const response = await fetchWithTimeout(url, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+        redirect: 'error',
+        body,
+      }, resolveImageTimeoutSeconds(payload), provider)
+      if (!response.ok) throw new Error(await readErrorMessage(response))
+      return parseGeminiImages(response)
+    }
+    return params.n > 1 ? runConcurrentSingles(params.n, runSingle, options) : runSingle()
+  })
 }
 
 async function callArkImagesApi(payload: TaskExecutionPayload, apiKey: string, options: ExecuteImageTaskOptions) {
@@ -994,6 +1028,7 @@ export async function executeImageTask(
   if (payload.provider.apiMode === 'completions') {
     return callCompletionsApi(payload, apiKey, options)
   }
+  if (payload.provider.apiMode === 'gemini') return callGeminiApi(payload, apiKey, options)
   if (payload.provider.apiMode === 'ark_images') {
     return callArkImagesApi(payload, apiKey, options)
   }

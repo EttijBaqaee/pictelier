@@ -1,3 +1,4 @@
+import { geminiImageConfig } from '../../server/src/lib/geminiImageSize'
 import { t, getLocale } from '../lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -24,7 +25,9 @@ const RATIOS = [
 
 interface Props {
   currentSize: string
-  onSelect: (size: string) => void
+  geminiMode?: boolean
+  currentTier?: SizeTier
+  onSelect: (size: string, tier?: SizeTier) => void
   onClose: () => void
 }
 
@@ -36,9 +39,9 @@ function parseSize(size: string) {
   return { width: match[1], height: match[2] }
 }
 
-function findPresetForSize(size: string) {
+function findPresetForSize(size: string, preferred?: SizeTier) {
   const normalized = normalizeImageSize(size)
-  for (const tier of TIERS) {
+  for (const tier of preferred ? [preferred, ...TIERS.filter(t => t !== preferred)] : TIERS) {
     for (const ratio of RATIOS) {
       if (calculateImageSize(tier, ratio.value) === normalized) {
         return { tier, ratio: ratio.value, scalePercent: 100 }
@@ -57,8 +60,8 @@ function findPresetForSize(size: string) {
   return null
 }
 
-export default function SizePickerModal({ currentSize, onSelect, onClose }: Props) {
-  const currentPreset = findPresetForSize(currentSize)
+export default function SizePickerModal({ currentSize, currentTier, geminiMode, onSelect, onClose }: Props) {
+  const currentPreset = findPresetForSize(currentSize, currentTier)
   const currentParsedSize = parseSize(currentSize)
   const [mode, setMode] = useState<Mode>(() => {
     if (!currentSize || currentSize === 'auto') return 'auto'
@@ -152,9 +155,14 @@ export default function SizePickerModal({ currentSize, onSelect, onClose }: Prop
     }, 450)
   }
 
+  const selectedTier = mode === 'ratio' && scalePercent === 100 ? tier : undefined
+  const geminiPreview = geminiMode && previewSize
+    ? geminiImageConfig({ size: previewSize, size_tier: selectedTier })
+    : undefined
+
   const applySize = () => {
     if (!previewSize) return
-    onSelect(previewSize)
+    onSelect(previewSize, selectedTier)
     onClose()
   }
 
@@ -345,7 +353,7 @@ export default function SizePickerModal({ currentSize, onSelect, onClose }: Prop
             <div className="text-xs text-gray-400 dark:text-gray-500">{t("将使用")}</div>
             <div className="mt-1 flex items-center gap-2">
               <span className="font-mono text-lg font-semibold text-gray-800 dark:text-gray-100">
-                {previewSize || t("尺寸无效")}
+                {geminiPreview ? `${geminiPreview.imageSize} · ${geminiPreview.aspectRatio}` : previewSize || t("尺寸无效")}
               </span>
               {isClamped && (
                 <div

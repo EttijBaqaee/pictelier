@@ -37,6 +37,7 @@ import { useTouchImageSort } from '../hooks/useTouchImageSort'
 import Select from './Select'
 import ProviderProfileTag from './ProviderProfileTag'
 import { getProviderProfileDisplayName } from './ProviderProfileTag'
+import { geminiImageConfig } from '../../server/src/lib/geminiImageSize'
 import SizePickerModal from './SizePickerModal'
 import VideoAspectModal from './VideoAspectModal'
 import { resolveEffectiveMaxReferenceImages } from '../lib/maxReferenceImages'
@@ -591,7 +592,11 @@ export default function InputBar() {
       ?? modeProviderOptions[0]?.id
       ?? null
   const activeProviderOption = modeProviderOptions.find((option) => option.id === activeProviderProfileId) ?? null
+  const geminiMode = settings.apiMode === 'gemini'
   const arkMode = settings.apiMode === 'ark_images'
+  const geminiSize = geminiMode ? geminiImageConfig(params) : undefined
+  const sizeLabel = geminiSize ? `${geminiSize.imageSize} · ${geminiSize.aspectRatio}`
+    : arkMode ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)
   const qualityDisabled = settings.codexCli || arkMode
   const compressionSupported = !arkMode && ['jpeg', 'webp'].includes(params.output_format)
   const imageCaps = resolveImageCapabilities(settings)
@@ -1778,6 +1783,7 @@ export default function InputBar() {
 
   const renderParams = (cols: string) => (
     <div className={`grid ${cols} gap-2 text-xs flex-1`}>
+      {!geminiMode && <>
       <label
         className="relative flex flex-col gap-0.5"
         onMouseEnter={qualityHint.show}
@@ -1884,6 +1890,7 @@ export default function InputBar() {
           text={arkMode ? t("Seedream 使用供应商内置审核") : t("Responses API 不支持审核参数")}
         />
       </label>
+      </>}
       <label className="flex flex-col gap-0.5">
         <span className="text-gray-400 dark:text-gray-500 ml-1">{t("数量")}</span>
         <input
@@ -1946,25 +1953,25 @@ export default function InputBar() {
         <>
       <button type="button" onClick={() => setShowSizePicker(true)} className={mobileChipClass}>
         <span className="text-gray-400 dark:text-gray-500">{t("尺寸")}</span>
-        <span>{arkMode ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)}</span>
+        <span>{sizeLabel}</span>
       </button>
-      <button type="button" onClick={() => !qualityDisabled && setMobileParamSheet('quality')} className={`${mobileChipClass} ${qualityDisabled ? 'opacity-50' : ''}`}>
+      {!geminiMode && <button type="button" onClick={() => !qualityDisabled && setMobileParamSheet('quality')} className={`${mobileChipClass} ${qualityDisabled ? 'opacity-50' : ''}`}>
         <span className="text-gray-400 dark:text-gray-500">{t("质量")}</span>
         <span>{qualityDisabled ? 'auto' : params.quality}</span>
-      </button>
+      </button>}
       {((arkMode && isSeedream50Pro(settings.model)) || Object.keys(imageCaps).length > 0) && <button type="button" onClick={() => setShowParamsModal(true)} className={mobileChipClass}>{t('扩展参数')}</button>}
-      <button type="button" onClick={() => setMobileParamSheet('format')} className={mobileChipClass}>
+      {!geminiMode && <button type="button" onClick={() => setMobileParamSheet('format')} className={mobileChipClass}>
         <span className="text-gray-400 dark:text-gray-500">{t("格式")}</span>
         <span>{params.output_format.toUpperCase()}</span>
-      </button>
+      </button>}
       <button type="button" onClick={() => setMobileParamSheet('count')} className={mobileChipClass}>
         <span className="text-gray-400 dark:text-gray-500">{t("张数")}</span>
         <span>{params.n}</span>
       </button>
-      <button type="button" onClick={() => !moderationIgnored && setMobileParamSheet('moderation')} className={`${mobileChipClass} ${moderationIgnored ? 'opacity-50' : ''}`}>
+      {!geminiMode && <button type="button" onClick={() => !moderationIgnored && setMobileParamSheet('moderation')} className={`${mobileChipClass} ${moderationIgnored ? 'opacity-50' : ''}`}>
         <span className="text-gray-400 dark:text-gray-500">{t("审核")}</span>
         <span>{moderationIgnored ? 'auto' : params.moderation}</span>
-      </button>
+      </button>}
         </>
       )}
     </div>
@@ -2157,7 +2164,9 @@ export default function InputBar() {
       {taskMode === 'image' && showSizePicker && (
         <SizePickerModal
           currentSize={params.size}
-          onSelect={(size) => setParams({ size })}
+          geminiMode={geminiMode}
+          currentTier={params.size_tier}
+          onSelect={(size, size_tier) => setParams({ size, size_tier })}
           onClose={() => setShowSizePicker(false)}
         />
       )}
@@ -2521,7 +2530,7 @@ export default function InputBar() {
                       className="flex h-10 w-[132px] items-center justify-between rounded-xl border border-gray-200/60 bg-white/70 px-3 text-sm text-gray-700 shadow-sm transition-all hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:hover:bg-white/[0.06]"
                     >
                       <span className="text-gray-400 dark:text-gray-500">{t("尺寸")}</span>
-                      <span>{arkMode ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)}</span>
+                      <span>{sizeLabel}</span>
                     </button>
                   </div>
                 )}

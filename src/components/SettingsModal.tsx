@@ -693,7 +693,7 @@ const [isMobileUnusedDetail, setIsMobileUnusedDetail] = useState(false)
 const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venice_images' || apiMode === 'wavespeed' || apiMode === 'kie'
 
   const getDefaultModelForMode = (apiMode: AppSettings['apiMode']) =>
-    apiMode === 'completions' ? '' : apiMode === 'ark_images'
+    apiMode === 'gemini' ? 'gemini-nano-banana-3' : apiMode === 'completions' ? '' : apiMode === 'ark_images'
       ? SEEDREAM_MODEL_PRESETS[0]
       : apiMode === 'videos'
       ? 'grok-imagine-video'
@@ -723,13 +723,14 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
       DEFAULT_KIE_MODEL,
       DEFAULT_KIE_EDIT_MODEL,
       ...SEEDREAM_MODEL_PRESETS,
+      'gemini-nano-banana-3',
       'grok-imagine-image-2.0',
       'grok-imagine-video',
     ].includes(normalized)
   }
 
   const getDefaultBaseUrlForMode = (apiMode: AppSettings['apiMode']) =>
-    apiMode === 'completions' ? '' : apiMode === 'ark_images'
+    apiMode === 'gemini' || apiMode === 'completions' || apiMode === 'ark_images'
       ? ''
       : apiMode === 'venice_images'
       ? DEFAULT_VENICE_BASE_URL
@@ -1766,7 +1767,7 @@ const hasUnreadEndedReminders = useMemo(
       if (next.publicReferenceBaseUrl !== prev.publicReferenceBaseUrl || next.publicReferenceEnabled !== prev.publicReferenceEnabled) {
         next.publicReferenceVerification = ''
       }
-      if ((next.apiMode !== 'images' && next.apiMode !== 'completions' && next.apiMode !== 'ark_images') || next.codexCli) {
+      if ((next.apiMode !== 'images' && next.apiMode !== 'completions' && next.apiMode !== 'ark_images' && next.apiMode !== 'gemini') || next.codexCli) {
         next.publicReferenceEnabled = false
         next.publicReferenceVerification = ''
       }
@@ -1777,10 +1778,15 @@ const hasUnreadEndedReminders = useMemo(
   const changeProfileApiMode = (apiMode: AppSettings['apiMode'], providerType: ApiProviderType = profileProviderType) => {
     const enteringXaiImageApi = providerType === 'xai' && apiMode === 'images'
       && !(profileProviderType === 'xai' && profileDraft.apiMode === 'images')
+    const replaceInitialModel = apiMode === 'gemini' && !profileDraft.id
+      && profileDraft.model === DEFAULT_IMAGES_MODEL && profileDraft.modelOptions?.length === 1
+      && profileDraft.modelOptions[0] === DEFAULT_IMAGES_MODEL
     const nextIsMulti = isMultiModelMode(apiMode)
     const defaultGenerate = providerType === 'xai' && apiMode === 'images'
       ? (profileDraft.modelOptions?.find(savedModel => /grok/i.test(savedModel) && !/video/i.test(savedModel)) ?? 'grok-imagine-image-2.0')
-      : (apiMode === 'ark_images'
+      : (apiMode === 'gemini'
+        ? profileDraft.modelOptions?.find(savedModel => /gemini/i.test(savedModel))
+        : apiMode === 'ark_images'
         ? profileDraft.modelOptions?.find(savedModel => /seedream/i.test(savedModel))
         : undefined) ?? getDefaultModelForMode(apiMode)
     const defaultEdit = getDefaultEditModelForMode(apiMode)
@@ -1807,14 +1813,15 @@ const hasUnreadEndedReminders = useMemo(
       : ''
     updateProfileDraft({
       apiMode,
-      codexCli: providerType === 'xai' || providerType === 'bytedance' || apiMode === 'completions' || apiMode === 'videos' || apiMode === 'wavespeed' || apiMode === 'kie'
+      codexCli: providerType === 'xai' || providerType === 'bytedance' || apiMode === 'gemini' || apiMode === 'completions' || apiMode === 'videos' || apiMode === 'wavespeed' || apiMode === 'kie'
         ? false : profileDraft.codexCli,
       grokApiCompat: providerType === 'xai' || (providerType === 'other' && profileProviderType === 'other'
         && apiMode === 'venice_images' && profileDraft.grokApiCompat),
+      ...(apiMode === 'gemini' && profileDraft.apiMode !== 'gemini' ? { publicReferenceEnabled: false } : {}),
       ...(enteringXaiImageApi ? { xaiImage2kEnabled: true, grokAddBlankReferenceForSingleImage: true } : {}),
-      ...(apiMode === 'completions' ? { responseFormatB64Json: false } : {}),
+      ...(apiMode === 'gemini' || apiMode === 'completions' ? { responseFormatB64Json: false } : {}),
       modelOptions: Array.from(new Set([
-        ...(profileDraft.modelOptions ?? []),
+        ...(replaceInitialModel ? [defaultGenerate] : profileDraft.modelOptions ?? []),
         ...(providerType === 'openai' && apiMode === 'images' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /gpt/i.test(savedModel))
           ? ['gpt-image-2'] : []),
         ...(providerType === 'bytedance' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /seedream/i.test(savedModel))
@@ -2000,7 +2007,7 @@ const hasUnreadEndedReminders = useMemo(
       useStore.getState().showToast(t("请先检测公网参考图地址，检测通过后才能保存"), 'error')
       return
     }
-    if ((profileProviderType === 'bytedance' || profileProviderType === 'xai') && !profileDraft.baseUrl.trim()) {
+    if ((profileProviderType === 'bytedance' || profileProviderType === 'google' || profileProviderType === 'xai') && !profileDraft.baseUrl.trim()) {
       useStore.getState().showToast(t("请先填写 API URL"), 'error')
       return
     }
@@ -2008,7 +2015,7 @@ const hasUnreadEndedReminders = useMemo(
       ...profileDraft,
       name: profileDraft.name.trim() || t("默认节点"),
       remarkName: profileDraft.remarkName?.trim() || null,
-      baseUrl: normalizeBaseUrl(profileDraft.baseUrl.trim() || profileDefaultBaseUrl, { preservePath: profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' }),
+      baseUrl: normalizeBaseUrl(profileDraft.baseUrl.trim() || profileDefaultBaseUrl, { preservePath: profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'gemini' }),
       model: isMultiModelMode(profileApiMode)
         ? (profileDraft.veniceGenerateModel?.trim() || profileDraft.model.trim() || profileDefaultModel)
         : (profileDraft.model.trim() || profileDefaultModel),
@@ -2048,17 +2055,17 @@ const hasUnreadEndedReminders = useMemo(
         )),
       timeoutSeconds: Number(profileDraft.timeoutSeconds) || DEFAULT_SETTINGS.timeout,
       apiMode: profileApiMode,
-      codexCli: (profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'completions') ? false : profileDraft.codexCli,
+      codexCli: (profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'gemini' || profileApiMode === 'completions') ? false : profileDraft.codexCli,
       referenceImageMode: profileDraft.referenceImageMode ?? 'original',
       imageExtensions: profileDraft.imageExtensions,
-      grokApiCompat: profileProviderType === 'xai' ? true : (profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'completions') ? false : profileDraft.grokApiCompat,
+      grokApiCompat: profileProviderType === 'xai' ? true : (profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'gemini' || profileApiMode === 'completions') ? false : profileDraft.grokApiCompat,
       grokAddBlankReferenceForSingleImage: profileDraft.grokAddBlankReferenceForSingleImage === true,
       xaiImage2kEnabled: (
         profileApiMode === 'wavespeed'
         || profileApiMode === 'kie'
         || ((profileApiMode === 'images' || profileApiMode === 'venice_images') && profileDraft.grokApiCompat)
       ) ? profileDraft.xaiImage2kEnabled : false,
-      responseFormatB64Json: (profileApiMode === 'completions' || profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie') ? false : profileDraft.responseFormatB64Json,
+      responseFormatB64Json: (profileApiMode === 'gemini' || profileApiMode === 'completions' || profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie') ? false : profileDraft.responseFormatB64Json,
       nsfwChecker: profileApiMode === 'kie' ? profileDraft.nsfwChecker !== false : true,
       enableSyncMode: profileApiMode === 'wavespeed' ? profileDraft.enableSyncMode === true : false,
       enableBase64Output: profileApiMode === 'wavespeed' ? profileDraft.enableBase64Output === true : false,
@@ -3546,14 +3553,14 @@ const hasUnreadEndedReminders = useMemo(
                 </div>
               )}
               {profileDraft.apiMode === 'images' && !profileDraft.codexCli && !profileDraft.grokApiCompat && <ImageExtensionSettings model={profileDraft.model} value={profileDraft.imageExtensions} onChange={imageExtensions => updateProfileDraft({ imageExtensions })} />}
-              <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
+              {profileDraft.apiMode !== 'gemini' && <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
                 <PreferenceRow
                   title={t("auto 从参考图取比例")}
                   description={t("开启后，尺寸选择 auto 且存在参考图时，按第一张参考图比例映射。关闭后，auto 固定使用 1:1。")}
                   checked={profileDraft.autoAspectFromReference !== false}
                   onChange={(checked) => updateProfileDraft({ autoAspectFromReference: checked })}
                 />
-              </div>
+              </div>}
 
                             <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
                 {profileDraft.apiMode === 'venice_images' && (
@@ -3632,11 +3639,13 @@ const hasUnreadEndedReminders = useMemo(
                     />}
                   </>
                 )}
-                {(profileDraft.apiMode === 'images' || profileDraft.apiMode === 'completions' || profileDraft.apiMode === 'ark_images') && (
+                {(profileDraft.apiMode === 'images' || profileDraft.apiMode === 'completions' || profileDraft.apiMode === 'gemini' || profileDraft.apiMode === 'ark_images') && (
                   <>
                     <PreferenceRow
                       title={t("参考图使用公网 URL")}
-                      description={profileDraft.apiMode === 'completions'
+                      description={profileDraft.apiMode === 'gemini'
+                        ? t('通过 fileData 提交公网参考图链接。需要上游支持直接读取 HTTPS 图片，关闭时使用 Base64 图片。')
+                        : profileDraft.apiMode === 'completions'
                         ? t('向 /v1/chat/completions 的 image_url 消息块提交参考图临时链接，支持单图和多图。需上游支持抓取公网图片；若参考图未生效，请关闭并使用 Base64 图片。')
                         : profileDraft.apiMode === 'ark_images'
                         ? t('向 /api/v3/images/generations 的 image 字段提交参考图临时链接，支持单图和多图。关闭时使用 Base64 图片。')

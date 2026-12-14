@@ -515,7 +515,7 @@ export const useStore = create<AppState>()(
           ...st.settings,
           ...s,
           apiMode:
-            s.apiMode === 'images' || s.apiMode === 'responses' || s.apiMode === 'completions' || s.apiMode === 'videos' || s.apiMode === 'venice_images' || s.apiMode === 'wavespeed' || s.apiMode === 'kie' || s.apiMode === 'ark_images'
+            s.apiMode === 'images' || s.apiMode === 'responses' || s.apiMode === 'completions' || s.apiMode === 'gemini' || s.apiMode === 'videos' || s.apiMode === 'venice_images' || s.apiMode === 'wavespeed' || s.apiMode === 'kie' || s.apiMode === 'ark_images'
               ? s.apiMode
               : st.settings.apiMode ?? DEFAULT_SETTINGS.apiMode,
           codexCli: s.codexCli ?? st.settings.codexCli ?? DEFAULT_SETTINGS.codexCli,
@@ -1190,6 +1190,7 @@ async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeI
   const normalizedParams = {
     ...compatibleImageDraft(params, resolveImageCapabilities(settings), inputImages.length > 0, settings),
     annotation_mode: taskMode === 'image' && maskDraft?.kind === 'markup' ? 'markup' as const : undefined,
+    size_tier: settings.apiMode === 'gemini' ? params.size_tier : undefined,
     size: settings.apiMode === 'ark_images' ? (params.size.trim() || 'auto') : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size),
     ...(settings.codexCli ? { quality: DEFAULT_PARAMS.quality } : {}),
   }

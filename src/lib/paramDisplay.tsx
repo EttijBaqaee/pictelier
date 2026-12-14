@@ -67,7 +67,10 @@ export function ActualValueBadge({ value, className = '', variant = 'highlight' 
 
 export function getParamDisplay(task: TaskRecord, paramKey: ParamKey, actualParams = task.actualParams) {
   const params = task.params as TaskParams
-  const requestedValue = params[paramKey]
+  const google = task.providerProfileApiMode === 'gemini'
+  const requestedValue = google && paramKey === 'output_format' ? 'auto'
+    : google && paramKey === 'size' && params.size_tier ? params.size_tier
+    : params[paramKey]
   const actualValue = paramKey === 'n' && task.outputImages?.length > 0
     ? task.outputImages.length
     : actualParams?.[paramKey]

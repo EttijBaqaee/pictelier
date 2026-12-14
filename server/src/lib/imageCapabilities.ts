@@ -1,3 +1,4 @@
+import { geminiImageConfig } from './geminiImageSize.js'
 import type { ReferenceImageMode } from './referenceImageMode.js'
 import { arkImageRequestError, isSeedream50Pro } from './arkImageProtocol.js'
 // Pure capability rules shared by the browser and server. No network or platform dependencies.
@@ -18,6 +19,7 @@ export interface ImageCapabilityProvider {
 export interface ImageRequestParams {
   reference_image_mode?: ReferenceImageMode
   size: string
+  size_tier?: '1K' | '2K' | '4K' | '8K'
   quality: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   output_format: 'png' | 'jpeg' | 'webp' | 'svg' | 'gif'
   output_compression: number | null
@@ -68,6 +70,12 @@ export function compatibleImageDraft(params: ImageRequestParams, caps: ImageMode
       if (!isSeedream50Pro(provider.model) && result.ark.quality === 'fast') delete result.ark.quality
     }
   } else if (provider) delete result.ark
+  if (provider?.apiMode === 'gemini') {
+    result.quality = 'auto'
+    result.moderation = 'auto'
+    result.output_compression = null
+    result.output_format = 'png'
+  }
   if (!caps.extendedQuality && (result.quality === 'xhigh' || result.quality === 'max')) result.quality = 'high'
   if ((result.output_format === 'svg' && (!caps.svg || hasInputs)) || (result.output_format === 'gif' && (!caps.gif || hasInputs))) result.output_format = 'png'
   if (!caps.complexity) delete result.complexity
@@ -80,6 +88,10 @@ export function compatibleImageDraft(params: ImageRequestParams, caps: ImageMode
 }
 
 export function imageExtensionError(params: ImageRequestParams, provider: ImageCapabilityProvider, inputCount: number, hasAnnotation = false): string | null {
+  if (provider.apiMode === 'gemini') {
+    if (hasAnnotation || params.annotation_mode) return 'Gemini 不支持独立遮罩或标注层，请在参考图上标记并在提示词中描述编辑要求'
+    if (params.size.trim().toLowerCase() !== 'auto' && !geminiImageConfig(params)) return 'Gemini 图片尺寸无效'
+  }
   if (provider.apiMode === 'ark_images') {
     const error = arkImageRequestError(params, provider.model, hasAnnotation)
     if (error) return error

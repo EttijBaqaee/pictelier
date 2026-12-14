@@ -22,6 +22,7 @@ const USER_TASK_LIST_LIMIT = 500
 
 const taskParamsSchema = z.object({
   size: z.string().default('auto'),
+  size_tier: z.enum(['1K', '2K', '4K', '8K']).optional(),
   quality: z.enum(['auto', 'low', 'medium', 'high', 'xhigh', 'max']).default('auto'),
   output_format: z.enum(['png', 'jpeg', 'webp', 'svg', 'gif']).default('png'),
   output_compression: z.number().int().min(0).max(100).nullable().default(null),

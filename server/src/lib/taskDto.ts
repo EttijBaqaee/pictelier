@@ -191,6 +191,7 @@ export function getProviderLabel(apiMode: ProviderProfileRecord['apiMode'] | nul
   if (apiMode === 'venice_images') return 'Venice'
   if (apiMode === 'videos') return 'Videos'
   if (apiMode === 'responses') return 'Responses'
+  if (apiMode === 'gemini') return 'Gemini'
   if (apiMode === 'completions') return 'Completions'
   return 'Images'
 }
@@ -303,6 +304,12 @@ export function serializeTaskRecord(
     : null
   const params = JSON.parse(task.paramsJson) as Record<string, unknown>
   delete params.grok_add_blank_reference_for_single_image
+  const geminiOutputs = options.providerProfile?.apiMode === 'gemini' && outputImages.length
+    ? Object.fromEntries(outputImages.map(image => [image.id, {
+        ...(image.width && image.height ? { size: `${image.width}x${image.height}` } : {}),
+        ...(image.mimeType.startsWith('image/') ? { output_format: image.mimeType.slice(6) } : {}),
+      }]))
+    : undefined
 
   return {
     id: task.id,
@@ -320,6 +327,10 @@ export function serializeTaskRecord(
     providerProfileBaseUrl: options.providerProfile?.baseUrl ?? null,
     inputImageIds: inputImages.map((image) => image.id),
     outputImages: outputImages.map((image) => image.id),
+    ...(geminiOutputs ? {
+      actualParams: geminiOutputs[outputImages[0].id],
+      actualParamsByImage: geminiOutputs,
+    } : {}),
     outputImageReturnedAtById,
     outputImageUpstreamCompletedAtById,
     outputVideos: outputVideos.map((video) => video.id),

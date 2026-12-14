@@ -1,7 +1,7 @@
 /** 参考图硬上限，前后端统一 */
 export const MAX_REFERENCE_IMAGES_HARD_LIMIT = 16
 
-export type ProviderApiMode = 'images' | 'responses' | 'completions' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
+export type ProviderApiMode = 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
 
 export function isMultiModelImageMode(apiMode: ProviderApiMode | null | undefined): boolean {
   return apiMode === 'venice_images' || apiMode === 'wavespeed' || apiMode === 'kie'
