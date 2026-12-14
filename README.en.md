@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.24
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.25
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -29,11 +29,25 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-24) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-25) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-25"></a>
+
+## What changes in 0.3.66.25
+
+- **Gemini automatic aspect ratio**. In Auto mode, choose 1K, 2K, 4K or 8K and let the model determine the aspect ratio. Leave the tier on Auto to let the model choose both. Supported tiers vary by model.
+- **Multiple image outputs**. Each returned image is saved separately, even when two outputs have identical content. Duplicate images no longer cause the task to fail.
+- **Provider configuration**. Gemini URLs can end in `/models/model-name`. The settings form checks for blank model IDs and invalid timeouts. SVG output is displayed as `svg`.
+- **Access codes and credits**. Legacy codes can use their shared budget again. Image and video balances now match how credits are deducted. Listing and clearing failed tasks covers all signed-in codes.
+- **Provider access**. Individual selections now update correctly after choosing Allow all. This option covers existing profiles only. New profiles start with no access and zero credits.
+- **Access and privacy**. Malformed cookies no longer interrupt page access. Only administrators see provider URLs in task details.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.24)</summary>
 
 <a id="release-0-3-66-24"></a>
 
@@ -44,9 +58,6 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 - **Gemini image sizes**. The size picker previews the requested aspect ratio and 1K, 2K, 4K or 8K tier. Task cards and details show the dimensions and format of the returned image. Available tiers depend on the upstream model.
 - **Completions image sizes**. Both text and reference-image requests now send the selected `size`, including `auto`. The provider determines the final resolution.
 - **Provider labels**. Profile badges identify image and video providers. API configuration shows the protocol for each profile.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.23)</summary>
 
 <a id="release-0-3-66-23"></a>
 
@@ -184,7 +195,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.24` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.25` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -193,7 +204,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.24 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.25 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
