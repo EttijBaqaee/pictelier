@@ -1778,16 +1778,18 @@ const hasUnreadEndedReminders = useMemo(
   const changeProfileApiMode = (apiMode: AppSettings['apiMode'], providerType: ApiProviderType = profileProviderType) => {
     const enteringXaiImageApi = providerType === 'xai' && apiMode === 'images'
       && !(profileProviderType === 'xai' && profileDraft.apiMode === 'images')
+    const savedModels = profileDraft.modelOptions ?? []
+    const hasModel = (pattern: RegExp) => [profileDraft.model, ...savedModels].some(id => pattern.test(id))
     const replaceInitialModel = apiMode === 'gemini' && !profileDraft.id
-      && profileDraft.model === DEFAULT_IMAGES_MODEL && profileDraft.modelOptions?.length === 1
-      && profileDraft.modelOptions[0] === DEFAULT_IMAGES_MODEL
+      && profileDraft.model === DEFAULT_IMAGES_MODEL && savedModels.length === 1
+      && savedModels[0] === DEFAULT_IMAGES_MODEL
     const nextIsMulti = isMultiModelMode(apiMode)
     const defaultGenerate = providerType === 'xai' && apiMode === 'images'
-      ? (profileDraft.modelOptions?.find(savedModel => /grok/i.test(savedModel) && !/video/i.test(savedModel)) ?? 'grok-imagine-image-2.0')
+      ? (savedModels.find(savedModel => /grok/i.test(savedModel) && !/video/i.test(savedModel)) ?? 'grok-imagine-image-2.0')
       : (apiMode === 'gemini'
-        ? profileDraft.modelOptions?.find(savedModel => /gemini/i.test(savedModel))
+        ? savedModels.find(savedModel => /gemini/i.test(savedModel))
         : apiMode === 'ark_images'
-        ? profileDraft.modelOptions?.find(savedModel => /seedream/i.test(savedModel))
+        ? savedModels.find(savedModel => /seedream/i.test(savedModel))
         : undefined) ?? getDefaultModelForMode(apiMode)
     const defaultEdit = getDefaultEditModelForMode(apiMode)
     const model = isBuiltinDefaultModel(profileDraft.model)
@@ -1821,12 +1823,13 @@ const hasUnreadEndedReminders = useMemo(
       ...(enteringXaiImageApi ? { xaiImage2kEnabled: true, grokAddBlankReferenceForSingleImage: true } : {}),
       ...(apiMode === 'gemini' || apiMode === 'completions' ? { responseFormatB64Json: false } : {}),
       modelOptions: Array.from(new Set([
-        ...(replaceInitialModel ? [defaultGenerate] : profileDraft.modelOptions ?? []),
-        ...(providerType === 'openai' && apiMode === 'images' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /gpt/i.test(savedModel))
+        ...(replaceInitialModel ? [] : savedModels),
+        ...(providerType === 'google' && !hasModel(/gemini/i) ? [defaultGenerate] : []),
+        ...(providerType === 'openai' && apiMode === 'images' && !hasModel(/gpt/i)
           ? ['gpt-image-2'] : []),
-        ...(providerType === 'bytedance' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /seedream/i.test(savedModel))
+        ...(providerType === 'bytedance' && !hasModel(/seedream/i)
           ? SEEDREAM_MODEL_PRESETS : []),
-        ...(providerType === 'xai' && apiMode === 'images' && ![profileDraft.model, ...(profileDraft.modelOptions ?? [])].some(savedModel => /grok/i.test(savedModel))
+        ...(providerType === 'xai' && apiMode === 'images' && !hasModel(/grok/i)
           ? ['grok-imagine-image-2.0'] : []),
       ])),
       model,
