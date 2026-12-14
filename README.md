@@ -1,11 +1,11 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.23
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.24
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
 绘坊（Pictelier）是一款将生成图片保存在自己服务器上的 AI 创作工作台，基于 [GPT Image Playground](https://github.com/XianYuDaXian/gpt_image_playground) 开发。登录同一实例，即可在手机、电脑等设备上随时查看、下载和管理已生成的图片，不必依赖单台设备的浏览器记录。
 
 - **服务器图库与跨设备访问**：生成图片和任务记录集中保存在服务器；在不同设备上登录同一实例，即可访问已有作品。
-- **多供应商接入**：支持 Images、Responses、Completions、Videos、火山方舟／BytePlus Seedream、Venice、WaveSpeed 和 Kie 等接口模式；按供应商文档配置模型与扩展能力。
+- **多供应商接入**：支持 Images、Responses、Completions、Google Gemini、Videos、火山方舟／BytePlus Seedream、Venice、WaveSpeed 和 Kie 等接口模式；按供应商文档配置模型与扩展能力。
 - **图像创作与编辑**：支持文生图、参考图编辑、遮罩和透明标注层，以及 SVG 静态预览、GIF 动画预览与原格式下载。具体能力取决于所选接口和模型。
 - **任务与素材管理**：保存任务历史、复用提示词和输入图片，支持收藏、归档、批量操作与数据备份。
 - **后台与使用码分发**：由管理员集中配置上游 API、访问方式和额度；供应商密钥保存在服务端。
@@ -31,11 +31,24 @@
 
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-23) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-24) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
 - **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
+
+<a id="release-0-3-66-24"></a>
+
+## 0.3.66.24 更新说明
+
+- **Google Gemini 原生接口**。在“设置 → API 配置”中选择“谷歌 / Google”，即可通过 Gemini API 使用文生图、单图和多图编辑。参考图默认使用 Base64，也可选择公网 URL。
+- **Gemini 模型预设**。切换到 Google 时，若当前模型 ID 和已保存模型均不含 `gemini`，自动补充 `gemini-nano-banana-3`。匹配时忽略大小写，保留已有自定义模型。
+- **Gemini 尺寸与结果**。按比例选择 1K、2K、4K 或 8K 时，预览会显示提交给模型的档位与比例。任务卡片和详情显示返回图片的实际尺寸与格式。可用档位取决于上游模型。
+- **Completions 尺寸修复**。文生图和参考图编辑都会提交所选的 `size`，自动尺寸使用 `auto`。实际分辨率由上游决定。
+- **供应商标签**。节点列表统一用“图片”或“视频”标识用途，具体协议可在 API 配置中查看。
+
+<details>
+<summary>历史版本更新说明（0.3.66.15–0.3.66.23）</summary>
 
 <a id="release-0-3-66-23"></a>
 
@@ -47,9 +60,6 @@
 - **xAI 图片选项**：进入 xAI Images 时自动开启 2K 和单参考图附加空白图；已保存的手动关闭状态继续保留。空白图功能兼容直接上传和公网参考图。
 - **配置保留**：保留 GPT 图像扩展能力、生成区扩展参数和各接口的专属设置；手机端服务商与接口名称自动换行。
 - **使用码编辑**：为已有使用码增加“编辑授权与额度”入口，支持改名、增删 API 授权及调整图片、视频总额度，保留已用记录。名称和额度有变化时显示“√”，点击或在对应输入框按回车保存，移开焦点不保存；输入自动去除空白，名称最多相当于 32 个中文字符。修复全部取消授权仍被视为不限制的问题，并校验每个被扣费使用码的授权。
-
-<details>
-<summary>历史版本更新说明（0.3.66.15–0.3.66.22）</summary>
 
 <a id="release-0-3-66-22"></a>
 
@@ -158,12 +168,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.23
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.24
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.23`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.24`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -176,12 +186,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.23 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.24 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.23 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.23) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.24 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.24) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 生产镜像使用干净的 Debian 运行层，仅携带 Node 运行程序、生产依赖与当前构建产物，不叠加旧版本补丁；构建工具、npm、Yarn 和 SQLite 编译中间文件不会进入最终镜像。FFmpeg 保留视频封面提取所需的软件编解码库，不携带桌面 GPU 驱动；数据目录权限初始化功能保留。
 
@@ -204,7 +214,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.23
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.24
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -256,7 +266,7 @@ services:
       UPSTREAM_API_KEY: "${UPSTREAM_API_KEY:-}"
       # 可选：初始化模型名称，默认 gpt-image-2，按供应商支持的模型填写。
       UPSTREAM_MODEL: "${UPSTREAM_MODEL:-gpt-image-2}"
-      # 可选：接口模式，默认 images；支持 images/responses/completions/ark_images/videos/venice_images/wavespeed/kie。
+      # 可选：接口模式，默认 images；支持 images/responses/completions/gemini/ark_images/videos/venice_images/wavespeed/kie。
       UPSTREAM_API_MODE: "${UPSTREAM_API_MODE:-images}"
       # 可选：首次初始化节点的请求超时，单位秒，默认 300；填写正整数。
       # 已有节点请在网页的供应商/API 配置中修改“请求超时”，此变量不会覆盖已保存节点。
@@ -349,10 +359,17 @@ UPLOAD_MAX_TOTAL_MB=128
 | --- | --- |
 | OpenAI 兼容接口 | Images API (`/v1/images`)、Responses API (`/v1/responses`)、Completions API (`/v1/chat/completions`) |
 | xAI | Images API (`/v1/images`)、Videos API (`/v1/videos`) |
+| 谷歌 / Google | Gemini API (`/v1beta`)，调用 `/v1beta/models/{model}:generateContent` |
 | 字节跳动/BytePlus | Images API (`/v1/images`)，实际使用方舟 / BytePlus 的 `/api/v3/images/generations` 协议 |
 | 其他协议 | Venice Images (`/image/*`)、WaveSpeed API (`/api/v3`)、Kie AI Jobs (`/api/v1/jobs`) |
 
 OpenAI 兼容接口默认选择 Images，GPT 图像扩展能力仍在 Images 下配置。xAI 图片与视频分别显示适用选项。按比例尺寸支持 8K，使用前请确认模型支持。
+
+### 配置 Google Gemini
+
+选择“谷歌 / Google”后，填写供应商提供的 API 地址、密钥和模型 ID。填写根地址时会自动补全 `/v1beta`，已有版本路径会保留。预设 `gemini-nano-banana-3` 是可编辑的模型名，请按供应商提供的实际 ID 填写。
+
+自动尺寸由模型决定。自定义宽高会换算成接近的比例和分辨率档位。若上游不支持某个档位，请选择该模型支持的尺寸。编辑图片时，直接上传参考图并在提示词中描述修改要求，Gemini 接口不接受独立遮罩或标注层。
 
 ### 编辑已有使用码
 
@@ -364,11 +381,12 @@ OpenAI 兼容接口默认选择 Images，GPT 图像扩展能力仍在 Images 下
 
 ### 参考图使用公网 URL
 
-需要公网参考图的供应商，可在管理员的 API 配置中开启“参考图使用公网 URL”。开关位于“返回 Base64 图片数据”下方，开启后填写“公网访问地址”，然后点击“检测公网访问”；检测通过后才允许保存。无需在 Docker 编排中添加 `PUBLIC_BASE_URL`。
+需要公网参考图的供应商，可在管理员的 API 配置中开启“参考图使用公网 URL”。开启后填写“公网访问地址”，然后点击“检测公网访问”；检测通过后才允许保存。无需在 Docker 编排中添加 `PUBLIC_BASE_URL`。
 
 - 支持 `https://example.com`、`https://example.com:8443`，也支持无证书的 `http://公网IP:端口`。只填写协议、域名或 IP、可选端口，不填主页或媒体路径。上游服务必须能访问该地址；内网部署可使用上游能够访问的内网地址，部分供应商可能只允许 HTTPS。
-- 对 OpenAI 兼容接口和 xAI 的 Images 模式生效，与 Codex CLI 模式互斥。没有参考图时继续使用原来的文生图请求；关闭开关后，标准 Images 使用文件上传，Grok 兼容模式使用 Base64。
-- 有参考图时，后端以 JSON 请求 `/v1/images/edits`。标准 Images 使用 `images: [{"image_url":"临时公网链接"}]`，遮罩使用 `mask.image_url`；Grok 兼容模式单图使用 `image: {"url":"临时公网链接"}`，多图使用 `images: [{"url":"临时公网链接"}]`，不支持遮罩。多图均按最终排列提交，具体能力由供应商决定。
+- 支持 OpenAI 兼容接口的 Images 和 Completions、xAI Images、Google Gemini 以及火山方舟 / BytePlus，与 Codex CLI 模式互斥。没有参考图时继续使用原来的文生图请求；关闭开关后，标准 Images 使用文件上传，Grok 兼容模式使用 Base64。
+- Completions 使用 `image_url`，Gemini 使用 `fileData.fileUri`，火山方舟 / BytePlus 使用 `image`。建议先确认上游可直接读取该地址的图片。
+- Images 模式有参考图时，后端以 JSON 请求 `/v1/images/edits`。标准 Images 使用 `images: [{"image_url":"临时公网链接"}]`，遮罩使用 `mask.image_url`；Grok 兼容模式单图使用 `image: {"url":"临时公网链接"}`，多图使用 `images: [{"url":"临时公网链接"}]`，不支持遮罩。多图均按最终排列提交，具体能力由供应商决定。
 - 公网参考图使用独立的 `REFERENCE_BASE_PATH`，不继承主页或媒体前缀。编排中填 `REFERENCE_BASE_PATH: "r"`，公网地址填 `https://example.com`，生成链接就是 `https://example.com/r/references/uploads/…?ref_provider=…&ref_expires=…&ref_signature=…`；留空使用 `/references/…`。`references` 末尾段保留。
 - 检测由应用后端通过所填地址读取本次随机生成的临时图片，最多等待 10 秒，并核对图片内容；不调用供应商 API。公网地址、参考图路径反代、签名查询参数或额外登录有误时无法通过。更换公网地址、重新开启开关或更换 `REFERENCE_BASE_PATH` 后需要重新检测；它验证当前服务器能通过该地址访问图片，不能保证供应商所在网络也允许访问。
 - 浏览器能访问，但检测仍超时时，请检查应用容器能否回访所填公网地址和端口。防火墙、Docker 桥接网络或路由器不支持 NAT 回环时，容器可能无法访问自身映射端口；应调整回访网络或使用容器可回访的 Nginx 反代入口，再重新检测。HTTP 地址不需要证书。
@@ -406,7 +424,7 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.23`。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.24`。
 4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。六项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
@@ -416,7 +434,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.23
+image: pictelier:0.3.66.24
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -453,7 +471,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.23`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.24`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
@@ -804,16 +822,16 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.23-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.24-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
-docker load -i pictelier-0.3.66.23-amd64.tar.gz
+docker load -i pictelier-0.3.66.24-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.23
+image: pictelier:0.3.66.24
 pull_policy: never
 ```
 
