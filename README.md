@@ -11,24 +11,6 @@
 - **后台与使用码分发**：由管理员集中配置上游 API、访问方式和额度；供应商密钥保存在服务端。
 - **本地化与自部署**：提供中英文界面和明暗主题，可通过 Docker 或 1Panel 部署，支持独立路径配置及内网使用。
 
-<details>
-<summary>火山方舟 / BytePlus：Seedream 5.5 与 5.0 Pro</summary>
-
-在“供应商/API 配置”中，将“服务商类型”设为“字节跳动/BytePlus”，再选择“Images API (/v1/images)”，填写对应平台的 API 地址、Key 和模型 ID。没有已保存的 Seedream 模型时，会自动补充下表中的两个 BytePlus 模型 ID；使用国内火山方舟时请改为对应的 `doubao-` 模型 ID。国内与海外版使用相同的 JSON `POST /images/generations` 协议，但地址、Key 和模型 ID 必须对应。
-
-| 平台 | Base URL | Seedream 5.5 | Seedream 5.0 Pro |
-| --- | --- | --- | --- |
-| 火山方舟 | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seedream-5-5-261028` | `doubao-seedream-5-0-pro-260628` |
-| BytePlus | `https://ark.ap-southeast.bytepluses.com/api/v3` | `dola-seedream-5-5-261028` | `dola-seedream-5-0-pro-260628` |
-
-文生图和参考图编辑共用一个模型，最多 10 张参考图；默认使用 Base64，也可开启“参考图使用公网 URL”，检测地址通过后保存。公网链接沿用原图、无损和轻微像素扰动方案；有损 WebP 仍保留透明通道。
-
-尺寸沿用现有设置，不增加模型专用像素上限；最终尺寸以返回图片为准。默认不添加水印，背景由模型默认处理。5.0 Pro 可在扩展参数中选择标准／快速生成。一次选择多张输出时分别请求单图。不支持独立遮罩／标注附件；可将标记画入参考图并通过提示词编辑。图层拆分暂未接入。
-
-官方协议：[火山方舟](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh) · [BytePlus](https://docs.byteplus.com/en/docs/modelark/image-generation-api)
-
-</details>
-
 **快速导航**
 
 - **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-25) · [AI 脚本使用指南](agent.md)
@@ -81,6 +63,24 @@
 - **协议列表调整**：统一接口名称和顺序，选中项及下拉选项在空间不足时自动换行，适配手机窄屏。
 - **模型预设补全**：选择 Seedream 协议后，已保存模型中不含 `seedream` 时补充 `dola-seedream-5-5-261028` 和 `dola-seedream-5-0-pro-260628`；启用 Grok 兼容模式且没有包含 `grok` 的模型时，补充 `grok-imagine-image-2.0`，避免重复添加。
 - **运行镜像精简**：继续复用必要运行依赖，保持精简运行层，移除构建缓存及开发残留。
+
+<details>
+<summary>火山方舟 / BytePlus：Seedream 5.5 与 5.0 Pro</summary>
+
+在“供应商/API 配置”中，将“服务商类型”设为“字节跳动/BytePlus”，再选择“Images API (/v1/images)”，填写对应平台的 API 地址、Key 和模型 ID。没有已保存的 Seedream 模型时，会自动补充下表中的两个 BytePlus 模型 ID；使用国内火山方舟时请改为对应的 `doubao-` 模型 ID。国内与海外版使用相同的 JSON `POST /images/generations` 协议，但地址、Key 和模型 ID 必须对应。
+
+| 平台 | Base URL | Seedream 5.5 | Seedream 5.0 Pro |
+| --- | --- | --- | --- |
+| 火山方舟 | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seedream-5-5-261028` | `doubao-seedream-5-0-pro-260628` |
+| BytePlus | `https://ark.ap-southeast.bytepluses.com/api/v3` | `dola-seedream-5-5-261028` | `dola-seedream-5-0-pro-260628` |
+
+文生图和参考图编辑共用一个模型，最多 10 张参考图；默认使用 Base64，也可开启“参考图使用公网 URL”，检测地址通过后保存。公网链接沿用原图、无损和轻微像素扰动方案；有损 WebP 仍保留透明通道。
+
+尺寸沿用现有设置，不增加模型专用像素上限；最终尺寸以返回图片为准。默认不添加水印，背景由模型默认处理。5.0 Pro 可在扩展参数中选择标准／快速生成。一次选择多张输出时分别请求单图。不支持独立遮罩／标注附件；可将标记画入参考图并通过提示词编辑。图层拆分暂未接入。
+
+官方协议：[火山方舟](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh) · [BytePlus](https://docs.byteplus.com/en/docs/modelark/image-generation-api)
+
+</details>
 
 <a id="release-0-3-66-21"></a>
 

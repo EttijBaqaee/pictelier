@@ -11,22 +11,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Administration and usage codes:** manage upstream APIs, access, and quotas centrally. Provider API keys remain on the server.
 - **Localization and deployment:** Chinese and English interfaces, light and dark themes, Docker and 1Panel deployment, independent path settings, and private-network support.
 
-<details>
-<summary>Volcengine / BytePlus: Seedream 5.5 and 5.0 Pro</summary>
-
-Choose **ByteDance/BytePlus → Images API (/v1/images)** under provider settings and enter the matching platform's API URL, key and model ID. If no saved model contains `seedream`, the two BytePlus model IDs below are added automatically. For Volcengine, replace them with the corresponding `doubao-` IDs. Both regions use JSON `POST /images/generations` for generation and editing.
-
-| Platform | Base URL | Seedream 5.5 | Seedream 5.0 Pro |
-| --- | --- | --- | --- |
-| Volcengine | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seedream-5-5-261028` | `doubao-seedream-5-0-pro-260628` |
-| BytePlus | `https://ark.ap-southeast.bytepluses.com/api/v3` | `dola-seedream-5-5-261028` | `dola-seedream-5-0-pro-260628` |
-
-Up to 10 references are supported, using Base64 or verified temporary public URLs. Original, lossless and pixel perturbation modes remain available; lossy WebP retains alpha. Image size uses the existing size picker without additional model-specific pixel limits. The returned image determines the final size. Watermarks are disabled, and background uses the model default. Seedream 5.0 Pro offers standard / fast generation in advanced parameters. Multiple outputs use individual requests. Separate masks, markup attachments and layer decomposition are not supported; marks can be drawn into a reference image and described in the prompt.
-
-Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh) · [BytePlus](https://docs.byteplus.com/en/docs/modelark/image-generation-api)
-
-</details>
-
 **Quick navigation**
 
 - **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-25) · [AI scripting guide (Chinese)](agent.md)
@@ -80,6 +64,22 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 - **Protocol selection:** update labels and order, and wrap both selected labels and dropdown options on narrow screens.
 - **Model suggestions:** add `dola-seedream-5-5-261028` and `dola-seedream-5-0-pro-260628` only when no saved model contains `seedream`; add `grok-imagine-image-2.0` in Grok compatibility mode only when no saved model contains `grok`.
 - **Runtime image cleanup:** keep the runtime lean and exclude build caches and development remnants.
+
+<details>
+<summary>Volcengine / BytePlus: Seedream 5.5 and 5.0 Pro</summary>
+
+Choose **ByteDance/BytePlus → Images API (/v1/images)** under provider settings and enter the matching platform's API URL, key and model ID. If no saved model contains `seedream`, the two BytePlus model IDs below are added automatically. For Volcengine, replace them with the corresponding `doubao-` IDs. Both regions use JSON `POST /images/generations` for generation and editing.
+
+| Platform | Base URL | Seedream 5.5 | Seedream 5.0 Pro |
+| --- | --- | --- | --- |
+| Volcengine | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seedream-5-5-261028` | `doubao-seedream-5-0-pro-260628` |
+| BytePlus | `https://ark.ap-southeast.bytepluses.com/api/v3` | `dola-seedream-5-5-261028` | `dola-seedream-5-0-pro-260628` |
+
+Up to 10 references are supported, using Base64 or verified temporary public URLs. Original, lossless and pixel perturbation modes remain available; lossy WebP retains alpha. Image size uses the existing size picker without additional model-specific pixel limits. The returned image determines the final size. Watermarks are disabled, and background uses the model default. Seedream 5.0 Pro offers standard / fast generation in advanced parameters. Multiple outputs use individual requests. Separate masks, markup attachments and layer decomposition are not supported; marks can be drawn into a reference image and described in the prompt.
+
+Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh) · [BytePlus](https://docs.byteplus.com/en/docs/modelark/image-generation-api)
+
+</details>
 
 <a id="release-0-3-66-21"></a>
 
