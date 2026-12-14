@@ -12,7 +12,7 @@ import { downloadKieResultUrls, recoverKieTaskOutputs } from './kieApi.js'
 import { prepareImageOutput } from './imageOutput.js'
 import { buildKieUpstreamUsageJson, parseUpstreamUsageJson } from './kieFailedTaskRecover.js'
 import { imageCompletionMetadata } from './upstreamImageTime.js'
-import { assertAllOutputImagesPersisted, createOutputImagePersistQueue } from './outputImagePersist.js'
+import { assertAllOutputImagesPersisted, createOutputImagePersistQueue, missingOutputItems } from './outputImagePersist.js'
 import { downloadVideoOutput, generateVideoPoster, pollVideoGeneration, submitVideoGeneration } from './videoApi.js'
 import type { TaskEventBus } from './eventBus.js'
 import { normalizeProviderErrorMessage } from './providerImageExtract.js'
@@ -239,7 +239,7 @@ export class TaskWorker {
 
   private async recoverInterruptedImageTask(task: TaskRecord, provider: ProviderProfileRecord | undefined, expectedCount: number) {
     const outputs = this.db.listTaskImages(task.id).filter((image) => image.kind === 'output')
-    const hashes = new Set<string>()
+    const savedHashes: string[] = []
     let validCount = 0
     let invalidCount = 0
     let thumbnailFailed = false
@@ -253,7 +253,7 @@ export class TaskWorker {
           continue
         }
         validCount += 1
-        hashes.add(record.sha256)
+        savedHashes.push(record.sha256)
         try {
           if (!await this.ensureOutputThumbnail(task.id, record, { buffer, mimeType: record.mimeType })) return
         } catch { thumbnailFailed = true }
@@ -273,11 +273,11 @@ export class TaskWorker {
           const images = upstreamTaskId
             ? await recoverKieTaskOutputs(provider, apiKey, upstreamTaskId, upstreamTaskId === usage.kieTaskId ? usage.upstreamCompletedAt : undefined)
             : await downloadKieResultUrls(usage.kieResultUrls!, usage.upstreamCompletedAt)
-          for (const result of images) {
+          const missing = missingOutputItems(images.map(image => prepareImageOutput(image)), savedHashes,
+            image => crypto.createHash('sha256').update(image.buffer).digest('hex'))
+          for (const image of missing) {
             if (this.isTaskInactive(task.id)) return
-            const image = prepareImageOutput(result)
-            const hash = crypto.createHash('sha256').update(image.buffer).digest('hex')
-            if (hashes.has(hash) || validCount >= expectedCount) continue
+            if (validCount >= expectedCount) break
             // Count the output once committed, even if thumbnail creation fails.
             const before = this.db.listTaskImages(task.id).filter((item) => item.kind === 'output').length
             try {
@@ -286,7 +286,6 @@ export class TaskWorker {
               const after = this.db.listTaskImages(task.id).filter((item) => item.kind === 'output').length
               validCount += after - before
             }
-            hashes.add(hash)
           }
           if (validCount >= expectedCount) {
             this.finishImageTask(task, validCount, true)
@@ -349,9 +348,6 @@ export class TaskWorker {
         getItemKey: (image) => crypto.createHash('sha256').update(image.buffer).digest('hex'),
         persistOne: (image) => this.persistOutputImage(taskId, image),
       })
-
-      const persistOutputImages = (images: Awaited<ReturnType<typeof executeImageTask>>) =>
-        outputPersistQueue.enqueue(images)
 
       // 任务创建时记录的模型优先于配置当前默认模型
       // runtimeProvider/apiKey/outputDir 提到 try 外层变量，供失败恢复复用
@@ -423,7 +419,7 @@ export class TaskWorker {
           },
           onImagesReady: shouldPersistIncrementally
             ? async (readyImages, state) => {
-                const ok = await persistOutputImages(readyImages)
+                const ok = await outputPersistQueue.enqueue(readyImages, state.completed)
                 if (!ok) throw new Error('输出图片保存失败')
                 void this.emit(taskId, {
                   status: 'downloading',
@@ -458,7 +454,7 @@ export class TaskWorker {
           },
         )) return
 
-        const ok = await persistOutputImages(images)
+        const ok = await outputPersistQueue.enqueue(images)
         if (!ok) throw new Error('输出图片保存失败')
       } else {
         const ok = await outputPersistQueue.waitForIdle()
@@ -466,7 +462,7 @@ export class TaskWorker {
 
         const remainingImages = outputPersistQueue.getMissingItems(images)
         if (remainingImages.length > 0) {
-          const remainingOk = await persistOutputImages(remainingImages)
+          const remainingOk = await outputPersistQueue.enqueue(remainingImages)
           if (!remainingOk) throw new Error('输出图片保存失败')
           const finalOk = await outputPersistQueue.waitForIdle()
           if (!finalOk) throw new Error('输出图片保存失败')

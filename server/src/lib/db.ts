@@ -1,3 +1,4 @@
+import { usageBalance } from './usageBalance.js'
 import { normalizeReferenceImageMode, type ReferenceImageMode } from './referenceImageMode.js'
 import { normalizeImageExtensions, type ImageExtensionsConfig } from "./imageCapabilities.js"
 import crypto from 'node:crypto'
@@ -1832,6 +1833,9 @@ ${selectUsageCodeFields()}
     const codes = this.listUsageCodesWithStats()
     const tx = this.sqlite.transaction(() => {
       for (const code of codes) {
+        // 新节点已默认取消授权。不要用单个零额度覆盖旧码的共享总额。
+        if (isVideoMode ? code.videoQuota != null && code.providerVideoQuotas == null
+          : code.imageQuota != null && code.providerImageQuotas == null) continue
         if (isVideoMode) {
           const nextProviderVideoQuotas = { ...(code.providerVideoQuotas ?? {}) }
           if (nextProviderVideoQuotas[input.providerProfileId] != null) continue
@@ -2268,9 +2272,8 @@ ${selectUsageCodeFields()}
       if (!code || !code.isEnabled) {
         throw new Error('使用码不可用')
       }
-      const providerQuota = code.providerImageQuotas?.[input.providerProfileId] ?? 0
       const providerUsedCredits = code.providerUsedImageCredits?.[input.providerProfileId] ?? 0
-      const providerRemaining = providerQuota - providerUsedCredits
+      const providerRemaining = usageBalance(code, 'image').remainingFor(input.providerProfileId)
       if (providerRemaining < input.credits) {
         throw new Error(`当前端点剩余图片额度不足，当前剩余 ${Math.max(0, providerRemaining)} 张`)
       }
@@ -2308,20 +2311,13 @@ ${selectUsageCodeFields()}
       `).run(input.usageCodeId, input.taskId, input.credits, input.providerProfileId, now)
 
       const nextCode = this.getUsageCode(input.usageCodeId)
-      return nextCode
-        ? {
-            usedImageCredits: nextCode.usedImageCredits,
-            remainingImageCredits: Object.entries(nextCode.providerImageQuotas ?? {}).reduce(
-              (sum, [providerProfileId, quota]) => sum + Math.max(0, quota - (nextCode.providerUsedImageCredits?.[providerProfileId] ?? 0)),
-              0,
-            ),
-            providerRemainingImageCredits: Math.max(
-              0,
-              (nextCode.providerImageQuotas?.[input.providerProfileId] ?? 0)
-              - (nextCode.providerUsedImageCredits?.[input.providerProfileId] ?? 0),
-            ),
-          }
-        : null
+      if (!nextCode) return null
+      const balance = usageBalance(nextCode, 'image')
+      return {
+        usedImageCredits: nextCode.usedImageCredits,
+        remainingImageCredits: balance.remaining,
+        providerRemainingImageCredits: balance.remainingFor(input.providerProfileId),
+      }
     })
 
     return tx()
@@ -2496,9 +2492,8 @@ ${selectUsageCodeFields()}
       if (!code || !code.isEnabled) {
         throw new Error('使用码不可用')
       }
-      const providerQuota = code.providerVideoQuotas?.[input.providerProfileId] ?? 0
       const providerUsedCredits = code.providerUsedVideoCredits?.[input.providerProfileId] ?? 0
-      const providerRemaining = providerQuota - providerUsedCredits
+      const providerRemaining = usageBalance(code, 'video').remainingFor(input.providerProfileId)
       if (providerRemaining < input.credits) {
         throw new Error(`当前端点剩余视频额度不足，当前剩余 ${Math.max(0, providerRemaining)} 次`)
       }
@@ -2536,20 +2531,13 @@ ${selectUsageCodeFields()}
       `).run(input.usageCodeId, input.taskId, input.credits, input.providerProfileId, now)
 
       const nextCode = this.getUsageCode(input.usageCodeId)
-      return nextCode
-        ? {
-            usedVideoCredits: nextCode.usedVideoCredits,
-            remainingVideoCredits: Object.entries(nextCode.providerVideoQuotas ?? {}).reduce(
-              (sum, [providerProfileId, quota]) => sum + Math.max(0, quota - (nextCode.providerUsedVideoCredits?.[providerProfileId] ?? 0)),
-              0,
-            ),
-            providerRemainingVideoCredits: Math.max(
-              0,
-              (nextCode.providerVideoQuotas?.[input.providerProfileId] ?? 0)
-              - (nextCode.providerUsedVideoCredits?.[input.providerProfileId] ?? 0),
-            ),
-          }
-        : null
+      if (!nextCode) return null
+      const balance = usageBalance(nextCode, 'video')
+      return {
+        usedVideoCredits: nextCode.usedVideoCredits,
+        remainingVideoCredits: balance.remaining,
+        providerRemainingVideoCredits: balance.remainingFor(input.providerProfileId),
+      }
     })
 
     return tx()

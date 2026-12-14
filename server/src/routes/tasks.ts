@@ -160,23 +160,19 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
 
   const serializeTask = (
     task: ReturnType<typeof app.db.getTask> extends infer T ? Exclude<T, undefined> : never,
-    exposeUsageCodeAlias: boolean,
-    exposeDetailedError: boolean,
+    adminView: boolean,
   ) => {
     const providerProfile = task.providerProfileId ? app.db.getProviderProfile(task.providerProfileId) : null
     return attachRuntimeMeta(serializeTaskRecord(task, app.db.listTaskImages(task.id), {
       appSecret: app.config.appSecret,
-      exposeUsageCodeAlias,
-      exposeDetailedError,
-      preferProviderRemark: exposeUsageCodeAlias,
+      adminView,
       providerProfile,
     }), task.id)
   }
 
   const serializeTaskList = (
     tasks: Array<ReturnType<typeof app.db.listTaskPage>[number]>,
-    exposeUsageCodeAlias: boolean,
-    exposeDetailedError: boolean,
+    adminView: boolean,
   ) => {
     if (tasks.length === 0) return []
     const taskIds = tasks.map((task) => task.id)
@@ -193,9 +189,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     )
     return tasks.map((task) => attachRuntimeMeta(serializeTaskRecord(task, imagesByTaskId.get(task.id) ?? [], {
       appSecret: app.config.appSecret,
-      exposeUsageCodeAlias,
-      exposeDetailedError,
-      preferProviderRemark: exposeUsageCodeAlias,
+      adminView,
       providerProfile: task.providerProfileId ? providerMap.get(task.providerProfileId) ?? null : null,
     }), task.id))
   }
@@ -394,6 +388,8 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         id: taskId, prompt, taskType,
         paramsJson: JSON.stringify(taskType === 'video' ? parsedVideoParams : {
           ...parsedParams,
+          size_tier: providerProfile.apiMode === 'gemini' && parsedParams.size.trim().toLowerCase() !== 'auto'
+            ? parsedParams.size_tier : undefined,
           reference_image_mode: normalizeReferenceImageMode(providerProfile.referenceImageMode),
           ...(addBlankGrokReference ? { grok_add_blank_reference_for_single_image: true } : {}),
         }),
@@ -427,9 +423,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     return {
       task: loadSerializedTask(app.db, taskId, {
         appSecret: app.config.appSecret,
-        exposeUsageCodeAlias: auth.role === 'admin',
-        exposeDetailedError: auth.role === 'admin',
-        preferProviderRemark: auth.role === 'admin',
+        adminView: auth.role === 'admin',
       }),
       event,
       auth: buildAuthStatus(app, await requireAuth(app, request, reply)),
@@ -510,7 +504,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         const orderedRows = pageIds
           .map((id) => rowById.get(id))
           .filter((task): task is NonNullable<typeof task> => Boolean(task))
-        items = serializeTaskList(orderedRows, auth.role === 'admin', auth.role === 'admin')
+        items = serializeTaskList(orderedRows, auth.role === 'admin')
       }
     } else {
       total = app.db.countTaskPage(baseInput)
@@ -520,7 +514,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         limit: query.pageSize,
         offset: start,
       })
-      items = serializeTaskList(rawTasks, auth.role === 'admin', auth.role === 'admin')
+      items = serializeTaskList(rawTasks, auth.role === 'admin')
     }
 
     return {
@@ -541,9 +535,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     }
     const task = loadSerializedTask(app.db, params.taskId, {
       appSecret: app.config.appSecret,
-      exposeUsageCodeAlias: auth.role === 'admin',
-      exposeDetailedError: auth.role === 'admin',
-      preferProviderRemark: auth.role === 'admin',
+      adminView: auth.role === 'admin',
     })
 
     return {
@@ -572,7 +564,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       return { message: '任务不存在' }
     }
 
-    const serializedTask = serializeTask(task, auth.role === 'admin', auth.role === 'admin')
+    const serializedTask = serializeTask(task, auth.role === 'admin')
     app.taskEvents.emitTaskChanged(task.id)
     return { task: serializedTask }
   })
@@ -596,7 +588,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         limit: auth.role === 'admin' ? ADMIN_TASK_LIST_LIMIT : USER_TASK_LIST_LIMIT,
         offset: 0,
       })
-      return serializeTaskList(tasks, auth.role === 'admin', auth.role === 'admin')
+      return serializeTaskList(tasks, auth.role === 'admin')
     }
 
     reply.raw.write(formatSseEvent('snapshot', { connectedAt: new Date().toISOString() }))
@@ -621,7 +613,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         } satisfies TaskListEventRecord))
         return
       }
-      const task = serializeTask(taskRecord, auth.role === 'admin', auth.role === 'admin')
+      const task = serializeTask(taskRecord, auth.role === 'admin')
 
       reply.raw.write(formatSseEvent('task', {
         type: 'upsert',
@@ -640,7 +632,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     const query = z.object({ showUsageCodeTasksForAdmin: z.enum(['1', 'true']).optional() }).parse(request.query)
     return {
       taskIds: app.db.listFailedTaskIds({
-        ownerUsageCodeIds: auth.role === 'user' && auth.usageCodeId ? [auth.usageCodeId] : auth.role === 'user' ? [] : undefined,
+        ownerUsageCodeIds: auth.role === 'user' ? auth.usageCodeIds : undefined,
         includeUsageCodeTasksForAdmin: auth.role === 'user' || Boolean(query.showUsageCodeTasksForAdmin),
       }),
     }
@@ -685,7 +677,6 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         const deleted = app.db.sqlite.transaction(() => {
           const task = app.db.getTaskCleanupAccess(taskId)
           if (!task || task.status !== 'failed' || !canAccessTask(auth, task)) return null
-          if (auth.role === 'user' && task.ownerUsageCodeId !== auth.usageCodeId) return null
           if (auth.role === 'admin' && !body.showUsageCodeTasksForAdmin && task.ownerKind === 'usage_code') return null
           const attachments = app.db.listTaskImages(taskId)
           app.db.refundTaskQuota(taskId, 'task_deleted')
@@ -777,7 +768,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       reply.code(404)
       return { message: '任务不存在' }
     }
-    const task = serializeTask(taskRecord, auth.role === 'admin', auth.role === 'admin')
+    const task = serializeTask(taskRecord, auth.role === 'admin')
 
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -798,9 +789,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       reply.raw.write(formatSseEvent('progress', event))
       const latestTask = loadSerializedTask(app.db, params.taskId, {
         appSecret: app.config.appSecret,
-        exposeUsageCodeAlias: auth.role === 'admin',
-        exposeDetailedError: auth.role === 'admin',
-        preferProviderRemark: auth.role === 'admin',
+        adminView: auth.role === 'admin',
       })
       if (latestTask) {
         reply.raw.write(formatSseEvent('snapshot', { task: latestTask }))

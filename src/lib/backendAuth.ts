@@ -50,6 +50,16 @@ export interface AuthUsageCode {
   outputVideoCount: number
 }
 
+/** 旧码在已授权节点之间共享余额；分节点额度缺项时不可用。 */
+export function availableCredits(code: AuthUsageCode, providerId: string | null | undefined, video: boolean) {
+  if (providerId && code.allowedProviderProfileIds && !code.allowedProviderProfileIds.includes(providerId)) return 0
+  if (providerId && (video ? code.providerVideoQuotas : code.providerImageQuotas)) {
+    const remaining = video ? code.providerRemainingVideoCredits : code.providerRemainingImageCredits
+    return remaining?.[providerId] ?? 0
+  }
+  return (video ? code.remainingVideoCredits : code.remainingImageCredits) ?? 0
+}
+
 export interface AuthStatus {
   authenticated: boolean
   cacheIdentity?: string | null

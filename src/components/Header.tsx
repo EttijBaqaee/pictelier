@@ -1,3 +1,4 @@
+import { availableCredits } from '../lib/backendAuth'
 import { t } from '../lib/i18n'
 import { useEffect, useState } from 'react'
 import { logout, useStore } from '../store'
@@ -63,17 +64,8 @@ export default function Header({ onOpenAnnouncements }: { onOpenAnnouncements: (
   }
 
   const currentUsageRemaining = authStatus?.role === 'user'
-    ? authStatus.usageCodes.reduce((sum, code) => {
-        const providerId = settings.providerProfileId
-        if (!providerId) {
-          const totalRemaining = taskMode === 'video' ? code.remainingVideoCredits : code.remainingImageCredits
-          return sum + Math.max(0, totalRemaining ?? 0)
-        }
-        const providerRemaining = taskMode === 'video'
-          ? code.providerRemainingVideoCredits?.[providerId]
-          : code.providerRemainingImageCredits?.[providerId]
-        return sum + Math.max(0, providerRemaining ?? 0)
-      }, 0)
+    ? authStatus.usageCodes.reduce((sum, code) =>
+        sum + availableCredits(code, settings.providerProfileId, taskMode === 'video'), 0)
     : null
 
   return (

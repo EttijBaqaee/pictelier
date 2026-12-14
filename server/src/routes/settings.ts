@@ -1,3 +1,4 @@
+import { usageBalance } from '../lib/usageBalance.js'
 import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCodeName.js'
 import { REFERENCE_IMAGE_MODES, normalizeReferenceImageMode } from '../lib/referenceImageMode.js'
 import { normalizeImageExtensions } from "../lib/imageCapabilities.js"
@@ -139,7 +140,7 @@ const providerProfileSchema = z.object({
   remarkName: z.string().trim().optional().nullable(),
   baseUrl: z.string().url(),
   apiKey: z.string().optional(),
-  model: z.string().min(1),
+  model: z.string().trim().min(1),
   modelOptions: z.array(z.string().trim().min(1)).max(32).optional().nullable(),
   veniceGenerateEnabled: z.boolean().default(true),
   veniceEditEnabled: z.boolean().default(true),
@@ -177,7 +178,7 @@ const providerProfileSchema = z.object({
 const runtimeSettingsSchemaBase = z.object({
   baseUrl: z.string().url(),
   apiKey: z.string().min(1),
-  model: z.string().min(1),
+  model: z.string().trim().min(1),
   apiMode: z.enum(['images', 'responses', 'completions', 'gemini', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']),
   timeoutSeconds: z.coerce.number().int().positive().max(1800),
   codexCli: z.boolean().default(false),
@@ -221,6 +222,19 @@ const runtimeSettingsUpdateSchema = runtimeSettingsSchemaBase.extend({ apiKey: z
   .refine((value) => !(value.codexCli && value.grokApiCompat), {
     message: 'Codex CLI 模式与 Grok API 兼容不能同时启用', path: ['grokApiCompat'],
   })
+
+function parseProviderInput<T extends z.ZodType>(schema: T, body: unknown): z.output<T> {
+  const result = schema.safeParse(body)
+  if (result.success) return result.data
+  const issue = result.error.issues[0]
+  const field = issue?.path[0]
+  const message = field === 'model' ? '请填写模型 ID'
+    : field === 'timeoutSeconds' ? '请求超时须为 1 至 1800 秒的整数'
+    : field === 'baseUrl' ? '请填写有效的 API URL'
+    : field === 'grokApiCompat' ? 'Codex CLI 模式与 Grok API 兼容不能同时启用'
+    : '请检查 API 配置中的必填项和参数格式'
+  throw Object.assign(new Error(message), { statusCode: 400 })
+}
 
 const runtimePreferencesSchema = z.object({
   clearInputAfterSubmit: z.boolean().default(false),
@@ -1188,35 +1202,8 @@ function serializeUsageCode(app: Parameters<FastifyPluginAsync>[0], code: UsageC
       .map((event) => event.taskId)
       .filter((taskId): taskId is string => Boolean(taskId)),
   )
-  const allowedProviderProfileIdSet = code.allowedProviderProfileIds != null
-    ? new Set(code.allowedProviderProfileIds)
-    : null
-  const providerRemainingImageCredits = Object.fromEntries(
-    Object.entries(code.providerImageQuotas ?? {}).map(([providerProfileId, quota]) => [
-      providerProfileId,
-      Math.max(0, quota - (code.providerUsedImageCredits?.[providerProfileId] ?? 0)),
-    ]),
-  )
-  const remainingImageCredits = Object.entries(providerRemainingImageCredits).reduce(
-    (sum, [providerProfileId, remaining]) => {
-      if (allowedProviderProfileIdSet && !allowedProviderProfileIdSet.has(providerProfileId)) return sum
-      return sum + remaining
-    },
-    0,
-  )
-  const providerRemainingVideoCredits = Object.fromEntries(
-    Object.entries(code.providerVideoQuotas ?? {}).map(([providerProfileId, quota]) => [
-      providerProfileId,
-      Math.max(0, quota - (code.providerUsedVideoCredits?.[providerProfileId] ?? 0)),
-    ]),
-  )
-  const remainingVideoCredits = Object.entries(providerRemainingVideoCredits).reduce(
-    (sum, [providerProfileId, remaining]) => {
-      if (allowedProviderProfileIdSet && !allowedProviderProfileIdSet.has(providerProfileId)) return sum
-      return sum + remaining
-    },
-    0,
-  )
+  const { remaining: remainingImageCredits, byProvider: providerRemainingImageCredits } = usageBalance(code, 'image')
+  const { remaining: remainingVideoCredits, byProvider: providerRemainingVideoCredits } = usageBalance(code, 'video')
   let codePlain: string | null = null
   if (code.codeEncrypted) {
     try {
@@ -3797,7 +3784,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.put('/api/runtime-settings', async (request, reply) => {
     await requireAdmin(app, request, reply)
-    const payload = normalizeProviderProxyFields(runtimeSettingsUpdateSchema.parse(request.body))
+    const payload = normalizeProviderProxyFields(parseProviderInput(runtimeSettingsUpdateSchema, request.body))
     const currentDefaultProfile = app.db.getDefaultProviderProfile()
     const apiKey = payload.apiKey?.trim()
     if (!apiKey && !currentDefaultProfile) throw new Error('新建 API 配置需要填写 API Key')
@@ -3958,7 +3945,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.put('/api/admin/provider-profiles/default', async (request, reply) => {
     await requireAdmin(app, request, reply)
-    const payload = normalizeProviderProxyFields(providerProfileSchema.parse(request.body))
+    const payload = normalizeProviderProxyFields(parseProviderInput(providerProfileSchema, request.body))
     const currentDefaultProfile = app.db.getDefaultProviderProfile()
     const currentProfile = payload.id ? app.db.getProviderProfile(payload.id) : currentDefaultProfile
     validatePublicReferenceProfile(app, payload, currentProfile)
@@ -4015,7 +4002,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.post('/api/admin/provider-profiles', async (request, reply) => {
     await requireAdmin(app, request, reply)
-    const payload = normalizeProviderProxyFields(providerProfileSchema.parse(request.body))
+    const payload = normalizeProviderProxyFields(parseProviderInput(providerProfileSchema, request.body))
     validatePublicReferenceProfile(app, payload)
     const apiKey = payload.apiKey?.trim()
     if (!apiKey) throw new Error('新建 API 配置需要填写 API Key')
@@ -4081,7 +4068,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
   app.put('/api/admin/provider-profiles/:profileId', async (request, reply) => {
     await requireAdmin(app, request, reply)
     const params = z.object({ profileId: z.string().min(1) }).parse(request.params)
-    const payload = normalizeProviderProxyFields(providerProfileSchema.parse(request.body))
+    const payload = normalizeProviderProxyFields(parseProviderInput(providerProfileSchema, request.body))
     const currentProfile = app.db.getProviderProfile(params.profileId)
     if (!currentProfile) {
       reply.code(404)
@@ -4341,41 +4328,15 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     })
     return {
       code,
-      item: stats ? serializeUsageCode(app, stats) : {
+      item: serializeUsageCode(app, stats ?? {
         ...usageCode,
-        code,
-        codeRecoverable: true,
-        userTier: usageCode.userTier,
-        isEnabled: Boolean(usageCode.isEnabled),
-        remainingImageCredits: Object.entries(usageCode.providerImageQuotas ?? {}).reduce((sum, [providerProfileId, quota]) => {
-          if (usageCode.allowedProviderProfileIds != null && !usageCode.allowedProviderProfileIds.includes(providerProfileId)) {
-            return sum
-          }
-          return sum + quota
-        }, 0),
-        providerImageQuotas: usageCode.providerImageQuotas ?? null,
-        providerUsedImageCredits: usageCode.providerUsedImageCredits ?? null,
-        providerRemainingImageCredits: usageCode.providerImageQuotas ?? {},
-        videoQuota: usageCode.videoQuota,
-        usedVideoCredits: usageCode.usedVideoCredits,
-        remainingVideoCredits: Object.entries(usageCode.providerVideoQuotas ?? {}).reduce((sum, [providerProfileId, quota]) => {
-          if (usageCode.allowedProviderProfileIds != null && !usageCode.allowedProviderProfileIds.includes(providerProfileId)) {
-            return sum
-          }
-          return sum + quota
-        }, 0),
-        providerVideoQuotas: usageCode.providerVideoQuotas ?? null,
-        providerUsedVideoCredits: usageCode.providerUsedVideoCredits ?? null,
-        providerRemainingVideoCredits: usageCode.providerVideoQuotas ?? {},
         taskCount: 0,
         outputImageCount: 0,
         outputVideoCount: 0,
         artifactImageCount: 0,
         artifactVideoCount: 0,
         taskMediaBytes: 0,
-        quotaEvents: [],
-        activityEvents: [],
-      },
+      }),
     }
   })
 

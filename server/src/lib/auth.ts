@@ -1,3 +1,4 @@
+import { usageBalance } from './usageBalance.js'
 import crypto from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { UsageCodeRecord } from './db.js'
@@ -47,7 +48,12 @@ function parseCookies(header: string | undefined) {
   for (const part of header.split(';')) {
     const [rawName, ...rawValue] = part.trim().split('=')
     if (!rawName) continue
-    cookies.set(rawName, decodeURIComponent(rawValue.join('=')))
+    try {
+      cookies.set(rawName, decodeURIComponent(rawValue.join('=')))
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error
+      // Ignore a malformed entry without dropping unrelated valid cookies.
+    }
   }
 
   return cookies
@@ -109,36 +115,8 @@ function getUsageCodeDisplayValue(code: UsageCodeRecord, appSecret: string) {
 }
 
 export function serializeUsageQuota(code: UsageCodeRecord, appSecret: string) {
-  const allowedProviderProfileIdSet = code.allowedProviderProfileIds != null
-    ? new Set(code.allowedProviderProfileIds)
-    : null
-  const providerRemainingImageCredits = Object.fromEntries(
-    Object.entries(code.providerImageQuotas ?? {}).map(([providerProfileId, quota]) => [
-      providerProfileId,
-      Math.max(0, quota - (code.providerUsedImageCredits?.[providerProfileId] ?? 0)),
-    ]),
-  )
-  const remainingImageCredits = Object.entries(providerRemainingImageCredits).reduce(
-    (sum, [providerProfileId, remaining]) => {
-      if (allowedProviderProfileIdSet && !allowedProviderProfileIdSet.has(providerProfileId)) return sum
-      return sum + remaining
-    },
-    0,
-  )
-  const providerRemainingVideoCredits = Object.fromEntries(
-    Object.entries(code.providerVideoQuotas ?? {}).map(([providerProfileId, quota]) => [
-      providerProfileId,
-      Math.max(0, quota - (code.providerUsedVideoCredits?.[providerProfileId] ?? 0)),
-    ]),
-  )
-  const remainingVideoCredits = Object.entries(providerRemainingVideoCredits).reduce(
-    (sum, [providerProfileId, remaining]) => {
-      if (allowedProviderProfileIdSet && !allowedProviderProfileIdSet.has(providerProfileId)) return sum
-      return sum + remaining
-    },
-    0,
-  )
-
+  const { remaining: remainingImageCredits, byProvider: providerRemainingImageCredits } = usageBalance(code, 'image')
+  const { remaining: remainingVideoCredits, byProvider: providerRemainingVideoCredits } = usageBalance(code, 'video')
   return {
     id: code.id,
     name: getUsageCodeDisplayValue(code, appSecret),
@@ -165,19 +143,21 @@ export function serializeUsageCodeList(codes: UsageCodeRecord[], appSecret: stri
   return codes.map((code) => serializeUsageQuota(code, appSecret))
 }
 
-function serializeAggregatedUser(codes: UsageCodeRecord[], appSecret: string) {
+function serializeAggregatedUser(codes: ReturnType<typeof serializeUsageCodeList>) {
   if (codes.length === 0) return null
-  const serializedCodes = codes.map((code) => serializeUsageQuota(code, appSecret))
-  const imageQuota = serializedCodes.reduce((sum, code) => sum + Object.values(code.providerImageQuotas ?? {}).reduce((innerSum, quota) => innerSum + quota, 0), 0)
-  const usedImageCredits = serializedCodes.reduce((sum, code) => sum + code.usedImageCredits, 0)
-  const remainingImageCredits = serializedCodes.reduce((sum, code) => sum + (code.remainingImageCredits ?? 0), 0)
-  const videoQuota = serializedCodes.reduce((sum, code) => sum + Object.values(code.providerVideoQuotas ?? {}).reduce((innerSum, quota) => innerSum + quota, 0), 0)
-  const usedVideoCredits = serializedCodes.reduce((sum, code) => sum + code.usedVideoCredits, 0)
-  const remainingVideoCredits = serializedCodes.reduce((sum, code) => sum + (code.remainingVideoCredits ?? 0), 0)
+  function quotaTotal(quotas: Record<string, number> | null, shared: number | null) {
+    return quotas ? Object.values(quotas).reduce((sum, limit) => sum + limit, 0) : shared ?? 0
+  }
+  const imageQuota = codes.reduce((sum, code) => sum + quotaTotal(code.providerImageQuotas, code.imageQuota), 0)
+  const usedImageCredits = codes.reduce((sum, code) => sum + code.usedImageCredits, 0)
+  const remainingImageCredits = codes.reduce((sum, code) => sum + code.remainingImageCredits, 0)
+  const videoQuota = codes.reduce((sum, code) => sum + quotaTotal(code.providerVideoQuotas, code.videoQuota), 0)
+  const usedVideoCredits = codes.reduce((sum, code) => sum + code.usedVideoCredits, 0)
+  const remainingVideoCredits = codes.reduce((sum, code) => sum + code.remainingVideoCredits, 0)
 
   return {
     id: codes[0]?.id ?? '',
-    name: codes.length === 1 && codes[0] ? getUsageCodeDisplayValue(codes[0], appSecret) : `${codes.length} 个使用码`,
+    name: codes.length === 1 && codes[0] ? codes[0].name : `${codes.length} 个使用码`,
     userTier: codes.some((code) => code.userTier === 'paid') ? 'paid' : 'free',
     allowedProviderProfileIds: null,
     imageQuota,
@@ -192,8 +172,8 @@ function serializeAggregatedUser(codes: UsageCodeRecord[], appSecret: string) {
     providerVideoQuotas: null,
     providerUsedVideoCredits: null,
     providerRemainingVideoCredits: null,
-    outputImageCount: serializedCodes.reduce((sum, code) => sum + code.outputImageCount, 0),
-    outputVideoCount: serializedCodes.reduce((sum, code) => sum + code.outputVideoCount, 0),
+    outputImageCount: codes.reduce((sum, code) => sum + code.outputImageCount, 0),
+    outputVideoCount: codes.reduce((sum, code) => sum + code.outputVideoCount, 0),
   }
 }
 
@@ -271,6 +251,7 @@ export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) 
   const maintenance = auth?.role === 'user' && !globalMaintenance.active
     ? getUsageCodeMediaExportState(app, auth.usageCodeIds)
     : globalMaintenance
+  const usageCodes = auth?.role === 'user' ? serializeUsageCodeList(auth.usageCodes, app.config.appSecret) : []
   return {
     authenticated: Boolean(auth),
     cacheIdentity: auth ? hashSecret(JSON.stringify(['browser-cache-v1', auth.sessionId, auth.role, [...auth.usageCodeIds].sort()]), app.config.appSecret) : null,
@@ -278,7 +259,7 @@ export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) 
     distributionEnabled: distribution.enabled,
     adminConfigured: Boolean(app.config.adminPassword),
     maintenance,
-    user: auth?.role === 'user' ? serializeAggregatedUser(auth.usageCodes, app.config.appSecret) : null,
-    usageCodes: auth?.role === 'user' ? serializeUsageCodeList(auth.usageCodes, app.config.appSecret) : [],
+    user: serializeAggregatedUser(usageCodes),
+    usageCodes,
   }
 }

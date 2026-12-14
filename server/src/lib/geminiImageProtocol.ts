@@ -4,7 +4,7 @@ export function buildGeminiUrl(baseUrl: string, model: string) {
   const url = new URL(baseUrl.trim())
   const modelId = model.trim().replace(/^models\//, '')
   if (!modelId || modelId === '.' || modelId === '..') throw new Error('请填写 Gemini 模型 ID')
-  const base = url.pathname.replace(/\/+$/, '').replace(/\/models(?:\/[^/]+:generateContent)?$/, '')
+  const base = url.pathname.replace(/\/+$/, '').replace(/\/models(?:\/[^/]+)?$/, '')
   const versioned = /\/v1(?:beta|alpha)?$/.test(base) ? base : base + '/v1beta'
   url.pathname = versioned + '/models/' + encodeURIComponent(modelId) + ':generateContent'
   url.search = ''

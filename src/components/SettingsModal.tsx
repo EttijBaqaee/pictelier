@@ -63,7 +63,7 @@ import {
   type UsageCodeMediaExportFile,
   type UsageCodeMediaExportSummary,
 } from '../lib/backendBackup'
-import { addSessionUsageCode, fetchAuthStatus } from '../lib/backendAuth'
+import { addSessionUsageCode, availableCredits, fetchAuthStatus } from '../lib/backendAuth'
 import { fetchBackendTasks } from '../lib/backendTasks'
 import { copyTextToClipboard, getClipboardFailureMessage } from '../lib/clipboard'
 import { renderTextWithLinks } from '../lib/linkify'
@@ -779,6 +779,7 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
     ),
   )
   const userUsageCodes = authStatus?.usageCodes ?? []
+  const newCodeSelectedIds = newCodeAllowedProviderProfileIds ?? profiles.map(profile => profile.id)
   const activeUsageCodeDownloadCount = Object.values(usageCodeDownloadStates).filter((item) => item.status === 'downloading').length
   const hasPendingUsageCodeDownload = Object.values(usageCodeDownloadStates).some((item) => item.status === 'downloading' || item.status === 'paused')
   const getAdminProviderName = (profile: Pick<BackendProviderProfile, 'name' | 'remarkName'> | Pick<BackendProviderOption, 'name' | 'remarkName'>) =>
@@ -1173,12 +1174,7 @@ const hasUnreadEndedReminders = useMemo(
       ? getProviderDistributedRemaining(profile.id, profile.apiMode)
       : null
     const userRemaining = options.showUserRemaining
-      ? userUsageCodes.reduce((sum, code) => {
-          const remaining = profile.apiMode === 'videos'
-            ? code.providerRemainingVideoCredits?.[profile.id]
-            : code.providerRemainingImageCredits?.[profile.id]
-          return sum + Math.max(0, remaining ?? 0)
-        }, 0)
+      ? userUsageCodes.reduce((sum, code) => sum + availableCredits(code, profile.id, profile.apiMode === 'videos'), 0)
       : null
     return (
       <div className="flex w-full min-w-0 items-center gap-2 pr-0.5">
@@ -2937,9 +2933,7 @@ const hasUnreadEndedReminders = useMemo(
                             .filter((option) => code.allowedProviderProfileIds == null || code.allowedProviderProfileIds.includes(option.id))
                             .map((option) => {
                               const isVideoProvider = option.apiMode === 'videos'
-                              const providerRemaining = isVideoProvider
-                                ? code.providerRemainingVideoCredits?.[option.id]
-                                : code.providerRemainingImageCredits?.[option.id]
+                              const providerRemaining = availableCredits(code, option.id, isVideoProvider)
                               return (
                                 <div key={option.id} className="flex items-center justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
                                   <span className="min-w-0 truncate">{option.name}</span>
@@ -4114,6 +4108,7 @@ const hasUnreadEndedReminders = useMemo(
                   <div className="mt-3 space-y-3">
                     <div>
                       <span className="mb-2 block text-xs text-gray-500 dark:text-gray-400">{t("允许调用的 API 配置")}</span>
+                      <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">{t("未选中任何节点时无法调用 API。“全部可用”仅包含现有节点。后续新增的节点默认未授权，额度为 0。")}</p>
                       <div className="flex flex-wrap gap-2">
                         {(() => {
                           const selectedIds = Array.isArray(newCodeAllowedProviderProfileIds) ? newCodeAllowedProviderProfileIds : null
@@ -4137,15 +4132,15 @@ const hasUnreadEndedReminders = useMemo(
                           )
                         })()}
                         {profiles.map((profile) => {
-                          const selected = newCodeAllowedProviderProfileIds?.includes(profile.id) ?? false
-                          const nextIds = selected
-                            ? (newCodeAllowedProviderProfileIds ?? []).filter((id) => id !== profile.id)
-                            : [...(newCodeAllowedProviderProfileIds ?? []), profile.id]
+                          const selected = newCodeSelectedIds.includes(profile.id)
                           return (
                             <button
                               key={profile.id}
                               type="button"
-                              onClick={() => setNewCodeAllowedProviderProfileIds(nextIds.length ? nextIds : [])}
+                              aria-pressed={selected}
+                              onClick={() => setNewCodeAllowedProviderProfileIds(selected
+                                ? newCodeSelectedIds.filter(id => id !== profile.id)
+                                : [...newCodeSelectedIds, profile.id])}
                               className="transition"
                             >
                               <ProviderProfileTag
@@ -4515,7 +4510,7 @@ const hasUnreadEndedReminders = useMemo(
                                     })}
                                   </div>
                                   <p className="mt-2 text-xs text-gray-400 dark:text-gray-500">
-                                    {t("不选表示该使用码不可调用任何 API 配置。点“全部可用”可恢复不限制。")}</p>
+                                    {t("未选中任何节点时无法调用 API。“全部可用”仅包含现有节点。后续新增的节点默认未授权，额度为 0。")}</p>
                                 </div>
                               )}
                               {imageQuotaEditorProfiles.length > 0 && (

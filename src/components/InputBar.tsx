@@ -1,3 +1,4 @@
+import { availableCredits, type AuthUsageCode } from '../lib/backendAuth'
 import MarkupEditorModal from './MarkupEditorModal'
 import AdvancedImageParameters from './AdvancedImageParameters'
 import { isSeedream50Pro } from '../../server/src/lib/arkImageProtocol'
@@ -620,12 +621,7 @@ export default function InputBar() {
   )
   const currentUsageCodesForProvider = useMemo(() => (
     authStatus?.role === 'user' && activeProviderProfileId
-      ? userUsageCodes.filter((code) =>
-          (code.allowedProviderProfileIds == null || code.allowedProviderProfileIds.includes(activeProviderProfileId))
-          && ((taskMode === 'video'
-            ? code.providerRemainingVideoCredits?.[activeProviderProfileId]
-            : code.providerRemainingImageCredits?.[activeProviderProfileId]) ?? 0) > 0,
-        )
+      ? userUsageCodes.filter(code => availableCredits(code, activeProviderProfileId, taskMode === 'video') > 0)
       : []
   ), [activeProviderProfileId, authStatus?.role, taskMode, userUsageCodes, getLocale()])
   const canShowVideoAdvancedControls = Boolean(
@@ -668,87 +664,17 @@ export default function InputBar() {
         ? Boolean(code.providerVideoQuotas)
         : Boolean(code.providerImageQuotas)
     ))
-    if (hasSplitQuota) {
-      const hasUnlimited = availableCodes.some((code) => {
-        if (taskMode === 'video') {
-          if (code.providerVideoQuotas) return false
-          if (code.providerVideoQuotas?.[providerProfileId] != null) {
-            return code.providerRemainingVideoCredits?.[providerProfileId] == null
-          }
-          return code.remainingVideoCredits == null
-        }
-        if (code.providerImageQuotas) return false
-        if (code.providerImageQuotas?.[providerProfileId] != null) {
-          return code.providerRemainingImageCredits?.[providerProfileId] == null
-        }
-        return code.remainingImageCredits == null
-      })
-      const remaining = hasUnlimited
-        ? null
-        : availableCodes.reduce((sum, code) => {
-            if (taskMode === 'video') {
-              if (code.providerVideoQuotas) return sum + (code.providerRemainingVideoCredits?.[providerProfileId] ?? 0)
-              return sum + (code.remainingVideoCredits ?? 0)
-            }
-            if (code.providerImageQuotas) return sum + (code.providerRemainingImageCredits?.[providerProfileId] ?? 0)
-            return sum + (code.remainingImageCredits ?? 0)
-          }, 0)
-      return {
-        kind: 'provider' as const,
-        text: remaining == null ? t("端点剩余不限") : t("端点剩余 {0}", remaining),
-      }
-    }
-    const hasUnlimited = availableCodes.some((code) => (
-      taskMode === 'video' ? code.remainingVideoCredits == null : code.remainingImageCredits == null
-    ))
-    const remaining = hasUnlimited
-      ? null
-      : availableCodes.reduce((sum, code) => sum + (
-          taskMode === 'video' ? (code.remainingVideoCredits ?? 0) : (code.remainingImageCredits ?? 0)
-        ), 0)
-    return {
-      kind: 'total' as const,
-      text: remaining == null ? t("剩余不限") : t("剩余 {0}", remaining),
-    }
+    const remaining = availableCodes.reduce((sum, code) =>
+      sum + availableCredits(code, providerProfileId, taskMode === 'video'), 0)
+    return hasSplitQuota
+      ? { kind: 'provider' as const, text: t("端点剩余 {0}", remaining) }
+      : { kind: 'total' as const, text: t("剩余 {0}", remaining) }
   }, [authStatus?.role, taskMode, userUsageCodes])
-  const codeHasQuota = useCallback((code: {
-    allowedProviderProfileIds?: string[] | null
-    remainingImageCredits: number | null
-    providerRemainingImageCredits?: Record<string, number> | null
-    providerImageQuotas?: Record<string, number> | null
-    remainingVideoCredits?: number | null
-    providerRemainingVideoCredits?: Record<string, number> | null
-    providerVideoQuotas?: Record<string, number> | null
-  }) => {
-    if (
-      activeProviderProfileId
-      && code.allowedProviderProfileIds != null
-      && !code.allowedProviderProfileIds.includes(activeProviderProfileId)
-    ) {
-      return false
-    }
-    const remainingTotal = taskMode === 'video' ? code.remainingVideoCredits : code.remainingImageCredits
-    if (remainingTotal != null && remainingTotal < quotaCost) {
-      return false
-    }
-    if (!activeProviderProfileId) {
-      return true
-    }
-    const providerRemaining = taskMode === 'video'
-      ? code.providerVideoQuotas ? code.providerRemainingVideoCredits?.[activeProviderProfileId] ?? 0 : code.providerRemainingVideoCredits?.[activeProviderProfileId]
-      : code.providerImageQuotas ? code.providerRemainingImageCredits?.[activeProviderProfileId] ?? 0 : code.providerRemainingImageCredits?.[activeProviderProfileId]
-    return providerRemaining == null || providerRemaining >= quotaCost
-  }, [activeProviderProfileId, quotaCost, taskMode])
+  const codeHasQuota = useCallback((code: AuthUsageCode) =>
+    availableCredits(code, activeProviderProfileId, taskMode === 'video') >= quotaCost,
+  [activeProviderProfileId, quotaCost, taskMode])
 
-  const getCodeQuotaErrorMessage = useCallback((code: {
-    allowedProviderProfileIds?: string[] | null
-    remainingImageCredits: number | null
-    providerRemainingImageCredits?: Record<string, number> | null
-    providerImageQuotas?: Record<string, number> | null
-    remainingVideoCredits?: number | null
-    providerRemainingVideoCredits?: Record<string, number> | null
-    providerVideoQuotas?: Record<string, number> | null
-  }) => {
+  const getCodeQuotaErrorMessage = useCallback((code: AuthUsageCode) => {
     if (
       activeProviderProfileId
       && code.allowedProviderProfileIds != null
@@ -764,9 +690,7 @@ export default function InputBar() {
     if (!activeProviderProfileId) {
       return t("当前使用码额度不足")
     }
-    const providerRemaining = taskMode === 'video'
-      ? code.providerVideoQuotas ? code.providerRemainingVideoCredits?.[activeProviderProfileId] ?? 0 : code.providerRemainingVideoCredits?.[activeProviderProfileId]
-      : code.providerImageQuotas ? code.providerRemainingImageCredits?.[activeProviderProfileId] ?? 0 : code.providerRemainingImageCredits?.[activeProviderProfileId]
+    const providerRemaining = availableCredits(code, activeProviderProfileId, taskMode === 'video')
     if (providerRemaining != null && providerRemaining < quotaCost) {
       return t("{0}额度不足，剩余 {1} {2}", activeProviderOption?.name ?? t("当前端点"), providerRemaining, unit)
     }
@@ -851,12 +775,9 @@ export default function InputBar() {
         return
       }
       const onlyCode = userUsageCodes[0]
-      if (!onlyCode || !codeHasQuota(onlyCode)) {
-        useStore.getState().showToast(getCodeQuotaErrorMessage(onlyCode ?? {
-          remainingImageCredits: null,
-          providerRemainingImageCredits: null,
-          allowedProviderProfileIds: null,
-        }), 'error')
+      if (!onlyCode) return
+      if (!codeHasQuota(onlyCode)) {
+        useStore.getState().showToast(getCodeQuotaErrorMessage(onlyCode), 'error')
         return
       }
       await submitWithUsageCode(onlyCode.id)
@@ -888,14 +809,9 @@ export default function InputBar() {
                 <span className="min-w-0 truncate">{code.name}</span>
                 <span className="shrink-0 text-xs">
                   {(() => {
-                    const providerRemaining = activeProviderProfileId
-                      ? taskMode === 'video'
-                        ? code.providerRemainingVideoCredits?.[activeProviderProfileId]
-                        : code.providerRemainingImageCredits?.[activeProviderProfileId]
-                      : null
-                    if (providerRemaining != null) return t("端点剩余 {0}", providerRemaining)
-                    const remainingTotal = taskMode === 'video' ? code.remainingVideoCredits : code.remainingImageCredits
-                    return remainingTotal == null ? t("不限") : t("剩余 {0}", remainingTotal)
+                    const split = taskMode === 'video' ? code.providerVideoQuotas : code.providerImageQuotas
+                    const remaining = availableCredits(code, activeProviderProfileId, taskMode === 'video')
+                    return activeProviderProfileId && split ? t("端点剩余 {0}", remaining) : t("剩余 {0}", remaining)
                   })()}
                 </span>
               </button>

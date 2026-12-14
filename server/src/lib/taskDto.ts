@@ -250,9 +250,7 @@ export function serializeTaskRecord(
   images: TaskImageRecord[],
   options: {
     appSecret?: string
-    exposeUsageCodeAlias?: boolean
-    exposeDetailedError?: boolean
-    preferProviderRemark?: boolean
+    adminView?: boolean
     providerProfile?: Pick<ProviderProfileRecord, 'id' | 'name' | 'remarkName' | 'model' | 'modelOptions' | 'tagColor' | 'apiMode' | 'baseUrl'> | null
   } = {},
 ) {
@@ -276,7 +274,7 @@ export function serializeTaskRecord(
   const finishedAt = toMs(task.finishedAt)
   const usageCodePlain = decryptUsageCode(task, options.appSecret)
   const ownerLabel = task.ownerKind === 'usage_code'
-    ? options.exposeUsageCodeAlias ? task.ownerLabel : usageCodePlain ?? '使用码'
+    ? options.adminView ? task.ownerLabel : usageCodePlain ?? '使用码'
     : task.ownerLabel
   const ownerUsageCodeProviderImageQuotas = parseQuotaMap(task.ownerUsageCodeProviderImageQuotasJson)
   const ownerUsageCodeProviderUsedImageCredits = parseQuotaMap(task.ownerUsageCodeProviderUsedImageCreditsJson)
@@ -307,7 +305,7 @@ export function serializeTaskRecord(
   const geminiOutputs = options.providerProfile?.apiMode === 'gemini' && outputImages.length
     ? Object.fromEntries(outputImages.map(image => [image.id, {
         ...(image.width && image.height ? { size: `${image.width}x${image.height}` } : {}),
-        ...(image.mimeType.startsWith('image/') ? { output_format: image.mimeType.slice(6) } : {}),
+        ...(image.mimeType.startsWith('image/') ? { output_format: image.mimeType === 'image/svg+xml' ? 'svg' : image.mimeType.slice(6) } : {}),
       }]))
     : undefined
 
@@ -317,14 +315,14 @@ export function serializeTaskRecord(
     taskType: task.taskType ?? 'image',
     params,
     providerProfileId: task.providerProfileId,
-    providerProfileName: options.preferProviderRemark
+    providerProfileName: options.adminView
       ? (options.providerProfile?.remarkName ?? options.providerProfile?.name ?? null)
       : (options.providerProfile?.name ?? null),
     providerProfileTagColor: options.providerProfile?.tagColor ?? null,
     providerProfileModel: task.providerProfileModel
       ?? resolveDisplayedProviderModel(task, inputImages, options.providerProfile),
     providerProfileApiMode: options.providerProfile?.apiMode ?? null,
-    providerProfileBaseUrl: options.providerProfile?.baseUrl ?? null,
+    providerProfileBaseUrl: options.adminView ? options.providerProfile?.baseUrl ?? null : null,
     inputImageIds: inputImages.map((image) => image.id),
     outputImages: outputImages.map((image) => image.id),
     ...(geminiOutputs ? {
@@ -348,7 +346,7 @@ export function serializeTaskRecord(
     serverStatus: task.status,
     currentStep: task.currentStep,
     progressPercent: task.progressPercent,
-    error: getTaskErrorForViewer(task, options.exposeDetailedError),
+    error: getTaskErrorForViewer(task, options.adminView),
     ownerUsageCodeId: task.ownerUsageCodeId,
     ownerKind: task.ownerKind,
     ownerLabel,
@@ -398,7 +396,7 @@ export function serializeTaskRecord(
   }
 }
 
-export function loadSerializedTask(db: AppDatabase, taskId: string, options: { appSecret?: string; exposeUsageCodeAlias?: boolean; exposeDetailedError?: boolean; preferProviderRemark?: boolean } = {}) {
+export function loadSerializedTask(db: AppDatabase, taskId: string, options: { appSecret?: string; adminView?: boolean } = {}) {
   const task = db.getTask(taskId)
   if (!task) return null
   const providerProfile = task.providerProfileId ? db.getProviderProfile(task.providerProfileId) : null
