@@ -4,7 +4,8 @@ const ratios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9',
 
 export function geminiImageConfig(params: Pick<ImageRequestParams, 'size' | 'size_tier'>) {
   const size = params.size.trim()
-  if (!size || size.toLowerCase() === 'auto') return undefined
+  // An explicit tier can be requested without forcing an aspect ratio.
+  if (size.toLowerCase() === 'auto') return params.size_tier ? { imageSize: params.size_tier } : undefined
   const match = size.match(/^(\d+)\s*[xX×]\s*(\d+)$/)
   if (!match) return undefined
   const width = Number(match[1]), height = Number(match[2])

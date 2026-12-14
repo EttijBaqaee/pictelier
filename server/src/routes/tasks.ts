@@ -388,8 +388,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         id: taskId, prompt, taskType,
         paramsJson: JSON.stringify(taskType === 'video' ? parsedVideoParams : {
           ...parsedParams,
-          size_tier: providerProfile.apiMode === 'gemini' && parsedParams.size.trim().toLowerCase() !== 'auto'
-            ? parsedParams.size_tier : undefined,
+          size_tier: providerProfile.apiMode === 'gemini' ? parsedParams.size_tier : undefined,
           reference_image_mode: normalizeReferenceImageMode(providerProfile.referenceImageMode),
           ...(addBlankGrokReference ? { grok_add_blank_reference_for_single_image: true } : {}),
         }),

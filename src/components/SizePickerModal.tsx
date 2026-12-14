@@ -69,6 +69,10 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
     return 'resolution'
   })
 
+  const [autoTier, setAutoTier] = useState<SizeTier | undefined>(
+    geminiMode && currentSize === 'auto' ? currentTier : undefined,
+  )
+
   // Ratio mode state
   const [tier, setTier] = useState<SizeTier>(currentPreset?.tier ?? '1K')
   const [ratio, setRatio] = useState(currentPreset?.ratio ?? '1:1')
@@ -155,7 +159,8 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
     }, 450)
   }
 
-  const selectedTier = mode === 'ratio' && scalePercent === 100 ? tier : undefined
+  const selectedTier = mode === 'auto' && geminiMode ? autoTier
+    : mode === 'ratio' && scalePercent === 100 ? tier : undefined
   const geminiPreview = geminiMode && previewSize
     ? geminiImageConfig({ size: previewSize, size_tier: selectedTier })
     : undefined
@@ -183,7 +188,7 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
         <div className="mb-5 flex items-start justify-between gap-4">
           <div>
             <h3 className="text-base font-semibold text-gray-800 dark:text-gray-100">{t("设置图像尺寸")}</h3>
-            <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">{t("当前：")}{currentSize || 'auto'}</p>
+            <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">{t("当前：")}{geminiMode && currentSize === 'auto' && currentTier ? `${currentTier} · ${t('自动比例')}` : currentSize || 'auto'}</p>
           </div>
           <button
             onClick={onClose}
@@ -216,7 +221,34 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
           </div>
 
           <div className="min-h-[220px]">
-            {mode === 'auto' && (
+            {mode === 'auto' && geminiMode && (
+              <section className="space-y-3 animate-fade-in">
+                <div className="text-xs font-medium text-gray-500 dark:text-gray-400">{t("基准分辨率")}</div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[undefined, ...TIERS].map(value => (
+                    <button
+                      key={value ?? 'auto'}
+                      type="button"
+                      className={buttonClass(autoTier === value)}
+                      aria-pressed={autoTier === value}
+                      onClick={() => setAutoTier(value)}
+                    >
+                      {value ?? t("自动")}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {autoTier ? t("指定分辨率档位后，宽高比由模型决定。") : t("由模型自己决定生成尺寸")}
+                </p>
+                {autoTier === '8K' && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {t("慎用！除非你确认模型真的支持！")}
+                  </p>
+                )}
+              </section>
+            )}
+
+            {mode === 'auto' && !geminiMode && (
               <div className="flex h-full animate-fade-in items-center justify-center pt-8 pb-4 text-center">
                 <div>
                   <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-500 dark:bg-blue-500/10">
@@ -353,7 +385,7 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
             <div className="text-xs text-gray-400 dark:text-gray-500">{t("将使用")}</div>
             <div className="mt-1 flex items-center gap-2">
               <span className="font-mono text-lg font-semibold text-gray-800 dark:text-gray-100">
-                {geminiPreview ? `${geminiPreview.imageSize} · ${geminiPreview.aspectRatio}` : previewSize || t("尺寸无效")}
+                {geminiPreview ? `${geminiPreview.imageSize} · ${geminiPreview.aspectRatio ?? t('自动比例')}` : previewSize || t("尺寸无效")}
               </span>
               {isClamped && (
                 <div

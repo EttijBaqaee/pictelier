@@ -596,7 +596,7 @@ export default function InputBar() {
   const geminiMode = settings.apiMode === 'gemini'
   const arkMode = settings.apiMode === 'ark_images'
   const geminiSize = geminiMode ? geminiImageConfig(params) : undefined
-  const sizeLabel = geminiSize ? `${geminiSize.imageSize} · ${geminiSize.aspectRatio}`
+  const sizeLabel = geminiSize ? `${geminiSize.imageSize} · ${geminiSize.aspectRatio ?? t('自动比例')}`
     : arkMode ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)
   const qualityDisabled = settings.codexCli || arkMode
   const compressionSupported = !arkMode && ['jpeg', 'webp'].includes(params.output_format)

@@ -894,6 +894,8 @@ export const englishMessages: Record<string, string> = {
   "按比例": "By aspect ratio",
   "自定义宽高": "Custom dimensions",
   "自动尺寸": "Automatic size",
+  "自动比例": "Auto aspect ratio",
+  "指定分辨率档位后，宽高比由模型决定。": "Choose a resolution tier and let the model determine the aspect ratio.",
   "不向模型传递具体的分辨率参数": "Do not send a specific resolution",
   "由模型自己决定生成尺寸": "Let the model choose the size",
   "基准分辨率": "Base resolution",
