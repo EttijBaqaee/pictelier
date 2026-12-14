@@ -9,6 +9,7 @@
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
+    "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
     "strict": true,
@@ -18,10 +19,5 @@
     "noUncheckedSideEffectImports": true
   },
   "include": ["src"],
-  "exclude": [
-    "src/lib/api.ts",
-    "src/lib/api.test.ts",
-    "src/lib/snapshot.ts",
-    "src/lib/webdavSync.ts"
-  ]
+  "exclude": ["src/lib/snapshot.ts"]
 }
