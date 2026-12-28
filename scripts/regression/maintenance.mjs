@@ -15,10 +15,12 @@ import { planArchive, writeArchive } from '../../server/dist/lib/archiveWriter.j
 import { planIncremental, reuseVerifiedFile } from '../../server/dist/lib/incrementalBackup.js'
 import { commitMergedMedia, planMerge } from '../../server/dist/lib/mergeBackup.js'
 import { transferUrl, stageDelta, transferType } from '../../server/dist/lib/instanceTransfer.js'
-import { cancelReservation, manualInput, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot } from '../../server/dist/lib/syncSlots.js'
-import { allowedAt, nextOpening, nextSchedule, outsideWindow, scheduleSchema, WindowClosed } from '../../server/dist/lib/syncSchedule.js'
+import { cancelReservation, manualInput, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../../server/dist/lib/syncSlots.js'
+import { allowedAt, busyDeadline, intervalSchema, nextOpening, nextSchedule, outsideWindow, scheduleSchema, SourceBusy, WindowClosed } from '../../server/dist/lib/syncSchedule.js'
+import { pauseKey, SourcePaused, syncVersion } from '../../server/dist/lib/syncPairing.js'
+import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../../server/dist/lib/syncInbox.js'
 import { encryptText } from '../../server/dist/lib/crypto.js'
-import { codeSchema, createPairing, identity, invalidCode, rejected } from '../../server/dist/lib/syncPairing.js'
+import { codeSchema, createPairing, identity, invalidCode, rejected, userSyncWindows } from '../../server/dist/lib/syncPairing.js'
 import { connectChannel, registerChannel } from '../../server/dist/lib/syncChannel.js'
 import { backupSettingIsPortable, DiscardSync, incrementalSaveSignal, patchBackupJobState } from '../../server/dist/lib/maintenance.js'
 import { commitRestoredMedia, extractMedia, groupBackupParts } from '../../server/dist/lib/restoreMedia.js'
@@ -278,7 +280,10 @@ try {
   app.config.appSecret = 'isolated-regression'
   let clock = 0
   const codes = createPairing(app, () => clock, () => clock)
-  const firstCode = codes.issue()
+  const hourly = { window: { start: '09:00', end: '21:00' } }
+  assert.throws(() => codes.issue())
+  assert.throws(() => codes.issue({ mode: 'hours', intervalHours: 1 }))
+  const firstCode = codes.issue(hourly)
   assert.equal(firstCode.validForMs, 30000)
   assert.ok(/^[a-zA-Z0-9]{16}$/.test(firstCode.code) && !/[0oO1iIlLq9g47]/.test(firstCode.code))
   for (const char of '0oO1iIlLq9g47') assert.ok(!codeSchema.safeParse('A'.repeat(15) + char).success)
@@ -287,33 +292,35 @@ try {
   assert.equal(codes.list().pending.remainingMs, 1)
   clock++
   assert.equal(codes.ticket('pair'), null)
-  const replaced = codes.issue(), freshCode = codes.issue()
+  const replaced = codes.issue(hourly), freshCode = codes.issue(hourly)
   assert.notEqual(replaced.id, freshCode.id)
   assert.equal(codes.revoke(replaced.id), false)
   assert.equal(codes.revoke(freshCode.id), true)
   assert.equal(codes.ticket('pair'), null)
-  codes.issue()
+  codes.issue(hourly)
   for (let i = 0; i < 5; i++) codes.failed(codes.ticket('pair'))
   assert.equal(codes.list().pending, null)
   const receiver = identity(app).fingerprint
   assert.equal(receiver, identity({ ...app, config: { ...app.config, adminPassword: randomUUID() } }).fingerprint)
   assert.throws(() => identity({ ...app, config: { appSecret: randomUUID() } }))
   assert.equal(identity(app).fingerprint, receiver)
-  for (const key of ['instance_sync_slots', 'instance_sync_grants', 'instance_sync_identity']) assert.equal(backupSettingIsPortable(key), false)
+  for (const key of ['instance_sync_slots', 'instance_sync_grants', 'instance_sync_identity', 'instance_sync_inbox', pauseKey]) assert.equal(backupSettingIsPortable(key), false)
   console.log('PASS 16-character alphabet, exact expiry, regeneration, cancellation, attempts and persistent identity')
-  const config = { slot: 1, enabled: true, address: 'https://example.invalid/source' }
-  const schedule = { ...config, code: codes.issue().code }
+  const config = { slot: 1, enabled: true, interval: { unit: 'hours', minutes: 60 }, address: 'https://example.invalid/source' }
+  const schedule = { ...config, code: codes.issue(hourly).code }
   const source = sha('source'), secret = randomBytes(32).toString('hex')
   const short = value => value.slice(0, 8) + '…' + value.slice(-8)
-  const save = (input, at = 0, plan = { mode: 'hours', intervalHours: 1 }) => updateSlot(app, input, async config => ({ config: { ...config, includeUsers: false }, scopeBySource: true, receiver, source, id: randomUUID(), secret, schedule: plan }), () => at)
+  const save = (input, at = 0, plan = hourly) => updateSlot(app, input, async config => ({ config: { ...config, includeUsers: false }, scopeBySource: true, receiver, source, id: randomUUID(), secret, schedule: plan }), () => at)
   const hour = 3600000
   db.setAppSetting('instance_sync_slots', [{ ...config, includeUsers: false, credential: 'legacy', nextAt: 0, lastAt: null, result: null }])
   retireOldCredentials(app)
   assert.ok(!db.getAppSetting('instance_sync_slots')[0].credential && !slotList(app)[0].paired)
   assert.throws(() => manualInput(app, config), { message: rejected })
-  for (const intervalHours of [0, 0.5, -1, 1.5, '1', 8761]) assert.equal(scheduleSchema.safeParse({ mode: 'hours', intervalHours }).success, false)
+  for (const intervalHours of [0, 0.5, -1, 1.5, '1', 8761]) assert.equal(scheduleSchema.safeParse({ ...hourly, intervalHours }).success, false)
   for (const extra of [{ intervalHours: 1 }, { schedule: { mode: 'hours', intervalHours: 1 } }, { time: '23:00' }, { window: {} }]) await assert.rejects(save({ ...schedule, ...extra }))
   for (const slot of [0, 4]) await assert.rejects(save({ ...schedule, slot }))
+  for (const interval of [undefined, { unit: 'hours', minutes: 14 }, { unit: 'days', days: 366 }]) await assert.rejects(save({ ...schedule, interval }))
+  await assert.rejects(save({ ...schedule, enabled: false }))
   await assert.rejects(save({ ...config, password: 'legacy' }))
   const savedSlots = await save(schedule)
   assert.ok(savedSlots[0].fingerprint === short(source) && !JSON.stringify(savedSlots).includes(source))
@@ -323,7 +330,7 @@ try {
     assert.throws(() => manualInput(app, { ...config, includeUsers }))
   }
   await assert.rejects(save({ ...schedule, slot: 2, address: schedule.address + '/' }))
-  for (const slot of [2, 3]) await save({ ...schedule, slot, enabled: false, address: schedule.address + slot })
+  for (const slot of [2, 3]) await save({ ...schedule, slot, enabled: false, interval: undefined, address: schedule.address + slot })
   assert.equal(slotList(app).length, 3)
   assert.ok(!JSON.stringify(slotList(app)).includes('credential'))
   for (const value of [schedule.code, secret]) assert.ok(!JSON.stringify(db.getAppSetting('instance_sync_slots')).includes(value))
@@ -347,35 +354,42 @@ try {
   await save({ slot: 1, clear: true })
   await runDueSlot(app, execute, hour * 12)
   assert.equal(runs, 2)
-  await save(schedule, hour * 12)
+  await save(schedule, hour * 12, { ...hourly, window: { start: '20:00', end: '22:00' } })
   await runDueSlot(app, async () => ({ confirmed: true, partial: false, discarded: true }), hour * 13)
   assert.equal(slotList(app)[0].result, 'discarded')
-  assert.equal(slotList(app)[0].nextAt, hour * 14)
-  console.log('PASS three encrypted slots, credential binding, one-hour minimum and no catch-up burst')
+  assert.equal(slotList(app)[0].nextAt, hour * 36)
+  console.log('PASS three encrypted slots, credential binding, next opening and no catch-up burst')
 
   const minute = 60000, day = 24 * hour
   const zero = Date.parse('2026-12-28T00:00:00+08:00')
-  const daily = { mode: 'daily', time: '00:00', jitter: true }
   const overnight = { start: '23:00', end: '02:00' }
-  const spaced = { ...daily, mode: 'days', intervalDays: 3, window: overnight }
-  for (const bad of [{ ...daily, time: '24:00' }, { ...daily, time: '2:00' }, { ...spaced, intervalDays: 0 },
-    { ...spaced, intervalDays: 1.5 }, { ...spaced, intervalDays: 366 }, { ...daily, window: { start: '01:00', end: '01:00' } }]) {
+  const daily = { window: overnight }
+  for (const plan of [hourly, daily]) {
+    for (const window of [undefined, null, 0, {}, { start: '00:00', end: '00:00' }, { start: '01:00', end: '13:01' }, { start: '23:00', end: '11:01' }]) {
+      assert.equal(scheduleSchema.safeParse({ ...plan, window }).success, false)
+    }
+    for (const window of [{ start: '01:00', end: '02:00' }, { start: '00:00', end: '12:00' }, { start: '23:00', end: '11:00' }, { start: '23:59', end: '00:00' }]) {
+      assert.ok(scheduleSchema.safeParse({ ...plan, window }).success)
+    }
+  }
+  for (const bad of [{ ...daily, time: '24:00' }, { ...daily, mode: 'daily' }, { ...daily, interval: config.interval },
+    { ...daily, window: { start: '24:00', end: '01:00' } }]) {
     assert.equal(scheduleSchema.safeParse(bad).success, false)
   }
-  assert.ok(allowedAt(spaced, zero - hour) && allowedAt(spaced, zero + 2 * hour - 1))
-  assert.equal(allowedAt(spaced, zero + 2 * hour), false)
-  assert.equal(nextOpening(spaced, zero + 2 * hour), zero + 23 * hour)
-  assert.equal(nextOpening(daily, zero + 12 * hour), zero + 12 * hour)
-  const early = nextSchedule(spaced, zero - hour, undefined, () => 0)
-  assert.equal(early.nextAt, zero - 2 * minute)
-  const late = nextSchedule(spaced, early.nextAt, early.nominalAt, n => n - 1)
-  assert.equal(late.nextAt, zero + 3 * day + 2 * minute)
-  assert.equal(nextSchedule(spaced, zero + 11 * day, late.nominalAt).nominalAt, zero + 12 * day)
-  assert.equal(nextSchedule({ ...daily, jitter: false }, zero).nextAt, zero + day)
-  assert.equal(nextSchedule({ ...daily, window: { start: '00:00', end: '00:01' } }, zero, undefined, () => 0).nextAt, zero + day)
-  const limited = { mode: 'hours', intervalHours: 1, window: { start: '09:00', end: '11:00' } }
-  const manual = { ...config, enabled: false }
-  await save({ ...schedule, enabled: false }, zero, limited)
+  assert.ok(allowedAt(daily, zero - hour) && allowedAt(daily, zero + 2 * hour - 1))
+  assert.equal(allowedAt(daily, zero + 2 * hour), false)
+  assert.equal(nextOpening(daily, zero + 2 * hour), zero + 23 * hour)
+  assert.equal(nextOpening(daily, zero + hour), zero + hour)
+  const quarter = { unit: 'hours', minutes: 15 }
+  for (const minutes of [0, 14, '15', 15.1, 525601]) assert.ok(!intervalSchema.safeParse({ unit: 'hours', minutes }).success)
+  for (const days of [0, 1.5, 366]) assert.ok(!intervalSchema.safeParse({ unit: 'days', days }).success)
+  assert.equal(nextSchedule(intervalSchema.parse(quarter), zero - minute), zero + 14 * minute)
+  assert.equal(nextSchedule(intervalSchema.parse({ unit: 'days', days: 3 }), zero), zero + 3 * day)
+  assert.equal(nextSchedule(undefined, zero), null)
+  console.log('PASS required 1–720 minute source windows, overnight boundaries, receiver minimum 15 minutes and whole days')
+  const limited = { window: { start: '09:00', end: '11:00' } }
+  const manual = { ...config, enabled: false, interval: undefined }
+  await save({ ...manual, code: schedule.code }, zero, limited)
   const signed = manualInput(app, manual)
   const order = reserveIfClosed(app, signed, zero)
   assert.equal(order.at, zero + 9 * hour)
@@ -407,9 +421,58 @@ try {
   assert.equal(startsAtOpening, 2)
   await runDueSlot(app, take, zero + 11 * hour)
   assert.equal(slotList(app)[0].reservation.at, order.at + day)
+  const opening = order.at
+  const busy = async () => { throw new SourceBusy() }
+  await save({ ...schedule, interval: quarter }, opening - 15 * minute, limited)
+  await runDueSlot(app, busy, opening + 4500)
+  const firstWait = slotList(app)[0].reservation
+  assert.equal(firstWait.busyUntil, opening + 15 * minute)
+  await runDueSlot({ ...app }, busy, opening + 14 * minute)
+  assert.equal(slotList(app)[0].reservation.busyUntil, firstWait.busyUntil)
+  assert.equal(slotList(app)[0].reservation.id, firstWait.id)
+  await runDueSlot(app, take, firstWait.busyUntil)
+  assert.equal(slotList(app)[0].result, 'skipped')
+  assert.equal(startsAtOpening, 2)
+  await runDueSlot(app, take, firstWait.busyUntil + 5000)
+  assert.equal(startsAtOpening, 3)
+  assert.equal(slotList(app)[0].nextAt, firstWait.busyUntil + 5000 + 15 * minute)
+  await save(schedule, opening - hour, limited)
+  await runDueSlot(app, busy, opening)
+  assert.equal(slotList(app)[0].reservation.busyUntil, opening + 30 * minute)
+  await runDueSlot(app, take, opening + 30 * minute)
+  assert.equal(slotList(app)[0].result, 'skipped')
+  assert.equal(slotList(app)[0].nextAt, opening + hour)
+  assert.equal(busyDeadline(daily, zero - minute, null), zero + 29 * minute)
+  assert.equal(busyDeadline(daily, zero + 119 * minute, null), zero + 2 * hour)
+  await save({ ...manual, code: schedule.code }, zero, limited)
+  const manualGrant = manualInput(app, manual)
+  const waiting = waitForIdle(app, manualGrant, opening)
+  assert.equal(waiting.busyUntil, opening + 30 * minute)
+  await runDueSlot(app, async () => { cancelReservation(app, waiting.id); throw new SourceBusy() }, waiting.at)
+  assert.ok(!slotList(app)[0].reservation && !slotList(app)[0].nextAt)
+  const cancelled = waitForIdle(app, manualGrant, opening + minute)
+  await runDueSlot(app, async (_grant, _begin, check) => {
+    cancelReservation(app, cancelled.id)
+    check()
+    startsAtOpening++
+  }, cancelled.at)
+  assert.equal(startsAtOpening, 3)
+  waitForIdle(app, manualGrant, opening + 119 * minute)
+  await runDueSlot(app, take, opening + day)
+  assert.equal(startsAtOpening, 3)
+  assert.equal(slotList(app)[0].result, 'skipped')
   await save(schedule, hour * 12)
   assert.ok(!slotList(app)[0].reservation)
-  console.log('PASS UTC+8 daily / N days, jitter bounds, midnight, reservations, cancellation and exactly-once dispatch')
+  console.log('PASS cancellable orders, busy until 30 minutes / next cycle / closing, restart, no backlog or resurrection')
+  notifySyncIssue(app, 1, 'paused')
+  notifySyncIssue(app, 1, 'paused')
+  assert.equal(syncInbox(app).length, 1)
+  markSyncRead(app, [syncInbox(app)[0].id])
+  notifySyncIssue(app, 1, 'paused')
+  assert.ok(syncInbox(app)[0].read)
+  resolveSyncIssue(app, 1)
+  notifySyncIssue(app, 1, 'paused')
+  assert.ok(syncInbox(app).length === 2 && !syncInbox(app)[0].read && syncInbox(app)[1].resolved)
 
   const twins = ['input', 'output'].map(kind => ({ ...file, kind, taskId: 'fresh', filePath: kind + '.png' }))
   const paths = new Map(twins.map(item => [item.filePath, item.filePath]))
@@ -439,6 +502,7 @@ try {
   db.replaceFullBackup(saved)
   assert.equal(identity(app).fingerprint, receiver)
   assert.deepEqual(slotList(app), beforeRestore)
+  assert.equal(syncInbox(app).length, 2)
   assert.ok(manualInput(app, config).secret === secret)
   console.log('PASS replace restore retains local identity and encrypted paired slots')
 
@@ -451,7 +515,7 @@ try {
   let authorizedSessions = 0
   registerChannel(sender, sourcePairing, checkLoopback, () => true, grant => async path => {
     assert.equal(path, '/session')
-    sourcePairing.use(grant)
+    sourcePairing.use(grant, () => false)
     authorizedSessions++
   })
   try {
@@ -461,6 +525,7 @@ try {
       const signal = AbortSignal.timeout(6000)
       const channel = await connectChannel(app, cfg, credential, signal)
       try {
+        assert.equal(channel.sourceVersion, syncVersion)
         if (start) await channel.call('session', {}, signal)
         return channel.grant
       } finally { channel.close() }
@@ -469,18 +534,22 @@ try {
     sourceDb.setAppSetting('instance_sync_grants', [{ id: legacy.id, encrypted: encryptText(JSON.stringify(legacy), sender.config.appSecret), issuedAt: zero, lastUsedAt: null }])
     assert.equal(sourcePairing.ticket(legacy.id), null)
     assert.equal(sourcePairing.list().grants.length, 0)
+    for (const window of [undefined, { start: '01:00', end: '13:01' }]) {
+      const old = { ...legacy, config: { ...settings, includeUsers: false }, schedule: { ...limited, window } }
+      sourceDb.setAppSetting('instance_sync_grants', [{ id: old.id, encrypted: encryptText(JSON.stringify(old), sender.config.appSecret), issuedAt: zero, lastUsedAt: null }])
+      assert.equal(sourcePairing.ticket(old.id), null)
+      assert.deepEqual(sourcePairing.list().grants, [])
+    }
     for (const includeUsers of [true, false]) {
       const old = { ...legacy, config: { ...settings, includeUsers }, schedule: limited }
       sourceDb.setAppSetting('instance_sync_grants', [{ id: old.id, encrypted: encryptText(JSON.stringify(old), sender.config.appSecret), issuedAt: zero, lastUsedAt: null }])
       db.setAppSetting('instance_sync_slots', [{ ...old.config, version: 2, credential: encryptText(JSON.stringify(old), app.config.appSecret),
         fingerprint: old.source, nextAt: zero, lastAt: null, result: null }])
-      assert.equal(Boolean(sourcePairing.ticket(old.id)), !includeUsers)
-      assert.equal(slotList(app)[0].paired, !includeUsers)
-      if (includeUsers) {
-        assert.throws(() => manualInput(app, settings), { message: rejected })
-        await runDueSlot(app, async () => assert.fail('retired scope dispatched'), zero)
-        assert.ok(slotList(app)[0].paused)
-      } else await connect(manualInput(app, settings))
+      assert.equal(sourcePairing.ticket(old.id), null)
+      assert.equal(slotList(app)[0].paired, false)
+      assert.throws(() => manualInput(app, settings), { message: rejected })
+      await runDueSlot(app, async () => assert.fail('retired scope dispatched'), zero)
+      assert.ok(slotList(app)[0].paused)
     }
     const issued = sourcePairing.issue(limited)
     assert.equal(sourcePairing.list().pending.includeUsers, false)
@@ -493,6 +562,12 @@ try {
     assert.equal(sourcePairing.list().grants[0].lastUsedAt, null)
     sourceTime += 9 * hour
     const list = sourcePairing.list()
+    assert.equal(list.grants[0].receiverVersion, syncVersion)
+    sourceDb.setAppSetting(pauseKey, true)
+    await assert.rejects(connect(grant, grant.config, true), SourcePaused)
+    assert.equal(sourcePairing.list().grants[0].lastUsedAt, null)
+    sourceDb.setAppSetting(pauseKey, false)
+    await assert.rejects(connect(grant, { ...grant.config, interval: quarter }), { message: rejected })
     assert.ok(grant.receiver === receiver && grant.source === identity(sender).fingerprint)
     assert.ok(list.fingerprint === short(grant.source) && list.grants[0].fingerprint === short(receiver))
     assert.ok(!JSON.stringify(list).includes(receiver) && !JSON.stringify(list).includes(grant.source))
@@ -507,6 +582,7 @@ try {
     assert.equal(authorizedSessions, 1)
     const withUsers = sourcePairing.issue(limited, true)
     assert.equal(sourcePairing.list().pending.includeUsers, true)
+    assert.deepEqual(userSyncWindows(sender), [])
     const slots = await updateSlot(app, { ...settings, code: withUsers.code }, (cfg, code) => connect(code, cfg), () => sourceTime)
     assert.ok(slots[0].paired && slots[0].includeUsers && slots[0].fingerprint === list.fingerprint)
     const approved = manualInput(app, settings)
@@ -514,8 +590,17 @@ try {
     await connect(approved, approved.config, true)
     assert.equal(authorizedSessions, 2)
     assert.ok(createPairing(sender).list().grants[0].includeUsers)
+    assert.deepEqual(userSyncWindows(sender), [limited.window])
+    const manualSlot = await connect(sourcePairing.issue(daily, true).code, { ...settings, slot: 2, enabled: false, interval: undefined })
+    const duplicate = await connect(sourcePairing.issue(limited, true).code, { ...settings, slot: 3, enabled: false, interval: undefined })
+    assert.deepEqual(userSyncWindows(sender), [limited.window, overnight])
+    assert.ok(sourcePairing.revoke(manualSlot.id))
+    assert.ok(sourcePairing.revoke(duplicate.id))
+    assert.deepEqual(userSyncWindows(sender), [limited.window])
     const restricted = await connect(sourcePairing.issue(limited).code)
     assert.equal(restricted.config.includeUsers, false)
+    assert.deepEqual(userSyncWindows(sender), [])
+    console.log('PASS user-visible hours: active grants only, manual and overnight, sorted unique windows, revoke and re-pair')
     await assert.rejects(connect(approved), { message: rejected })
     assert.ok(sourcePairing.revoke(restricted.id))
     console.log('PASS masked peer views, source-only work scope, legacy grant retirement and explicit re-pairing')

@@ -79,13 +79,13 @@ export interface SyncConfig {
   slot: number
   address: string
   enabled: boolean
+  interval?: SyncInterval
 }
-export type SyncSchedule = { window?: { start: string; end: string } } & (
-  { mode: 'hours'; intervalHours: number } | { mode: 'daily'; time: string; jitter: boolean } |
-  { mode: 'days'; intervalDays: number; time: string; jitter: boolean }
-)
-export type SyncReservation = { id: string; at: number }
+export type SyncSchedule = { window: { start: string; end: string } }
+export type SyncInterval = { unit: 'hours'; minutes: number } | { unit: 'days'; days: number }
+export type SyncReservation = { id: string; at: number; busyUntil?: number }
 export interface SyncSlot extends SyncConfig {
+  sourceVersion?: string
   includeUsers: boolean
   paired: boolean
   schedule?: SyncSchedule
@@ -94,14 +94,29 @@ export interface SyncSlot extends SyncConfig {
   fingerprint?: string
   nextAt?: number | null
   lastAt?: number | null
-  result?: 'completed' | 'failed' | 'partial' | 'running' | 'unconfirmed' | 'discarded' | null
+  result?: 'completed' | 'failed' | 'partial' | 'running' | 'unconfirmed' | 'discarded' | 'skipped' | null
+}
+
+export interface SyncMessage {
+  id: string; slot: number; createdAt: number; reason: 'grant' | 'connection' | 'paused'; read: boolean; resolved: boolean
+}
+export async function syncMessages(readIds?: string[]) {
+  return readResponseJson<SyncMessage[]>(await appFetch('/api/admin/instance-sync/inbox' + (readIds ? '/read' : ''), {
+    method: readIds ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
+    headers: readIds ? { 'Content-Type': 'application/json' } : undefined, body: readIds && JSON.stringify({ ids: readIds }),
+  }))
 }
 
 export interface SyncGrants {
   sourceEnabled: boolean
   fingerprint: string
   pending: { id: string; remainingMs: number; schedule: SyncSchedule; includeUsers: boolean } | null
-  grants: Array<Omit<SyncConfig, 'address'> & { includeUsers: boolean; schedule: SyncSchedule; id: string; fingerprint: string; issuedAt: number; lastUsedAt: number | null }>
+  grants: Array<Omit<SyncConfig, 'address'> & { includeUsers: boolean; schedule: SyncSchedule; id: string; fingerprint: string; receiverVersion?: string; issuedAt: number; lastUsedAt: number | null }>
+}
+export async function setSourcePaused(paused: boolean) {
+  return readResponseJson<{ paused: boolean }>(await appFetch('/api/admin/instance-sync/source-pause', {
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paused }),
+  }))
 }
 export async function syncGrants() {
   return readResponseJson<SyncGrants>(await appFetch('/api/admin/instance-sync/grants', { credentials: 'include', cache: 'no-store', redirect: 'error' }))

@@ -25,8 +25,8 @@ export function ReservationList({ slots, onChange }: { slots: SyncSlot[]; onChan
       <span className="font-medium">{t('同步预约单 · 槽位 {0}', slot)}</span>
       <button type="button" disabled={busy} onClick={() => void cancel(reservation.id)} className="rounded-lg border border-red-300 px-2 py-1.5 text-xs font-medium text-red-600 disabled:opacity-50 dark:border-red-400/40 dark:text-red-300">{t('撤销预约单')}</button>
     </div>
-    <p className="text-xs tabular-nums">{syncDate(reservation.at)}</p>
-    <p className="text-xs text-gray-500 dark:text-gray-400">{t('到时自动同步。撤销仅取消本单，不关闭定时同步。')}</p>
+    <p className="text-xs tabular-nums">{reservation.busyUntil ? t('来源端有任务，最晚等到 {0}', syncDate(reservation.busyUntil)) : syncDate(reservation.at)}</p>
+    <p className="text-xs text-gray-500 dark:text-gray-400">{reservation.busyUntil ? t('空闲后自动重试。超时或撤销仅跳过本次。') : t('到时自动同步。撤销仅取消本单，不关闭定时同步。')}</p>
   </div>)}{error && <p role="alert" className="text-xs text-red-500">{error}</p>}</>
 }
 

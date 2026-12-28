@@ -1,11 +1,20 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, hkdfSync, randomInt, randomUUID, sign, verify } from 'node:crypto'
 import type { TLSSocket } from 'node:tls'
+import { readFileSync } from 'node:fs'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { decryptText, encryptText } from './crypto.js'
-import { allowedAt, defaultSchedule, nextOpening, scheduleSchema, WindowClosed, type SyncSchedule } from './syncSchedule.js'
+import { allowedAt, intervalSchema, nextOpening, scheduleSchema, SourceBusy, WindowClosed, type SyncSchedule } from './syncSchedule.js'
 
 export const protocol = 'Pictelier-Sync/2'
+const versionSchema = z.string().max(48).regex(/^\d+(?:\.\d+){2,3}(?:-[\w.-]+)?$/)
+export const syncVersion = versionSchema.parse(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version)
+export class SourcePaused extends Error {
+  readonly statusCode = 409
+  constructor() { super('来源端已暂停被同步，请在恢复后重试') }
+}
+export const pauseKey = 'instance_sync_source_paused'
+export const sourcePaused = (app: Context) => app.db.getAppSetting<boolean>(pauseKey) === true
 export const peer = '/api/instance-sync/v2/channel'
 export const marker = 'x-pictelier-sync'
 export const controlType = 'application/vnd.pictelier.sync-v2+json'
@@ -14,21 +23,18 @@ const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 export const codeSchema = z.string().length(16).regex(new RegExp(`^[${alphabet}]+$`))
 export const receiverConfig = z.object({
   slot: z.number().int().min(1).max(3), address: z.string().trim().min(1).max(2048),
-  enabled: z.boolean(),
+  enabled: z.boolean(), interval: intervalSchema.optional(),
 }).strict()
 export const slotConfig = receiverConfig.extend({ includeUsers: z.boolean() })
 export const sessionSchema = z.object({ syncId: z.string().uuid(), lease: z.string().uuid() }).strict()
 const digest = z.string().regex(/^[0-9a-f]{64}$/)
 const grantSchema = z.object({ id: z.string().uuid(), secret: digest, source: digest, receiver: digest, config: slotConfig, schedule: scheduleSchema,
-  scopeBySource: z.literal(true).optional() }).strict()
-// Pre-release grants had a receiver-defined interval and no source policy.
-// Never upgrade one to unrestricted access. Retire it on the next pairing.
-const legacyGrant = grantSchema.omit({ schedule: true }).extend({ config: slotConfig.extend({ intervalHours: z.number() }) })
+  scopeBySource: z.literal(true) }).strict()
 export type Grant = z.infer<typeof grantSchema>
 export type ReceiverConfig = z.infer<typeof receiverConfig>
 export type Config = z.infer<typeof slotConfig>
 export type Context = Pick<FastifyInstance, 'db' | 'config'>
-type Authorization = { id: string; encrypted: string; issuedAt: number; lastUsedAt: number | null }
+type Authorization = { id: string; encrypted: string; issuedAt: number; lastUsedAt: number | null; receiverVersion?: string }
 const grantsKey = 'instance_sync_grants'
 const identityKey = 'instance_sync_identity'
 const lifetime = 30_000
@@ -55,15 +61,48 @@ function fingerprint(der: Buffer) { return createHash('sha256').update(der).dige
 export function maskedFingerprint(value: string) {
   return digest.safeParse(value).success ? `${value.slice(0, 8)}…${value.slice(-8)}` : '…'
 }
-// Old receivers could select user works themselves. Only admin-only grants
-// can be used without proof that the source explicitly granted this scope.
+// Never infer a new window or a receiver interval from a previous grant.
 export function readGrant(raw: unknown) {
-  if (legacyGrant.safeParse(raw).success) return null
-  const grant = grantSchema.parse(raw)
-  return grant.config.includeUsers && !grant.scopeBySource ? null : grant
+  const parsed = grantSchema.safeParse(raw)
+  if (!parsed.success || parsed.data.config.enabled !== Boolean(parsed.data.config.interval)) return null
+  return parsed.data
+}
+
+function unpackGrant(app: Context, record: Authorization) {
+  const grant = readGrant(JSON.parse(decryptText(record.encrypted, app.config.appSecret)))
+  if (grant && grant.id !== record.id) throw invalid(rejected)
+  return grant
+}
+
+// Auth status is polled frequently. Only re-open the grants when their sealed
+// contents change. Never forward grant identifiers, credentials or peer data.
+type SyncWindow = SyncSchedule['window']
+const publicWindows = new WeakMap<Context['db'], { records: Authorization[]; windows: SyncWindow[] }>()
+export function userSyncWindows(app: Context) {
+  try {
+    const records = app.db.getAppSetting<Authorization[]>(grantsKey) ?? []
+    const cached = publicWindows.get(app.db)
+    if (cached && cached.records.length === records.length && records.every((r, i) =>
+      r.id === cached.records[i].id && r.encrypted === cached.records[i].encrypted)) return cached.windows
+    const unique = new Map<string, SyncWindow>()
+    const local = records.length ? identity(app).fingerprint : null
+    for (const record of records) {
+      const grant = unpackGrant(app, record)
+      if (!grant?.config.includeUsers || grant.source !== local) continue
+      // Even a manual-only grant can start a transfer during its window.
+      const { start, end } = grant.schedule.window
+      unique.set(`${start}-${end}`, { start, end })
+    }
+    const windows = [...unique.values()].sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end))
+    publicWindows.set(app.db, { records, windows })
+    return windows
+  } catch {
+    // Do not fail login or present an unreadable policy as no authorization.
+    return null
+  }
 }
 export function sameReceiver(a: ReceiverConfig, b: ReceiverConfig) {
-  return a.slot === b.slot && a.address === b.address && a.enabled === b.enabled
+  return a.slot === b.slot && a.address === b.address && a.enabled === b.enabled && JSON.stringify(a.interval) === JSON.stringify(b.interval)
 }
 export function sameConfig(a: Config, b: Config) {
   return sameReceiver(a, b) && a.includeUsers === b.includeUsers
@@ -75,28 +114,28 @@ export function grantSecret(socket: TLSSocket) {
   return socket.exportKeyingMaterial(32, 'EXPORTER-Pictelier-Sync-2-grant', Buffer.alloc(0)).toString('hex')
 }
 const proofSchema = z.object({ key: z.string().length(60), signature: z.string().length(88) }).strict()
-const helloSchema = z.object({ config: slotConfig, proof: proofSchema }).strict()
+const helloSchema = z.object({ config: slotConfig, proof: proofSchema, appVersion: versionSchema }).strict()
 const pairHello = helloSchema.extend({ config: receiverConfig })
-export const answerSchema = z.object({ id: z.string().uuid(), proof: proofSchema, schedule: scheduleSchema }).strict()
+export const answerSchema = z.object({ id: z.string().uuid(), proof: proofSchema, schedule: scheduleSchema, appVersion: versionSchema }).strict()
 export const pairAnswer = answerSchema.extend({ includeUsers: z.boolean() })
 // TLS exporter binds both signatures to this particular connection. A copied
 // public key or a signature from a previous session is not a login credential.
 export function channelProof(socket: TLSSocket, config: ReceiverConfig & { includeUsers?: boolean }, ticket: string) {
   const binding = socket.exportKeyingMaterial(32, 'EXPORTER-Pictelier-Sync-2-identity', Buffer.alloc(0)).toString('hex')
-  function message(role: 'source' | 'receiver', id?: string, receiver?: string, schedule?: SyncSchedule) {
+  function message(role: 'source' | 'receiver', id?: string, receiver?: string, schedule?: SyncSchedule, appVersion = syncVersion) {
     return Buffer.from(JSON.stringify([protocol, binding, ticket, role, id, receiver, config.slot,
-      config.address, config.includeUsers, config.enabled, schedule]))
+      config.address, config.includeUsers, config.enabled, config.interval, schedule, appVersion]))
   }
   return {
-    sign(local: ReturnType<typeof identity>, id?: string, receiver?: string, schedule?: SyncSchedule) {
-      const signature = sign(null, message(id ? 'source' : 'receiver', id, receiver, schedule), local.privateKey)
+    sign(local: ReturnType<typeof identity>, id?: string, receiver?: string, schedule?: SyncSchedule, appVersion = syncVersion) {
+      const signature = sign(null, message(id ? 'source' : 'receiver', id, receiver, schedule, appVersion), local.privateKey)
       return { key: local.publicKey, signature: signature.toString('base64') }
     },
-    verify(proof: z.infer<typeof proofSchema>, id?: string, receiver?: string, schedule?: SyncSchedule) {
+    verify(proof: z.infer<typeof proofSchema>, id?: string, receiver?: string, schedule?: SyncSchedule, appVersion = syncVersion) {
       const der = Buffer.from(proof.key, 'base64')
       const key = createPublicKey({ key: der, type: 'spki', format: 'der' })
       if (key.asymmetricKeyType !== 'ed25519' || !key.export({ type: 'spki', format: 'der' }).equals(der)
-        || !verify(null, message(id ? 'source' : 'receiver', id, receiver, schedule), key, Buffer.from(proof.signature, 'base64'))) throw invalid(rejected)
+        || !verify(null, message(id ? 'source' : 'receiver', id, receiver, schedule, appVersion), key, Buffer.from(proof.signature, 'base64'))) throw invalid(rejected)
       return fingerprint(der)
     },
   }
@@ -107,18 +146,12 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
   let pending: { id: string; key: Buffer; deadline: number; expiry: number; attempts: number; owner: string; schedule: SyncSchedule; includeUsers: boolean } | undefined
   const issued: number[] = []
   const grants = () => app.db.getAppSetting<Authorization[]>(grantsKey) ?? []
-  function unpack(record: Authorization) {
-    const raw: unknown = JSON.parse(decryptText(record.encrypted, app.config.appSecret))
-    const grant = readGrant(raw)
-    if (!grant) return null
-    if (grant.id !== record.id) throw invalid(rejected)
-    return grant
-  }
+  const unpack = (record: Authorization) => unpackGrant(app, record)
   function current() {
     if (pending && (now() >= pending.deadline || wall() >= pending.expiry)) pending = undefined
     return pending
   }
-  function issue(input: SyncSchedule = defaultSchedule, includeUsers = false) {
+  function issue(input: SyncSchedule, includeUsers = false) {
     const schedule = scheduleSchema.parse(input)
     const owner = identity(app).fingerprint
     while (issued.length && issued[0] <= now() - lifetime) issued.shift()
@@ -149,10 +182,11 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
   function authorize(item: Ticket, socket: TLSSocket, body: unknown) {
     const hello = item.pendingId ? { ...pairHello.parse(body), pairing: true as const }
       : { ...helloSchema.parse(body), pairing: false as const }
-    const { config, proof } = hello
+    const { config, proof, appVersion } = hello
+    if (config.enabled !== Boolean(config.interval)) throw invalid(rejected)
     const local = identity(app)
     const channel = channelProof(socket, config, item.name)
-    const receiver = channel.verify(proof)
+    const receiver = channel.verify(proof, undefined, undefined, undefined, appVersion)
     if (local.fingerprint === receiver) throw invalid('不能与本实例配对')
     const records = grants()
     let grant: Grant
@@ -168,25 +202,31 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
       const encrypted = encryptText(JSON.stringify(grant), app.config.appSecret)
       if (current() !== entry) throw invalid(invalidCode)
       pending = undefined
-      app.db.setAppSetting(grantsKey, [...keep, { id: grant.id, encrypted, issuedAt: wall(), lastUsedAt: null }])
+      app.db.setAppSetting(grantsKey, [...keep, { id: grant.id, encrypted, issuedAt: wall(), lastUsedAt: null, receiverVersion: hello.appVersion }])
     } else {
       const record = records.find(r => r.id === item.name)
       const saved = record && unpack(record)
       if (!saved) throw invalid(rejected)
       grant = saved
       if (grant.source !== local.fingerprint || grant.receiver !== receiver || !sameConfig(grant.config, hello.config)) throw invalid(rejected)
+      if (record && record.receiverVersion !== hello.appVersion) {
+        record.receiverVersion = hello.appVersion
+        app.db.setAppSetting(grantsKey, records)
+      }
     }
     // Sign the granted scope, not the scope-free pairing request.
-    const answerProof = channelProof(socket, grant.config, item.name).sign(local, grant.id, receiver, grant.schedule)
-    return { grant, answer: { id: grant.id, schedule: grant.schedule, proof: answerProof,
+    const answerProof = channelProof(socket, grant.config, item.name).sign(local, grant.id, receiver, grant.schedule, syncVersion)
+    return { grant, answer: { id: grant.id, schedule: grant.schedule, proof: answerProof, appVersion: syncVersion,
       ...(item.pendingId ? { includeUsers: grant.config.includeUsers } : {}) } }
   }
-  function use(grant: Grant) {
+  function use(grant: Grant, hasTasks: () => boolean) {
     const records = grants(), record = records.find(g => g.id === grant.id)
     const saved = record && unpack(record)
     if (!record || !saved || saved.secret !== grant.secret || !sameConfig(saved.config, grant.config) || identity(app).fingerprint !== grant.source) throw invalid(rejected)
     const now = wall()
     if (!allowedAt(saved.schedule, now)) throw new WindowClosed(nextOpening(saved.schedule, now) - now)
+    if (sourcePaused(app)) throw new SourcePaused()
+    if (hasTasks()) throw new SourceBusy()
     record.lastUsedAt = now
     app.db.setAppSetting(grantsKey, records)
   }
@@ -198,8 +238,8 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
         const grant = unpack(record)
         if (!grant) return []
         const { config, receiver, schedule } = grant
-        return [{ id: record.id, fingerprint: maskedFingerprint(receiver), slot: config.slot, includeUsers: config.includeUsers,
-          enabled: config.enabled, schedule, issuedAt: record.issuedAt, lastUsedAt: record.lastUsedAt }]
+        return [{ id: record.id, receiverVersion: record.receiverVersion, fingerprint: maskedFingerprint(receiver), slot: config.slot, includeUsers: config.includeUsers,
+          enabled: config.enabled, interval: config.interval, schedule, issuedAt: record.issuedAt, lastUsedAt: record.lastUsedAt }]
       }) }
   }
   function revoke(id: string) {

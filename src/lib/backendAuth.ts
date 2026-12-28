@@ -77,6 +77,9 @@ export interface AuthStatus {
   role: AuthRole | null
   distributionEnabled: boolean
   syncPrivacyNotice?: boolean
+  syncSourcePaused?: boolean
+  unreadSyncMessages?: number
+  userSyncWindows?: { start: string; end: string }[] | null
   submissionsPaused?: boolean
   adminConfigured: boolean
   maintenance: MaintenanceStatus

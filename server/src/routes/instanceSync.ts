@@ -5,10 +5,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { requireAdmin } from '../lib/auth.js'
 import { receiving } from '../lib/submissions.js'
-import { cancelReservation, manualInput, pairingInProgress, pauseSlot, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot } from '../lib/syncSlots.js'
-import { createPairing, invalid, marker, protocol, rejected, sessionSchema, type Grant } from '../lib/syncPairing.js'
-import { connectChannel, registerChannel } from '../lib/syncChannel.js'
-import { WindowClosed, scheduleSchema } from '../lib/syncSchedule.js'
+import { beginManual, cancelReservation, manualInput, pairingInProgress, pauseSlot, rememberVersion, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../lib/syncSlots.js'
+import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../lib/syncInbox.js'
+import { createPairing, invalid, marker, pauseKey, protocol, rejected, sessionSchema, SourcePaused, type Grant } from '../lib/syncPairing.js'
+import { connectChannel, registerChannel, sourceUnavailable } from '../lib/syncChannel.js'
+import { SourceBusy, WindowClosed, scheduleSchema } from '../lib/syncSchedule.js'
 import { encodeManifest, readManifest, sendMedia, transferType, type DeltaTransfer } from '../lib/instanceTransfer.js'
 import { appendManagementOperationLog, backupSignal, getBackupJobState, getDefaultBackupJobState, patchBackupJobState,
   DiscardCleanupError, DiscardSync, incrementalSaveSignal, requestBackupStop, sealBackup, setBackupJobState, storageLock, waitForBackupBoundary, withBackupLock } from '../lib/maintenance.js'
@@ -154,23 +155,20 @@ function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, incl
   }
 }
 
-async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, syncId: string) {
+type Channel = Awaited<ReturnType<typeof connectChannel>>
+async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Session, channel: Channel) {
   const input = grant.config
+  const { syncId } = session
   const lost = new AbortController()
   const local = backupSignal(app)
   const save = incrementalSaveSignal(app)
   const signal = AbortSignal.any([local, lost.signal])
-  let channel: Awaited<ReturnType<typeof connectChannel>> | undefined
-  const session = { syncId, lease: randomUUID() }
-  let opened = false, committed = false, checking = false
+  let committed = false, cancelled = false, checking = false
   let heartbeat: NodeJS.Timeout | undefined
-  const call = (name: string, data: object, timeout = 8000, final = false) => channel!.call(name, data,
+  const call = (name: string, data: object, timeout = 8000, final = false) => channel.call(name, data,
     final ? AbortSignal.timeout(timeout) : name === 'media' ? AbortSignal.any([signal, save]) : signal, timeout)
   try {
-    patchBackupJobState(app, { includeUsers: input.includeUsers, message: '正在协商双端锁' })
-    channel = await connectChannel(app, input, grant, signal)
-    await call('session', session)
-    opened = true
+    patchBackupJobState(app, { includeUsers: input.includeUsers, message: '已暂停接单和派发，等待在途操作结束' })
     heartbeat = setInterval(async () => {
       if (checking || committed || signal.aborted) return
       checking = true
@@ -196,36 +194,36 @@ async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, syncId: str
     finishStatus(app, 'completed', confirmed ? save.aborted ? '已增量保存并停止' : '跨实例同步已完成' : '本机已合并，来源确认未收到，请核对双方记录')
     return { ...result, confirmed, syncId, partial: save.aborted, discarded: false }
   } catch (error) {
-    if (error instanceof Error && error.message === rejected) pauseSlot(app, grant)
     if (local.reason instanceof DiscardSync) {
       if (error instanceof DiscardCleanupError) {
         finishStatus(app, 'failed', error.message)
         throw Object.assign(error, { statusCode: 500 })
       }
       clearInterval(heartbeat)
-      const confirmed = !opened || await call('control', { ...session, action: 'cancel' }, 4000, true).then(() => true, () => false)
-      opened = false
+      const confirmed = await call('control', { ...session, action: 'cancel' }, 4000, true).then(() => true, () => false)
+      cancelled = true
       finishStatus(app, 'cancelled', confirmed ? '已丢弃本次下载' : '本次下载已丢弃，未收到发送端取消回执')
       return { ok: true, discarded: true, confirmed, syncId, partial: false, importedTasks: 0, importedImages: 0, skippedTasks: 0 }
-    }
-    if (!local.aborted && error instanceof WindowClosed) {
-      finishStatus(app, 'cancelled', error.message)
-      throw error
     }
     const message = local.aborted ? '跨实例同步已停止' : lost.signal.aborted ? '与来源失联，已取消同步' : error instanceof Error ? error.message : '跨实例同步失败'
     finishStatus(app, local.aborted ? 'cancelled' : 'failed', message)
     throw Object.assign(new Error(message), { statusCode: local.aborted ? 409 : 400 })
   } finally {
     clearInterval(heartbeat)
-    if (opened && !committed) await call('control', { ...session, action: 'cancel' }, 4000, true).catch(() => undefined)
-    channel?.close()
+    if (!committed && !cancelled) await call('control', { ...session, action: 'cancel' }, 4000, true).catch(() => undefined)
   }
 }
 
 export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
   retireOldCredentials(app)
   const pairing = createPairing(app)
-  const available = () => !hooks.busy() && !pairingInProgress(app) && !storageLock.active && !getBackupJobState(app).active
+  let connecting = false
+  const available = () => !connecting && !hooks.busy() && !pairingInProgress(app) && !storageLock.active && !getBackupJobState(app).active
+  function hasTasks() {
+    const { runningCount, pendingCount } = app.taskWorker.getSnapshot()
+    return Boolean(runningCount || pendingCount || receiving.size || storageLock.recoveries || app.db.sqlite.prepare(
+      "SELECT 1 FROM tasks WHERE status IN ('queued','submitted','processing','downloading') LIMIT 1").get())
+  }
   let sending: { grantId: string; interrupt: () => void } | undefined
   registerChannel(app, pairing, hooks.requireLan, available, (grant, socket) => {
     // Exactly one transfer per authenticated channel. A lease from a different
@@ -236,7 +234,9 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
       if (path === '/session') {
         if (done || !available()) throw conflict()
         const session = sessionSchema.parse(data)
-        pairing.use(grant)
+        // Check and lock synchronously. Locking first would freeze the queue
+        // that the receiver needs to drain before it can start syncing.
+        pairing.use(grant, hasTasks)
         done = withBackupLock(app, 'instance_sync_send', async () => {
           active = sourceSession(app, session, hooks, grant.config.includeUsers)
           sending = { grantId: grant.id, interrupt: active.interrupt }
@@ -253,19 +253,68 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
       if (input.action === 'commit' || input.action === 'cancel') await done
     }
   })
-  function start(input: Grant) {
-    const syncId = randomUUID()
-    return withBackupLock(app, 'instance_sync_receive', () => pull(app, hooks, input, syncId), hooks.busy(), syncId)
+  async function start(input: Grant, begin = () => beginManual(app, input), check?: () => void) {
+    if (!available()) throw conflict()
+    connecting = true
+    const session = { syncId: randomUUID(), lease: randomUUID() }
+    let channel: Channel | undefined
+    try {
+      // Do not pause local generation while probing a busy source. A closed
+      // channel releases any remote lease if local admission loses a race.
+      const signal = AbortSignal.timeout(12_000)
+      const peer = await connectChannel(app, input.config, input, signal)
+      channel = peer
+      rememberVersion(app, input, peer.sourceVersion)
+      check?.()
+      await peer.call('session', session, signal)
+      resolveSyncIssue(app, input.config.slot)
+      return await withBackupLock(app, 'instance_sync_receive', () => {
+        begin()
+        return pull(app, hooks, input, session, peer)
+      }, hooks.busy(), session.syncId)
+    } catch (error) {
+      if (error instanceof Error && error.message === rejected) pauseSlot(app, input)
+      else if (error instanceof SourcePaused) notifySyncIssue(app, input.config.slot, 'paused')
+      else if (sourceUnavailable(error)) notifySyncIssue(app, input.config.slot, 'connection')
+      else if (error instanceof SourceBusy || error instanceof WindowClosed) resolveSyncIssue(app, input.config.slot)
+      throw error
+    } finally {
+      channel?.close()
+      connecting = false
+    }
   }
   let running = false
   const timer = setInterval(async () => {
-    if (running || hooks.busy()) return
+    if (running || connecting || hooks.busy()) return
     running = true
     try { await runDueSlot(app, start) }
     catch { app.log.warn('定时同步调度失败') }
     finally { running = false }
   }, 5_000).unref()
   app.addHook('onClose', async () => { clearInterval(timer) })
+  app.get('/api/admin/instance-sync/inbox', async (request, reply) => {
+    await requireAdmin(app, request, reply)
+    hooks.requireLan(request, reply)
+    return reply.header('Cache-Control', 'no-store').send(syncInbox(app))
+  })
+  app.post('/api/admin/instance-sync/inbox/read', { bodyLimit: 4096 }, async (request, reply) => {
+    await requireAdmin(app, request, reply)
+    hooks.requireLan(request, reply)
+    const parsed = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) }).strict().safeParse(request.body)
+    if (!parsed.success) throw invalid('站内信参数无效')
+    markSyncRead(app, parsed.data.ids)
+    return reply.header('Cache-Control', 'no-store').send(syncInbox(app))
+  })
+  app.post('/api/admin/instance-sync/source-pause', { bodyLimit: 128 }, async (request, reply) => {
+    await requireAdmin(app, request, reply)
+    hooks.requireLan(request, reply)
+    if (!app.config.allowSyncSource) return reply.code(403).send({ message: '被同步端未启用' })
+    const parsed = z.object({ paused: z.boolean() }).strict().safeParse(request.body)
+    if (!parsed.success) throw invalid('暂停状态无效')
+    // This flag is consulted only by pairing.use(), never by a live lease.
+    app.db.setAppSetting(pauseKey, parsed.data.paused)
+    return reply.header('Cache-Control', 'no-store').send(parsed.data)
+  })
   app.get('/api/admin/instance-sync/grants', async (request, reply) => {
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
@@ -275,7 +324,7 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
     if (!app.config.allowSyncSource) return reply.code(403).send({ message: '被同步端未启用' })
-    const input = z.object({ schedule: scheduleSchema.optional(), includeUsers: z.boolean().default(false) }).strict().safeParse(request.body)
+    const input = z.object({ schedule: scheduleSchema, includeUsers: z.boolean().default(false) }).strict().safeParse(request.body)
     if (!input.success) throw invalid('同步时间或允许时段无效')
     if (!available()) throw conflict()
     return reply.header('Cache-Control', 'no-store').send(pairing.issue(input.data.schedule, input.data.includeUsers))
@@ -303,7 +352,7 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
     return reply.header('Cache-Control', 'no-store').send(await updateSlot(app, request.body, async (config, code) => {
       const channel = await connectChannel(app, config, code, AbortSignal.timeout(12_000))
       channel.close()
-      return channel.grant
+      return { ...channel.grant, sourceVersion: channel.sourceVersion }
     }))
   })
   app.post('/api/admin/instance-sync/start', { bodyLimit: 32768 }, async (request, reply) => {
@@ -313,6 +362,11 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
     const reservation = reserveIfClosed(app, grant)
     if (reservation) return reply.code(202).send({ reservation })
     try { return await start(grant) } catch (error) {
+      if (error instanceof SourceBusy) {
+        const waiting = waitForIdle(app, grant)
+        if (waiting) return reply.code(202).send({ reservation: waiting })
+        throw invalid('等待已截止，已跳过本次同步')
+      }
       if (error instanceof WindowClosed) {
         const delayed = reserveIfClosed(app, grant, Date.now(), error)
         if (delayed) return reply.code(202).send({ reservation: delayed })

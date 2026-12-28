@@ -4,6 +4,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { UsageCodeRecord } from './db.js'
 import { decryptText } from './crypto.js'
 import { getBackupJobState, getUsageCodeMediaExportState } from './maintenance.js'
+import { sourcePaused, userSyncWindows } from './syncPairing.js'
+import { syncInbox } from './syncInbox.js'
 
 const SESSION_COOKIE = 'gip_session'
 const SESSION_TTL_DAYS = 30
@@ -255,12 +257,16 @@ export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) 
     ? state : { ...state, syncId: undefined, includeUsers: undefined, readyTasks: undefined, saving: undefined, jobId: undefined, canStop: false, filePath: null, filename: null, error: null, message: '' }
   const generation = auth ? app.db.getAppSetting<string>('restore_generation') : null
   const usageCodes = auth?.role === 'user' ? serializeUsageCodeList(auth.usageCodes, app.config.appSecret) : []
+  const syncPrivacyNotice = auth?.role === 'user' && app.config.allowSyncSource === true
   return {
     authenticated: Boolean(auth),
     cacheIdentity: auth ? hashSecret(JSON.stringify(['browser-cache-v1', auth.sessionId, auth.role, [...auth.usageCodeIds].sort(), ...(generation ? [generation] : [])]), app.config.appSecret) : null,
     role: auth?.role ?? null,
     distributionEnabled: distribution.enabled,
-    syncPrivacyNotice: auth?.role === 'user' && app.config.allowSyncSource === true,
+    syncPrivacyNotice,
+    syncSourcePaused: auth && app.config.allowSyncSource ? sourcePaused(app) : undefined,
+    userSyncWindows: syncPrivacyNotice ? userSyncWindows(app) : undefined,
+    unreadSyncMessages: auth?.role === 'admin' ? syncInbox(app).filter(item => !item.read).length : undefined,
     submissionsPaused: Boolean(auth && (globalMaintenance.active || app.db.getAppSetting<boolean>('pause_submissions'))),
     adminConfigured: Boolean(app.config.adminPassword),
     maintenance,

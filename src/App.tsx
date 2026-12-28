@@ -15,6 +15,7 @@ import DetailModal from './components/DetailModal'
 import Lightbox from './components/Lightbox'
 import SettingsModal from './components/SettingsModal'
 import { MaintenanceReservations } from './components/SyncReservations'
+import SyncSourcePause from './components/SyncSourcePause'
 import ConfirmDialog from './components/ConfirmDialog'
 import Toast from './components/Toast'
 import MaskEditorModal from './components/MaskEditorModal'
@@ -198,6 +199,7 @@ function MaintenanceOverlay() {
           </div>
         )}
         {isAdmin && maintenance.canStop && maintenance.jobId && <BackupStop key={maintenance.jobId} jobId={maintenance.jobId} syncId={maintenance.syncId} receiver={receiver} ready={ready} />}
+        {isAdmin && maintenance.operation === 'instance_sync_send' && <SyncSourcePause />}
         {isAdmin && <MaintenanceReservations />}
       </div>
     </dialog>
@@ -463,6 +465,24 @@ export default function App() {
         {authStatus?.submissionsPaused && !maintenance?.active && <div role="status" className="mx-3 my-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">{t('维护准备中：暂停接收新任务，已有任务继续运行，仍可浏览和下载。')}</div>}
         <SearchBar />
         <TaskGrid />
+        {authStatus.role === 'user' && authStatus.syncPrivacyNotice && (
+          <footer className="mx-3 space-y-2 border-t border-gray-200/80 py-4 text-center text-xs leading-5 text-gray-600 dark:border-white/10 dark:text-gray-300">
+            <h2 className="font-medium text-gray-800 dark:text-gray-100">{t('使用码作品允许同步时段')} · {t('北京时间（UTC+8）')}</h2>
+            {authStatus.syncSourcePaused && <p className="font-medium text-amber-700 dark:text-amber-300">{t('当前已暂停新的同步，已有授权时段保留。')}</p>}
+            {authStatus.userSyncWindows == null ? <p>{t('暂时无法读取同步时段，请稍后再试。')}</p>
+              : authStatus.userSyncWindows.length === 0 ? <p>{t('当前没有接收端获准同步使用码作品。')}</p>
+              : <>
+                <ul className="flex flex-wrap justify-center gap-2 tabular-nums">
+                  {authStatus.userSyncWindows.map(({ start, end }) => (
+                    <li key={`${start}-${end}`} className="rounded-lg bg-gray-100 px-3 py-1 font-medium dark:bg-white/10">
+                      {start} – {end < start ? t('次日 {0}', end) : end}
+                    </li>
+                  ))}
+                </ul>
+                <p>{t('仅限在上述时段内开始同步，不含结束时刻。已开始的同步可能在时段结束后继续。')}</p>
+              </>}
+          </footer>
+        )}
       </main>
       <InputBar />
       <DetailModal />

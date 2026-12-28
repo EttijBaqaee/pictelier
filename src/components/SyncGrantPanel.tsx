@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { issueSyncCode, revokeSyncGrant, syncGrants, type SyncGrants, type SyncSchedule } from '../lib/backendBackup'
+import { issueSyncCode, revokeSyncGrant, syncGrants, type SyncGrants, type SyncInterval, type SyncSchedule } from '../lib/backendBackup'
 import Switch from './Switch'
+import SyncSourcePause from './SyncSourcePause'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { t } from '../lib/i18n'
 import { useStore } from '../store'
@@ -10,14 +11,17 @@ const button = 'min-h-10 rounded-xl border px-3 py-2 text-sm font-medium transit
 const danger = `${button} border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20`
 const neutral = `${button} border-gray-200 bg-white text-gray-700 hover:bg-gray-100 dark:border-white/15 dark:bg-white/5 dark:text-gray-200 dark:hover:bg-white/10`
 const date = (ms: number) => new Date(ms).toLocaleString()
+const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3))
 const field = 'block min-w-0 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm tabular-nums dark:border-white/15 dark:bg-gray-800'
 
-export function ScheduleSummary({ plan, enabled }: { plan: SyncSchedule; enabled: boolean }) {
-  const cadence = plan.mode === 'hours' ? t('每 {0} 小时', plan.intervalHours) : plan.mode === 'daily'
-    ? t('每天 {0}', plan.time) : t('每 {0} 天 {1}', plan.intervalDays, plan.time)
+export function ScheduleSummary({ plan, interval, pending }: { plan: SyncSchedule; interval?: SyncInterval; pending?: boolean }) {
+  if (!plan.window) return <p className={muted}>{t('同步时间或允许时段无效')}</p>
+  const { start, end } = plan.window
+  const cadence = !interval ? t('仅手动同步') : interval.unit === 'days' ? t('每 {0} 天', interval.days)
+    : interval.minutes < 60 ? t('每 {0} 分钟', interval.minutes) : interval.minutes % 60 === 0 ? t('每 {0} 小时', interval.minutes / 60)
+    : t('每 {0} 小时 {1} 分钟', Math.floor(interval.minutes / 60), interval.minutes % 60)
   return <p className={muted}>
-    {enabled ? cadence + (plan.mode !== 'hours' && plan.jitter ? ' ±2 min' : '') : t('仅手动同步')}
-    {' · '}{plan.window ? t('允许 {0} 至 {1}', plan.window.start, plan.window.end) : t('全天允许')} · UTC+8
+    {!pending && `${cadence} · `}{t('允许 {0} 至 {1}', start, start > end ? t('次日 {0}', end) : end)} · UTC+8
   </p>
 }
 
@@ -37,21 +41,12 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
   const [seconds, setSeconds] = useState(0)
   const [busy, setBusy] = useState(false)
   const [includeUsers, setUsers] = useState(false)
-  const [mode, setMode] = useState<SyncSchedule['mode']>('daily')
-  const [hours, setHours] = useState('24')
-  const [days, setDays] = useState('2')
-  const [time, setTime] = useState('03:00')
-  const [jitter, setJitter] = useState(false)
-  const [limited, setLimited] = useState(false)
   const [start, setStart] = useState('01:00')
-  const [end, setEnd] = useState('06:00')
-  const schedule: SyncSchedule = mode === 'hours' ? { mode, intervalHours: Number(hours) }
-    : mode === 'days' ? { mode, time, jitter, intervalDays: Number(days) } : { mode, time, jitter }
-  if (limited) schedule.window = { start, end }
-  const invalid = limited && (!start || !end || start === end) ? t('请设置不同的开始和结束时间')
-    : mode === 'hours' && (!Number.isInteger(+hours) || +hours < 1 || +hours > 8760) ? t('请输入 1 至 8760 之间的整数小时')
-    : mode === 'days' && (!Number.isInteger(+days) || +days < 1 || +days > 365) ? t('请输入 1 至 365 之间的整数天数')
-    : mode !== 'hours' && !time ? t('请选择同步时间') : ''
+  const [end, setEnd] = useState('02:00')
+  const schedule: SyncSchedule = { window: { start, end } }
+  const duration = (minutes(end) - minutes(start) + 1440) % 1440
+  const invalid = !start || !end || !duration ? t('请设置不同的开始和结束时间')
+    : duration > 720 ? t('允许同步时段不能超过 12 小时') : ''
   const [error, setError] = useState('')
   const version = useRef(0)
   const confirm = useStore(s => s.setConfirmDialog)
@@ -110,6 +105,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
           {t('如需允许其他实例从本机同步，请在编排中设置 ALLOW_SYNC_SOURCE=yes 并重建容器。主动接收作品不受影响。')}
         </div>}
       {data && <Fingerprint label={t('本机指纹')} value={data.fingerprint} />}
+      {data?.sourceEnabled && <SyncSourcePause />}
     </div>
     {data?.sourceEnabled && <div className="space-y-3 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
       <div className="flex items-start justify-between gap-3 border-b border-gray-100 pb-3 dark:border-white/10">
@@ -119,27 +115,16 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         </div>
         <Switch checked={includeUsers} onChange={setUsers} label={t('同时同步使用码用户作品')} />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-1"><span className="font-medium">{t('自动同步预设')}</span><span className={muted}>{t('北京时间（UTC+8）')}</span></div>
-      <div className="grid grid-cols-3 gap-1 rounded-xl bg-gray-100 p-1 dark:bg-white/[0.06]">
-        {(['hours', 'daily', 'days'] as const).map(id => <button key={id} type="button" aria-pressed={mode === id} onClick={() => setMode(id)}
-          className={`min-h-9 rounded-lg px-1 py-1 text-xs font-medium ${mode === id ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-700 dark:text-blue-300' : 'text-gray-500 dark:text-gray-400'}`}>
-          {id === 'hours' ? t('每 N 小时') : id === 'daily' ? t('每天') : t('每 N 天')}
-        </button>)}
+      <div className="flex items-center justify-between gap-2 [&_button:disabled]:cursor-not-allowed">
+        <span>{t('限制允许同步时段')} <span className={muted}>{t('始终开启')}</span></span>
+        <Switch checked disabled onChange={() => {}} label={t('限制允许同步时段')} />
       </div>
-      <div className={`grid gap-2 ${mode === 'days' ? 'grid-cols-2' : 'grid-cols-1'}`}>
-        {mode !== 'daily' && <label className="min-w-0 space-y-1"><span className={muted}>{mode === 'hours' ? t('间隔小时数') : t('间隔天数')}</span>
-          <input type="number" inputMode="numeric" min={1} max={mode === 'hours' ? 8760 : 365} step={1} className={field}
-            value={mode === 'hours' ? hours : days} onChange={e => (mode === 'hours' ? setHours : setDays)(e.target.value)} /></label>}
-        {mode !== 'hours' && <label className="min-w-0 space-y-1"><span className={muted}>{t('同步时间')}</span>
-          <input type="time" className={field} value={time} onChange={e => setTime(e.target.value)} /></label>}
+      <p className={muted}>{t('北京时间（UTC+8）')}</p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="min-w-0 space-y-1"><span className={muted}>{t('开始时间')}</span><input type="time" required className={field} value={start} onChange={e => setStart(e.target.value)} /></label>
+        <label className="min-w-0 space-y-1"><span className={muted}>{t('结束时间')}</span><input type="time" required className={field} value={end} onChange={e => setEnd(e.target.value)} /></label>
       </div>
-      {mode !== 'hours' && <div className="flex items-center justify-between gap-2">{t('±2 分钟随机窗口')}<Switch checked={jitter} onChange={setJitter} label={t('±2 分钟随机窗口')} /></div>}
-      <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-3 dark:border-white/10">{t('限制允许同步时段')}<Switch checked={limited} onChange={setLimited} label={t('限制允许同步时段')} /></div>
-      {limited && <div className="grid grid-cols-2 gap-2">
-        <label className="min-w-0 space-y-1"><span className={muted}>{t('开始时间')}</span><input type="time" className={field} value={start} onChange={e => setStart(e.target.value)} /></label>
-        <label className="min-w-0 space-y-1"><span className={muted}>{t('结束时间')}</span><input type="time" className={field} value={end} onChange={e => setEnd(e.target.value)} /></label>
-      </div>}
-      <p className={muted}>{limited ? t('可跨午夜，不含结束时刻。时段外的手动和自动同步会预约到下次开放。') : t('未限制时段，全天允许同步。')}</p>
+      <p className={muted}>{t('每段 1 分钟至 12 小时，可跨午夜，不含结束时刻。时段外的手动和自动同步会预约到下次开放。')}</p>
       <p className={muted}>{t('范围和时间仅对新生成的配对码生效。更改已有授权需重新配对。')}</p>
       {invalid && <p role="alert" className="text-xs text-red-500">{invalid}</p>}
     </div>}
@@ -148,7 +133,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         {t('一次性配对码')}<span className="tabular-nums">{t('剩余 {0} 秒', seconds)}</span>
       </div>
       <p className="text-xs font-medium">{t('本码授权：{0}', pending.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品'))}</p>
-      <ScheduleSummary plan={pending.schedule} enabled />
+      <ScheduleSummary plan={pending.schedule} pending />
       {issued?.id === pending.id ? <>
         <code className="block text-center font-mono text-lg font-semibold tracking-wide select-all sm:text-xl">{issued.code}</code>
         <div className="grid grid-cols-2 gap-2">
@@ -163,8 +148,9 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
       {data?.grants.length === 0 && <p className={muted}>{t('暂无同步授权')}</p>}
       {data?.grants.map(g => <div key={g.id} className="space-y-1 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
         <div className="flex flex-wrap items-center justify-between gap-1 font-medium"><span>{t('槽位 {0}', g.slot)}</span>
-          <ScheduleSummary plan={g.schedule} enabled={g.enabled} /></div>
+          <ScheduleSummary plan={g.schedule} interval={g.interval} /></div>
         <Fingerprint label={t('接收端指纹')} value={g.fingerprint} />
+        {g.receiverVersion && <p className={muted}>{t('接收端版本：{0}', g.receiverVersion)}</p>}
         <p className={muted}>{g.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')}</p>
         <p className={muted}>{t('授权时间：{0}', date(g.issuedAt))}<br />{g.lastUsedAt ? t('最近连接：{0}', date(g.lastUsedAt)) : t('尚未连接')}</p>
         <button type="button" className={`${danger} mt-2 w-full`} onClick={() => confirm({ title: t('撤销同步授权'), tone: 'danger', confirmText: t('确认撤销'),

@@ -1,28 +1,28 @@
-import { randomInt } from 'node:crypto'
 import { z } from 'zod'
 
 // All peers use the same civil clock regardless of the container's TZ.
 const minute = 60_000, day = 1440 * minute, offset = 480 * minute
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
-const windowSchema = z.object({ start: clock, end: clock }).strict().refine(w => w.start !== w.end)
-const shared = { window: windowSchema.optional() }
-const timed = { ...shared, time: clock, jitter: z.boolean() }
 const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3))
+const windowSchema = z.object({ start: clock, end: clock }).strict().refine(({ start, end }) => {
+  const duration = (minutes(end) - minutes(start) + 1440) % 1440
+  return duration > 0 && duration <= 720
+})
 const midnight = (ms: number) => Math.floor((ms + offset) / day) * day - offset
 
-function includes(window: z.infer<typeof windowSchema> | undefined, at: number) {
-  if (!window) return true
+function includes(window: z.infer<typeof windowSchema>, at: number) {
   const start = minutes(window.start), end = minutes(window.end)
   return start < end ? at >= start && at < end : at >= start || at < end
 }
 
-export const scheduleSchema = z.discriminatedUnion('mode', [
-  z.object({ ...shared, mode: z.literal('hours'), intervalHours: z.number().int().min(1).max(8760) }).strict(),
-  z.object({ ...timed, mode: z.literal('daily') }).strict(),
-  z.object({ ...timed, mode: z.literal('days'), intervalDays: z.number().int().min(1).max(365) }).strict(),
+// The source grants only a daily window. The receiver chooses the cadence.
+export const scheduleSchema = z.object({ window: windowSchema }).strict()
+export const intervalSchema = z.discriminatedUnion('unit', [
+  z.object({ unit: z.literal('hours'), minutes: z.number().int().min(15).max(365 * 1440) }).strict(),
+  z.object({ unit: z.literal('days'), days: z.number().int().min(1).max(365) }).strict(),
 ])
 export type SyncSchedule = z.infer<typeof scheduleSchema>
-export const defaultSchedule: SyncSchedule = { mode: 'hours', intervalHours: 24 }
+export class SourceBusy extends Error {}
 export const outsideWindow = '当前不在被同步端允许的同步时段内，请在允许时段内重试'
 export class WindowClosed extends Error {
   readonly statusCode = 423
@@ -37,24 +37,21 @@ export function allowedAt(plan: SyncSchedule, now: number) {
 }
 
 export function nextOpening(plan: SyncSchedule, at: number) {
-  if (!plan.window || allowedAt(plan, at)) return at
+  if (allowedAt(plan, at)) return at
   const start = midnight(at) + minutes(plan.window.start) * minute
   return start > at ? start : start + day
 }
 
-// Store the nominal occurrence separately: jitter across midnight must never
-// shift the cadence or cause a second run for the same calendar day.
-export function nextSchedule(plan: SyncSchedule, now: number, previous?: number, pick = (size: number) => randomInt(size)) {
-  if (plan.mode === 'hours') {
-    const nextAt = now + plan.intervalHours * 60 * minute
-    return { nominalAt: nextAt, nextAt }
-  }
-  const step = (plan.mode === 'daily' ? 1 : plan.intervalDays) * day
-  let nominalAt = midnight(now) + minutes(plan.time) * minute
-  if (previous !== undefined) nominalAt = previous + Math.max(1, Math.floor((now - previous) / step) + 1) * step
-  else if (nominalAt <= now) nominalAt += day
-  const choices = (plan.jitter ? [-2, -1, 0, 1, 2] : [0]).map(delta => nominalAt + delta * minute)
-    .filter(at => at > now && allowedAt(plan, at))
-  // A preset wholly outside the permitted window becomes a reservation when due.
-  return { nominalAt, nextAt: choices.length ? choices[pick(choices.length)] : nominalAt }
+// This occurrence cannot spill into tomorrow's opening, even after a restart.
+export function busyDeadline(plan: SyncSchedule, now: number, nextAt: number | null) {
+  if (!allowedAt(plan, now)) return now
+  const end = midnight(now) + minutes(plan.window.end) * minute
+  return Math.min(now + 30 * minute, nextAt ?? Infinity, end > now ? end : end + day)
+}
+
+// Keep the due time so an out-of-window occurrence can become a cancellable
+// reservation. The public slot view shows the earliest permitted start.
+export function nextSchedule(interval: z.infer<typeof intervalSchema> | undefined, now: number) {
+  if (!interval) return null
+  return now + (interval.unit === 'days' ? interval.days * day : interval.minutes * minute)
 }

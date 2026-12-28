@@ -8,9 +8,9 @@ import { Readable } from 'node:stream'
 import type { Socket } from 'node:net'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { transferUrl } from './instanceTransfer.js'
-import { WindowClosed } from './syncSchedule.js'
+import { SourceBusy, WindowClosed } from './syncSchedule.js'
 import { answerSchema, channelProof, controlType, grantSecret, identity, invalid, invalidCode, marker, pairAnswer, pairKey,
-  peer, protocol, rejected, transferType, type ReceiverConfig, type Context, type createPairing, type Grant, type Ticket } from './syncPairing.js'
+  peer, protocol, rejected, SourcePaused, syncVersion, transferType, type ReceiverConfig, type Context, type createPairing, type Grant, type Ticket } from './syncPairing.js'
 
 const upgrade = 'pictelier-sync-v2'
 const options = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
@@ -18,6 +18,9 @@ const options = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
 const networkError = '同步连接中断，请检查来源地址、证书和网络'
 const unsupported = '来源不支持专用加密通道，请检查版本、反向代理和局域网权限'
 const busy = '来源正在维护、已停止或会话过期'
+export function sourceUnavailable(error: unknown) {
+  return error instanceof Error && (error.message === unsupported || error.message === networkError)
+}
 const maxControl = 16384
 type Pairing = ReturnType<typeof createPairing>
 type Handler = (path: string, data: unknown, stream: ServerHttp2Stream) => Promise<void>
@@ -87,6 +90,8 @@ export function registerChannel(app: FastifyInstance, pairing: Pairing, requireL
       void run().catch(error => {
         if (stream.headersSent) stream.destroy()
         else if (error instanceof WindowClosed) respond(stream, 423, {}, error.waitMs)
+        else if (error instanceof SourceBusy) respond(stream, 425)
+        else if (error instanceof SourcePaused) respond(stream, 428)
         else respond(stream, error?.statusCode === 409 ? 409 : 403)
       })
     })
@@ -184,6 +189,8 @@ function makeClient(socket: tls.TLSSocket, denied: string) {
       if (h[marker] !== protocol || status !== 200) {
         cancel()
         if (status === 423 && name === 'session' && h[marker] === protocol) throw new WindowClosed(Number(h['retry-after']) * 1000)
+        if (status === 425 && name === 'session' && h[marker] === protocol) throw new SourceBusy()
+        if (status === 428 && name === 'session' && h[marker] === protocol) throw new SourcePaused()
         throw invalid(status === 403 ? denied : status === 409 ? busy : unsupported)
       }
       if (name === 'snapshot' || name === 'media') {
@@ -217,7 +224,7 @@ export async function connectChannel(app: Context, config: ReceiverConfig, crede
     if (!socket.authorized || !socket.isSessionReused() || socket.getPeerCertificate()?.raw || socket.alpnProtocol !== 'h2') throw invalid(denied)
     const channel = channelProof(socket, config, name)
     client = makeClient(socket, denied)
-    const response = await client.call('hello', { config, proof: channel.sign(local) }, limit)
+    const response = await client.call('hello', { config, proof: channel.sign(local, undefined, undefined, undefined, syncVersion), appVersion: syncVersion }, limit)
     const rawAnswer: unknown = await response.json()
     const parsed = saved ? answerSchema.safeParse(rawAnswer) : pairAnswer.safeParse(rawAnswer)
     if (!parsed.success) throw invalid(denied)
@@ -227,11 +234,11 @@ export async function connectChannel(app: Context, config: ReceiverConfig, crede
       if (!('includeUsers' in parsed.data) || typeof parsed.data.includeUsers !== 'boolean') throw invalid(denied)
       agreed = { ...config, includeUsers: parsed.data.includeUsers }
     }
-    const source = channelProof(socket, agreed, name).verify(proof, id, local.fingerprint, schedule)
+    const source = channelProof(socket, agreed, name).verify(proof, id, local.fingerprint, schedule, parsed.data.appVersion)
     if (source === local.fingerprint || (saved && (id !== saved.id || source !== saved.source))) throw invalid(rejected)
     if (saved && JSON.stringify(saved.schedule) !== JSON.stringify(schedule)) throw invalid(rejected)
     const grant: Grant = saved ?? { id, secret: grantSecret(socket), receiver: local.fingerprint, source, config: agreed, schedule, scopeBySource: true }
-    return { ...client, grant }
+    return { ...client, grant, sourceVersion: parsed.data.appVersion }
   } catch (error) {
     client?.close()
     raw.destroy()

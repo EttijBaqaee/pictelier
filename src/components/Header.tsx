@@ -3,6 +3,7 @@ import { t } from '../lib/i18n'
 import { useEffect, useState } from 'react'
 import { logout, useStore } from '../store'
 import AppearanceControls from './AppearanceControls'
+import SyncInbox from './SyncInbox'
 import { appUrl } from '../lib/appUrl'
 import { useVersionCheck } from '../hooks/useVersionCheck'
 import { fetchAdminBackendReminders } from '../lib/backendSettings'
@@ -107,6 +108,7 @@ export default function Header({ onOpenAnnouncements }: { onOpenAnnouncements: (
             </button>
           )}
           <AppearanceControls />
+          {authStatus?.role === 'admin' && <SyncInbox unread={authStatus.unreadSyncMessages ?? 0} />}
           <button
             onClick={onOpenAnnouncements}
             className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-900 transition-colors"

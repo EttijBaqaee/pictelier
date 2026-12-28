@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '../lib/i18n'
-import { mergeFromInstance, syncSlots, type SyncSlot } from '../lib/backendBackup'
+import { mergeFromInstance, syncSlots, type SyncInterval, type SyncSlot } from '../lib/backendBackup'
 import { refreshAuthStatus, useStore } from '../store'
 import Switch from './Switch'
 import SyncGrantPanel, { Fingerprint, ScheduleSummary } from './SyncGrantPanel'
@@ -8,7 +8,7 @@ import { ReservationList, syncDate } from './SyncReservations'
 
 const field = 'mt-1.5 block w-full rounded-xl border border-gray-200/80 bg-gray-50/60 px-3 py-2 text-sm text-gray-800 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-400/15 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-100'
 const muted = 'text-xs leading-5 text-gray-500 dark:text-gray-400'
-const status = { running: '执行中', completed: '已完成', failed: '未完成', partial: '已增量保存并停止', unconfirmed: '待核对', discarded: '已丢弃本次下载' }
+const status = { running: '执行中', completed: '已完成', failed: '未完成', partial: '已增量保存并停止', unconfirmed: '待核对', discarded: '已丢弃本次下载', skipped: '等待已截止，已跳过本次同步' }
 
 export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: boolean; onRunning: (running: boolean) => void }) {
   const [open, setOpen] = useState(false)
@@ -19,11 +19,21 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
   const [error, setError] = useState('')
   const [address, setAddress] = useState('')
   const [enabled, setEnabled] = useState(false)
+  const [unit, setUnit] = useState<SyncInterval['unit']>('hours')
+  const [hours, setHours] = useState('1')
+  const [mins, setMins] = useState('0')
+  const [days, setDays] = useState('1')
   const code = useRef<HTMLInputElement>(null)
   const [renew, setRenew] = useState(false)
   const saved = slots?.find(s => s.slot === slot)
-  const config = { slot, address: address.trim(), enabled }
+  const total = Number(hours) * 60 + Number(mins)
+  const interval: SyncInterval | undefined = !enabled ? undefined : unit === 'days' ? { unit, days: Number(days) } : { unit, minutes: total }
+  const invalid = !enabled ? '' : unit === 'days'
+    ? (/^\d+$/.test(days) && +days >= 1 && +days <= 365 ? '' : t('请输入 1 至 365 之间的整数天数'))
+    : /^\d+$/.test(hours) && /^\d+$/.test(mins) && +mins < 60 && total >= 15 && total <= 525600 ? '' : t('间隔须为 15 分钟至 8760 小时，分钟请填 0–59。')
+  const config = { slot, address: address.trim(), enabled, interval }
   const canReuse = !renew && saved?.paired && saved.address === config.address && saved.enabled === enabled
+    && JSON.stringify(saved.interval) === JSON.stringify(interval)
   const scope = canReuse ? (saved.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')) : t('以来源端签发的配对码为准，可能包含使用码及用户作品')
   const showToast = useStore(s => s.showToast)
   const confirm = useStore(s => s.setConfirmDialog)
@@ -40,6 +50,12 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
     setSlot(id)
     setAddress(entry?.address ?? '')
     setEnabled(entry?.enabled ?? false)
+    const savedInterval = entry?.interval
+    setUnit(savedInterval?.unit ?? 'hours')
+    const minutes = savedInterval?.unit === 'hours' ? savedInterval.minutes : 60
+    setHours(String(Math.floor(minutes / 60)))
+    setMins(String(minutes % 60))
+    setDays(savedInterval?.unit === 'days' ? String(savedInterval.days) : '1')
     setError('')
   }
   useEffect(() => {
@@ -66,6 +82,7 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
   }, [open, sender, active, slots, busy])
 
   function valid() {
+    if (invalid) { setError(invalid); return false }
     if (address.trim() && (canReuse || /^(?!.*[0oO1iIlLq9g47])[a-zA-Z0-9]{16}$/.test(code.current?.value.trim() ?? ''))) return true
     setError(t('请填写来源地址和 16 位配对码'))
     return false
@@ -87,7 +104,8 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
       onRunning(true)
       const result = await mergeFromInstance(config)
       if ('reservation' in result) {
-        showToast(t('已预约同步：{0}', syncDate(result.reservation.at)), 'success')
+        showToast(result.reservation.busyUntil ? t('来源端有任务，最晚等到 {0}', syncDate(result.reservation.busyUntil))
+          : t('已预约同步：{0}', syncDate(result.reservation.at)), 'info')
         return
       }
       await refreshAuthStatus()
@@ -139,6 +157,7 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
         <input type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={2048} value={address} onChange={e => { editing(); setAddress(e.target.value) }} placeholder="https://example.com/pictelier" className={field} />
       </label>
       {saved?.fingerprint && <Fingerprint label={canReuse ? t('已配对 · 来源指纹') : t('原来源指纹')} value={saved.fingerprint} />}
+      {saved?.sourceVersion && <p className={muted}>{t('来源端版本：{0}', saved.sourceVersion)}</p>}
       {!canReuse && <div>
         <label className="block font-medium">{t('一次性配对码')}
           <input type="text" ref={code} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" maxLength={16} className={`${field} font-mono`} placeholder={t('16 位，区分大小写')} onChange={() => setError('')} />
@@ -153,8 +172,24 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
       </div>
       <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
         <div className="flex items-center justify-between gap-2 font-medium">{t('定时同步')}<Switch checked={enabled} onChange={value => { editing(); setEnabled(value) }} label={t('定时同步')} /></div>
-        <p className={muted}>{t('时间由被同步端在「发码与授权」设置。')}</p>
-        {saved?.schedule && canReuse && <ScheduleSummary plan={saved.schedule} enabled={enabled} />}
+        {enabled && <>
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1 dark:bg-white/[0.06]">
+            {(['hours', 'days'] as const).map(id => <button type="button" key={id} aria-pressed={unit === id} onClick={() => { if (unit !== id) { editing(); setUnit(id) } }}
+              className={`rounded-lg px-1 py-2 text-xs font-medium ${unit === id ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-700 dark:text-blue-300' : 'text-gray-500 dark:text-gray-400'}`}>
+              {id === 'hours' ? t('每 N 小时') : t('每 N 天')}
+            </button>)}
+          </div>
+          {unit === 'days' ? <label className={`block ${muted}`}>{t('间隔天数')}
+            <input type="number" inputMode="numeric" min={1} max={365} step={1} className={field} value={days} onChange={e => { editing(); setDays(e.target.value) }} /></label>
+            : <div className={`grid grid-cols-2 gap-2 ${muted}`}>
+              <label>{t('间隔小时数')}<input type="number" inputMode="numeric" min={0} max={8760} step={1} className={field} value={hours} onChange={e => { editing(); setHours(e.target.value) }} /></label>
+              <label>{t('分钟')}<input type="number" inputMode="numeric" min={0} max={59} step={1} className={field} value={mins} onChange={e => { editing(); setMins(e.target.value) }} /></label>
+            </div>}
+          <p className={muted}>{t('最短间隔 15 分钟。只在来源端允许的时段内开始同步，修改计划需重新配对。')}</p>
+          {invalid && <p role="alert" className="text-xs text-red-500">{invalid}</p>}
+        </>}
+        <p className={muted}>{t('来源端有任务时先等待，满 30 分钟、到下一周期或时段结束时跳过本次，以最早者为准。')}</p>
+        {saved?.schedule && canReuse && <ScheduleSummary plan={saved.schedule} interval={saved.interval} />}
         {saved?.nextAt && canReuse && <p className={muted}>{t('下次计划：{0}', syncDate(saved.nextAt))}</p>}
         {saved?.lastAt && saved.result && <p className={muted}>{t('上次定时或预约同步：{0} · {1}', syncDate(saved.lastAt), t(status[saved.result]))}</p>}
       </div>

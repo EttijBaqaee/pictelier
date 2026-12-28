@@ -141,6 +141,7 @@ app.addHook('preHandler', async (request, reply) => {
     || route === `${appConfig.apiBasePath}/api/admin/data/stop`
     || route === `${appConfig.apiBasePath}/api/admin/instance-sync/stop`
     || route === `${appConfig.apiBasePath}/api/admin/instance-sync/cancel-reservation`
+    || (route === `${appConfig.apiBasePath}/api/admin/instance-sync/source-pause` && maintenance.operation === 'instance_sync_send')
     || (route === `${appConfig.apiBasePath}/api/admin/instance-sync/revoke` && maintenance.operation === 'instance_sync_send')
   if (maintenance.active && route === `${appConfig.apiBasePath}/api/admin/data/export/start`) {
     return reply.code(409).send({ code: 'BACKUP_BUSY', message: '已有维护操作先开始，本次备份已取消，未加入队列' })
