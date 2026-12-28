@@ -5,17 +5,17 @@ import { decryptText, encryptText } from './crypto.js'
 import { transferUrl } from './instanceTransfer.js'
 import { getBackupJobState, storageLock } from './maintenance.js'
 import { allowedAt, nextOpening, nextSchedule, WindowClosed } from './syncSchedule.js'
-import { codeSchema, grantSchema, identity, invalid, rejected, sameConfig, slotConfig, type Config, type Context, type Grant } from './syncPairing.js'
+import { codeSchema, identity, invalid, maskedFingerprint, readGrant, receiverConfig, rejected, sameConfig, sameReceiver, slotConfig, type ReceiverConfig, type Context, type Grant } from './syncPairing.js'
 
 const key = 'instance_sync_slots'
 const stored = slotConfig.extend({ version: z.literal(2).optional(), credential: z.string().optional(),
   nominalAt: z.number().optional(), reservation: z.object({ id: z.string().uuid(), at: z.number() }).optional(),
   fingerprint: z.string().optional(), paused: z.boolean().optional(), nextAt: z.number().nullable(), lastAt: z.number().nullable(),
   result: z.enum(['running', 'completed', 'partial', 'failed', 'unconfirmed', 'discarded']).nullable() }).strip()
-const saveSlot = slotConfig.extend({ code: codeSchema })
+const saveSlot = receiverConfig.extend({ code: codeSchema })
 const clearSlot = z.object({ slot: slotConfig.shape.slot, clear: z.literal(true) }).strict()
 type Slot = z.infer<typeof stored>
-type Pair = (config: Config, code: string) => Promise<Grant>
+type Pair = (config: ReceiverConfig, code: string) => Promise<Grant>
 const updating = new WeakSet<Context['db']>()
 export const pairingInProgress = (app: Context) => updating.has(app.db)
 
@@ -35,16 +35,17 @@ export function retireOldCredentials(app: Context) {
 function grantFor(app: Context, slot: Slot) {
   if (slot.version !== 2 || !slot.credential || slot.paused) return null
   try {
-    const grant = grantSchema.parse(JSON.parse(decryptText(slot.credential, app.config.appSecret)))
-    if (sameConfig(grant.config, slot) && grant.source === slot.fingerprint && identity(app).fingerprint === grant.receiver) return grant
+    const grant = readGrant(JSON.parse(decryptText(slot.credential, app.config.appSecret)))
+    if (grant && sameConfig(grant.config, slot) && grant.source === slot.fingerprint && identity(app).fingerprint === grant.receiver) return grant
   } catch { /* Never substitute a new identity or a legacy credential. */ }
   return null
 }
 export function slotList(app: Context) {
   return read(app).map(slot => {
-    const { credential: _, version: _v, nominalAt: _n, ...visible } = slot
+    const { credential: _, version: _v, nominalAt: _n, fingerprint, reservation, ...visible } = slot
     const grant = grantFor(app, slot)
-    return { ...visible, paired: Boolean(grant), schedule: grant?.schedule, nextAt: grant ? slot.nextAt : null }
+    return { ...visible, fingerprint: fingerprint ? maskedFingerprint(fingerprint) : undefined, reservation: grant ? reservation : undefined,
+      paired: Boolean(grant), schedule: grant?.schedule, nextAt: grant ? slot.nextAt : null }
   })
 }
 export async function updateSlot(app: Context, body: unknown, pair: Pair, now = () => Date.now()) {
@@ -60,11 +61,11 @@ export async function updateSlot(app: Context, body: unknown, pair: Pair, now = 
     updating.add(app.db)
     try {
       const grant = await pair(config, code)
-      if (!sameConfig(grant.config, config) || grant.receiver !== identity(app).fingerprint) throw invalid(rejected)
+      if (!sameReceiver(grant.config, config) || !grant.scopeBySource || grant.receiver !== identity(app).fingerprint) throw invalid(rejected)
       const credential = encryptText(JSON.stringify(grant), app.config.appSecret)
       // Reservations in other slots may have been cancelled while pairing.
       other = read(app).filter(s => s.slot !== input.slot)
-      other.push({ ...config, version: 2, credential, fingerprint: grant.source, paused: false,
+      other.push({ ...grant.config, version: 2, credential, fingerprint: grant.source, paused: false,
         ...(config.enabled ? nextSchedule(grant.schedule, now()) : { nextAt: null }), lastAt: null, result: null })
     } finally { updating.delete(app.db) }
   }
@@ -73,9 +74,9 @@ export async function updateSlot(app: Context, body: unknown, pair: Pair, now = 
 }
 export function manualInput(app: Context, body: unknown) {
   if (pairingInProgress(app)) throw invalid('正在配对，请稍后再试')
-  const parsed = slotConfig.safeParse(body)
+  const parsed = receiverConfig.safeParse(body)
   if (!parsed.success) throw invalid('同步槽位参数无效')
-  const slot = read(app).find(s => sameConfig(s, parsed.data))
+  const slot = read(app).find(s => sameReceiver(s, parsed.data))
   if (!slot) throw invalid('配置已变更，请重新配对')
   const grant = grantFor(app, slot)
   if (!grant) throw invalid(rejected)

@@ -275,10 +275,10 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
     if (!app.config.allowSyncSource) return reply.code(403).send({ message: '被同步端未启用' })
-    const input = z.object({ schedule: scheduleSchema.optional() }).strict().safeParse(request.body)
+    const input = z.object({ schedule: scheduleSchema.optional(), includeUsers: z.boolean().default(false) }).strict().safeParse(request.body)
     if (!input.success) throw invalid('同步时间或允许时段无效')
     if (!available()) throw conflict()
-    return reply.header('Cache-Control', 'no-store').send(pairing.issue(input.data.schedule))
+    return reply.header('Cache-Control', 'no-store').send(pairing.issue(input.data.schedule, input.data.includeUsers))
   })
   app.post('/api/admin/instance-sync/revoke', { bodyLimit: 1024 }, async (request, reply) => {
     await requireAdmin(app, request, reply)

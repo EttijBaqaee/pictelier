@@ -18,14 +18,13 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [address, setAddress] = useState('')
-  const [includeUsers, setUsers] = useState(false)
   const [enabled, setEnabled] = useState(false)
   const code = useRef<HTMLInputElement>(null)
   const [renew, setRenew] = useState(false)
   const saved = slots?.find(s => s.slot === slot)
-  const config = { slot, address: address.trim(), includeUsers, enabled }
+  const config = { slot, address: address.trim(), enabled }
   const canReuse = !renew && saved?.paired && saved.address === config.address && saved.enabled === enabled
-    && saved.includeUsers === includeUsers
+  const scope = canReuse ? (saved.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')) : t('以来源端签发的配对码为准，可能包含使用码及用户作品')
   const showToast = useStore(s => s.showToast)
   const confirm = useStore(s => s.setConfirmDialog)
 
@@ -40,7 +39,6 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
     setRenew(false)
     setSlot(id)
     setAddress(entry?.address ?? '')
-    setUsers(entry?.includeUsers ?? false)
     setEnabled(entry?.enabled ?? false)
     setError('')
   }
@@ -112,7 +110,6 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
   }
   function start() {
     if (!valid()) return
-    const scope = includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')
     confirm({ title: canReuse ? t('从其他实例合并') : t('配对并同步'), confirmText: t('开始同步'),
       message: (canReuse ? '' : t('配对成功后会保存当前槽位和定时设置。')) + t('从 {0} 同步：{1}。双方将暂停接单和派发，不覆盖本机作品。', config.address, scope) + '\n' + t('若不在允许时段，将预约到下次开放。执行前可随时撤销。'),
       action: () => void save(false, true),
@@ -149,11 +146,10 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
         <p className={`mt-1.5 ${muted}`}>{t('在来源实例的「发码与授权」生成配对码，30 秒内完成配对。内网可填 http://IP:端口。')}</p>
         {saved && <p className="mt-1.5 text-xs leading-5 text-amber-700 dark:text-amber-300">{saved.paused ? t('授权已失效或身份指纹不匹配，已暂停同步，请核对后重新配对') : !saved.paired ? t('此槽位尚未配对，定时同步已暂停') : t('重新配对成功前，原配置仍然生效。')}</p>}
       </div>}
-      <div className="flex items-start justify-between gap-3 pt-1">
-        <div><div className="font-medium">{t('同时同步使用码用户作品')}</div>
-          <p className={`mt-1 ${muted}`}>{includeUsers ? t('保留作品原归属。只导入有作品的使用码，默认停用且未授权节点。') : t('仅管理员作品')}</p>
-        </div>
-        <Switch checked={includeUsers} onChange={value => { editing(); setUsers(value) }} label={t('同时同步使用码用户作品')} />
+      <div className="space-y-1 pt-1">
+        <p className="font-medium">{t('来源端授权范围')}</p>
+        <p className={muted}>{scope}</p>
+        {canReuse && saved.includeUsers && <p className={muted}>{t('保留作品原归属。只导入有作品的使用码，默认停用且未授权节点。')}</p>}
       </div>
       <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
         <div className="flex items-center justify-between gap-2 font-medium">{t('定时同步')}<Switch checked={enabled} onChange={value => { editing(); setEnabled(value) }} label={t('定时同步')} /></div>

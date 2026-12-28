@@ -78,7 +78,6 @@ export async function stopBackendBackup(jobId: string, syncId?: string, mode: Sy
 export interface SyncConfig {
   slot: number
   address: string
-  includeUsers: boolean
   enabled: boolean
 }
 export type SyncSchedule = { window?: { start: string; end: string } } & (
@@ -87,6 +86,7 @@ export type SyncSchedule = { window?: { start: string; end: string } } & (
 )
 export type SyncReservation = { id: string; at: number }
 export interface SyncSlot extends SyncConfig {
+  includeUsers: boolean
   paired: boolean
   schedule?: SyncSchedule
   reservation?: SyncReservation
@@ -100,15 +100,15 @@ export interface SyncSlot extends SyncConfig {
 export interface SyncGrants {
   sourceEnabled: boolean
   fingerprint: string
-  pending: { id: string; remainingMs: number; schedule: SyncSchedule } | null
-  grants: Array<Omit<SyncConfig, 'address'> & { schedule: SyncSchedule; id: string; fingerprint: string; issuedAt: number; lastUsedAt: number | null }>
+  pending: { id: string; remainingMs: number; schedule: SyncSchedule; includeUsers: boolean } | null
+  grants: Array<Omit<SyncConfig, 'address'> & { includeUsers: boolean; schedule: SyncSchedule; id: string; fingerprint: string; issuedAt: number; lastUsedAt: number | null }>
 }
 export async function syncGrants() {
   return readResponseJson<SyncGrants>(await appFetch('/api/admin/instance-sync/grants', { credentials: 'include', cache: 'no-store', redirect: 'error' }))
 }
-export async function issueSyncCode(schedule: SyncSchedule) {
+export async function issueSyncCode(schedule: SyncSchedule, includeUsers: boolean) {
   return readResponseJson<{ code: string; id: string; validForMs: number }>(await appFetch('/api/admin/instance-sync/issue', {
-    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schedule }),
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schedule, includeUsers }),
   }))
 }
 export async function revokeSyncGrant(target: { id: string } | { jobId: string; syncId: string }) {

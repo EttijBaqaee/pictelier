@@ -12,17 +12,20 @@ export const controlType = 'application/vnd.pictelier.sync-v2+json'
 export const transferType = 'application/vnd.pictelier.sync-v2+binary'
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'.replace(/[0oO1iIlLq9g47]/g, '')
 export const codeSchema = z.string().length(16).regex(new RegExp(`^[${alphabet}]+$`))
-export const slotConfig = z.object({
+export const receiverConfig = z.object({
   slot: z.number().int().min(1).max(3), address: z.string().trim().min(1).max(2048),
-  includeUsers: z.boolean(), enabled: z.boolean(),
+  enabled: z.boolean(),
 }).strict()
+export const slotConfig = receiverConfig.extend({ includeUsers: z.boolean() })
 export const sessionSchema = z.object({ syncId: z.string().uuid(), lease: z.string().uuid() }).strict()
 const digest = z.string().regex(/^[0-9a-f]{64}$/)
-export const grantSchema = z.object({ id: z.string().uuid(), secret: digest, source: digest, receiver: digest, config: slotConfig, schedule: scheduleSchema }).strict()
+const grantSchema = z.object({ id: z.string().uuid(), secret: digest, source: digest, receiver: digest, config: slotConfig, schedule: scheduleSchema,
+  scopeBySource: z.literal(true).optional() }).strict()
 // Pre-release grants had a receiver-defined interval and no source policy.
 // Never upgrade one to unrestricted access. Retire it on the next pairing.
 const legacyGrant = grantSchema.omit({ schedule: true }).extend({ config: slotConfig.extend({ intervalHours: z.number() }) })
 export type Grant = z.infer<typeof grantSchema>
+export type ReceiverConfig = z.infer<typeof receiverConfig>
 export type Config = z.infer<typeof slotConfig>
 export type Context = Pick<FastifyInstance, 'db' | 'config'>
 type Authorization = { id: string; encrypted: string; issuedAt: number; lastUsedAt: number | null }
@@ -49,9 +52,21 @@ export function identity(app: Context) {
   } catch { throw invalid(identityError) }
 }
 function fingerprint(der: Buffer) { return createHash('sha256').update(der).digest('hex') }
+export function maskedFingerprint(value: string) {
+  return digest.safeParse(value).success ? `${value.slice(0, 8)}…${value.slice(-8)}` : '…'
+}
+// Old receivers could select user works themselves. Only admin-only grants
+// can be used without proof that the source explicitly granted this scope.
+export function readGrant(raw: unknown) {
+  if (legacyGrant.safeParse(raw).success) return null
+  const grant = grantSchema.parse(raw)
+  return grant.config.includeUsers && !grant.scopeBySource ? null : grant
+}
+export function sameReceiver(a: ReceiverConfig, b: ReceiverConfig) {
+  return a.slot === b.slot && a.address === b.address && a.enabled === b.enabled
+}
 export function sameConfig(a: Config, b: Config) {
-  return a.slot === b.slot && a.address === b.address && a.includeUsers === b.includeUsers
-    && a.enabled === b.enabled
+  return sameReceiver(a, b) && a.includeUsers === b.includeUsers
 }
 export function pairKey(code: string) {
   return Buffer.from(hkdfSync('sha256', code, protocol, 'one-time pairing', 32))
@@ -60,11 +75,13 @@ export function grantSecret(socket: TLSSocket) {
   return socket.exportKeyingMaterial(32, 'EXPORTER-Pictelier-Sync-2-grant', Buffer.alloc(0)).toString('hex')
 }
 const proofSchema = z.object({ key: z.string().length(60), signature: z.string().length(88) }).strict()
-export const helloSchema = z.object({ config: slotConfig, proof: proofSchema }).strict()
+const helloSchema = z.object({ config: slotConfig, proof: proofSchema }).strict()
+const pairHello = helloSchema.extend({ config: receiverConfig })
 export const answerSchema = z.object({ id: z.string().uuid(), proof: proofSchema, schedule: scheduleSchema }).strict()
+export const pairAnswer = answerSchema.extend({ includeUsers: z.boolean() })
 // TLS exporter binds both signatures to this particular connection. A copied
 // public key or a signature from a previous session is not a login credential.
-export function channelProof(socket: TLSSocket, config: Config, ticket: string) {
+export function channelProof(socket: TLSSocket, config: ReceiverConfig & { includeUsers?: boolean }, ticket: string) {
   const binding = socket.exportKeyingMaterial(32, 'EXPORTER-Pictelier-Sync-2-identity', Buffer.alloc(0)).toString('hex')
   function message(role: 'source' | 'receiver', id?: string, receiver?: string, schedule?: SyncSchedule) {
     return Buffer.from(JSON.stringify([protocol, binding, ticket, role, id, receiver, config.slot,
@@ -87,13 +104,13 @@ export function channelProof(socket: TLSSocket, config: Config, ticket: string) 
 
 export type Ticket = { name: string; key: Buffer; pendingId?: string }
 export function createPairing(app: Context, now = () => performance.now(), wall = () => Date.now()) {
-  let pending: { id: string; key: Buffer; deadline: number; expiry: number; attempts: number; owner: string; schedule: SyncSchedule } | undefined
+  let pending: { id: string; key: Buffer; deadline: number; expiry: number; attempts: number; owner: string; schedule: SyncSchedule; includeUsers: boolean } | undefined
   const issued: number[] = []
   const grants = () => app.db.getAppSetting<Authorization[]>(grantsKey) ?? []
   function unpack(record: Authorization) {
     const raw: unknown = JSON.parse(decryptText(record.encrypted, app.config.appSecret))
-    if (legacyGrant.safeParse(raw).success) return null
-    const grant = grantSchema.parse(raw)
+    const grant = readGrant(raw)
+    if (!grant) return null
     if (grant.id !== record.id) throw invalid(rejected)
     return grant
   }
@@ -101,7 +118,7 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     if (pending && (now() >= pending.deadline || wall() >= pending.expiry)) pending = undefined
     return pending
   }
-  function issue(input: SyncSchedule = defaultSchedule) {
+  function issue(input: SyncSchedule = defaultSchedule, includeUsers = false) {
     const schedule = scheduleSchema.parse(input)
     const owner = identity(app).fingerprint
     while (issued.length && issued[0] <= now() - lifetime) issued.shift()
@@ -109,7 +126,7 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     const code = Array.from({ length: 16 }, () => alphabet[randomInt(alphabet.length)]).join('')
     const key = pairKey(code)
     issued.push(now())
-    pending = { id: randomUUID(), key, deadline: now() + lifetime, expiry: wall() + lifetime, attempts: 5, owner, schedule }
+    pending = { id: randomUUID(), key, deadline: now() + lifetime, expiry: wall() + lifetime, attempts: 5, owner, schedule, includeUsers }
     return { id: pending.id, code, validForMs: lifetime }
   }
   // Reserve attempts at the TLS handshake, not at the HTTP layer. Only a
@@ -130,21 +147,24 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     if (pending && pending.id === item.pendingId && !pending.attempts) pending = undefined
   }
   function authorize(item: Ticket, socket: TLSSocket, body: unknown) {
-    const { config, proof } = helloSchema.parse(body)
+    const hello = item.pendingId ? { ...pairHello.parse(body), pairing: true as const }
+      : { ...helloSchema.parse(body), pairing: false as const }
+    const { config, proof } = hello
     const local = identity(app)
     const channel = channelProof(socket, config, item.name)
     const receiver = channel.verify(proof)
     if (local.fingerprint === receiver) throw invalid('不能与本实例配对')
     const records = grants()
     let grant: Grant
-    if (item.pendingId) {
+    if (hello.pairing) {
       const entry = current()
       if (!entry || entry.id !== item.pendingId || entry.owner !== local.fingerprint) throw invalid(invalidCode)
       const keep = records.filter(record => {
         const old = unpack(record)
         return old && (old.receiver !== receiver || old.config.slot !== config.slot)
       })
-      grant = { id: randomUUID(), config, schedule: entry.schedule, source: local.fingerprint, receiver, secret: grantSecret(socket) }
+      grant = { id: randomUUID(), config: { ...config, includeUsers: entry.includeUsers }, scopeBySource: true,
+        schedule: entry.schedule, source: local.fingerprint, receiver, secret: grantSecret(socket) }
       const encrypted = encryptText(JSON.stringify(grant), app.config.appSecret)
       if (current() !== entry) throw invalid(invalidCode)
       pending = undefined
@@ -154,14 +174,17 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
       const saved = record && unpack(record)
       if (!saved) throw invalid(rejected)
       grant = saved
-      if (grant.source !== local.fingerprint || grant.receiver !== receiver || !sameConfig(grant.config, config)) throw invalid(rejected)
+      if (grant.source !== local.fingerprint || grant.receiver !== receiver || !sameConfig(grant.config, hello.config)) throw invalid(rejected)
     }
-    return { grant, answer: { id: grant.id, schedule: grant.schedule, proof: channel.sign(local, grant.id, receiver, grant.schedule) } }
+    // Sign the granted scope, not the scope-free pairing request.
+    const answerProof = channelProof(socket, grant.config, item.name).sign(local, grant.id, receiver, grant.schedule)
+    return { grant, answer: { id: grant.id, schedule: grant.schedule, proof: answerProof,
+      ...(item.pendingId ? { includeUsers: grant.config.includeUsers } : {}) } }
   }
   function use(grant: Grant) {
     const records = grants(), record = records.find(g => g.id === grant.id)
     const saved = record && unpack(record)
-    if (!record || !saved || saved.secret !== grant.secret || identity(app).fingerprint !== grant.source) throw invalid(rejected)
+    if (!record || !saved || saved.secret !== grant.secret || !sameConfig(saved.config, grant.config) || identity(app).fingerprint !== grant.source) throw invalid(rejected)
     const now = wall()
     if (!allowedAt(saved.schedule, now)) throw new WindowClosed(nextOpening(saved.schedule, now) - now)
     record.lastUsedAt = now
@@ -169,12 +192,13 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
   }
   function list() {
     const local = identity(app).fingerprint, entry = current()
-    return { fingerprint: local, pending: entry ? { id: entry.id, schedule: entry.schedule, remainingMs: Math.max(0, Math.min(entry.deadline - now(), entry.expiry - wall())) } : null,
+    return { fingerprint: maskedFingerprint(local), pending: entry ? { id: entry.id, schedule: entry.schedule, includeUsers: entry.includeUsers,
+      remainingMs: Math.max(0, Math.min(entry.deadline - now(), entry.expiry - wall())) } : null,
       grants: grants().flatMap(record => {
         const grant = unpack(record)
         if (!grant) return []
         const { config, receiver, schedule } = grant
-        return [{ id: record.id, fingerprint: receiver, slot: config.slot, includeUsers: config.includeUsers,
+        return [{ id: record.id, fingerprint: maskedFingerprint(receiver), slot: config.slot, includeUsers: config.includeUsers,
           enabled: config.enabled, schedule, issuedAt: record.issuedAt, lastUsedAt: record.lastUsedAt }]
       }) }
   }

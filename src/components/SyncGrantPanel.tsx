@@ -21,11 +21,13 @@ export function ScheduleSummary({ plan, enabled }: { plan: SyncSchedule; enabled
   </p>
 }
 
+function shortFingerprint(value: string) {
+  // Also mask replies from a server that has not yet been upgraded.
+  return /^[a-f0-9]{8}(?:…|[a-f0-9]{48})[a-f0-9]{8}$/.test(value) ? `${value.slice(0, 8)}…${value.slice(-8)}` : '…'
+}
+
 export function Fingerprint({ label, value }: { label: string; value: string }) {
-  return <details className={`min-w-0 ${muted}`}>
-    <summary className="cursor-pointer py-1">{label} <span className="font-mono">{value.slice(0, 8)}…{value.slice(-8)}</span></summary>
-    <p className="break-all rounded-lg bg-gray-100 p-2 font-mono select-all dark:bg-white/5">{value}</p>
-  </details>
+  return <p className={`min-w-0 py-1 ${muted}`}>{label} <span className="font-mono">{shortFingerprint(value)}</span></p>
 }
 
 export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
@@ -34,6 +36,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
   const [until, setUntil] = useState(0)
   const [seconds, setSeconds] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [includeUsers, setUsers] = useState(false)
   const [mode, setMode] = useState<SyncSchedule['mode']>('daily')
   const [hours, setHours] = useState('24')
   const [days, setDays] = useState('2')
@@ -90,10 +93,10 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         if (id === data?.pending?.id) { setIssued(undefined); setUntil(0) }
         toast(t('已撤销'), 'success')
       } else {
-        const at = Date.now(), result = await issueSyncCode(schedule)
+        const at = Date.now(), result = await issueSyncCode(schedule, includeUsers)
         setUntil(at + result.validForMs)
         setIssued(result)
-        setData(previous => previous && { ...previous, pending: { id: result.id, remainingMs: result.validForMs, schedule } })
+        setData(previous => previous && { ...previous, pending: { id: result.id, remainingMs: result.validForMs, schedule, includeUsers } })
       }
     } catch (err) { toast(err instanceof Error ? t(err.message) : t('操作失败'), 'error') }
     finally { setBusy(false) }
@@ -109,6 +112,13 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
       {data && <Fingerprint label={t('本机指纹')} value={data.fingerprint} />}
     </div>
     {data?.sourceEnabled && <div className="space-y-3 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
+      <div className="flex items-start justify-between gap-3 border-b border-gray-100 pb-3 dark:border-white/10">
+        <div><div className="font-medium">{t('同时同步使用码用户作品')}</div>
+          <p className={includeUsers ? 'mt-1 text-xs leading-5 text-amber-700 dark:text-amber-300' : muted}>{includeUsers
+            ? t('将发送对应使用码、提示词、参考图和生成结果。请只授权可信的接收端。') : t('仅管理员作品')}</p>
+        </div>
+        <Switch checked={includeUsers} onChange={setUsers} label={t('同时同步使用码用户作品')} />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-1"><span className="font-medium">{t('自动同步预设')}</span><span className={muted}>{t('北京时间（UTC+8）')}</span></div>
       <div className="grid grid-cols-3 gap-1 rounded-xl bg-gray-100 p-1 dark:bg-white/[0.06]">
         {(['hours', 'daily', 'days'] as const).map(id => <button key={id} type="button" aria-pressed={mode === id} onClick={() => setMode(id)}
@@ -130,13 +140,14 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         <label className="min-w-0 space-y-1"><span className={muted}>{t('结束时间')}</span><input type="time" className={field} value={end} onChange={e => setEnd(e.target.value)} /></label>
       </div>}
       <p className={muted}>{limited ? t('可跨午夜，不含结束时刻。时段外的手动和自动同步会预约到下次开放。') : t('未限制时段，全天允许同步。')}</p>
-      <p className={muted}>{t('仅对新生成的配对码生效。更改已有授权的时间需重新配对。')}</p>
+      <p className={muted}>{t('范围和时间仅对新生成的配对码生效。更改已有授权需重新配对。')}</p>
       {invalid && <p role="alert" className="text-xs text-red-500">{invalid}</p>}
     </div>}
     {pending && <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/60 p-3 dark:border-blue-400/25 dark:bg-blue-500/10">
       <div className="flex items-center justify-between gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
         {t('一次性配对码')}<span className="tabular-nums">{t('剩余 {0} 秒', seconds)}</span>
       </div>
+      <p className="text-xs font-medium">{t('本码授权：{0}', pending.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品'))}</p>
       <ScheduleSummary plan={pending.schedule} enabled />
       {issued?.id === pending.id ? <>
         <code className="block text-center font-mono text-lg font-semibold tracking-wide select-all sm:text-xl">{issued.code}</code>
@@ -157,7 +168,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         <p className={muted}>{g.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')}</p>
         <p className={muted}>{t('授权时间：{0}', date(g.issuedAt))}<br />{g.lastUsedAt ? t('最近连接：{0}', date(g.lastUsedAt)) : t('尚未连接')}</p>
         <button type="button" className={`${danger} mt-2 w-full`} onClick={() => confirm({ title: t('撤销同步授权'), tone: 'danger', confirmText: t('确认撤销'),
-          message: t('撤销指纹 {0} 的槽位 {1}？手动和定时同步都将停止，已入库的作品不受影响。', g.fingerprint.slice(0, 12), g.slot), action: () => void change(g.id) })}>{t('撤销授权')}</button>
+          message: t('撤销指纹 {0} 的槽位 {1}？手动和定时同步都将停止，已入库的作品不受影响。', shortFingerprint(g.fingerprint), g.slot), action: () => void change(g.id) })}>{t('撤销授权')}</button>
       </div>)}
     </div>
     {error && <p role="alert" className="text-xs text-red-500">{error}</p>}

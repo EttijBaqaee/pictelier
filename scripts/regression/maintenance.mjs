@@ -301,12 +301,13 @@ try {
   assert.equal(identity(app).fingerprint, receiver)
   for (const key of ['instance_sync_slots', 'instance_sync_grants', 'instance_sync_identity']) assert.equal(backupSettingIsPortable(key), false)
   console.log('PASS 16-character alphabet, exact expiry, regeneration, cancellation, attempts and persistent identity')
-  const config = { slot: 1, enabled: true, address: 'https://example.invalid/source', includeUsers: false }
+  const config = { slot: 1, enabled: true, address: 'https://example.invalid/source' }
   const schedule = { ...config, code: codes.issue().code }
   const source = sha('source'), secret = randomBytes(32).toString('hex')
-  const save = (input, at = 0, plan = { mode: 'hours', intervalHours: 1 }) => updateSlot(app, input, async config => ({ config, receiver, source, id: randomUUID(), secret, schedule: plan }), () => at)
+  const short = value => value.slice(0, 8) + '…' + value.slice(-8)
+  const save = (input, at = 0, plan = { mode: 'hours', intervalHours: 1 }) => updateSlot(app, input, async config => ({ config: { ...config, includeUsers: false }, scopeBySource: true, receiver, source, id: randomUUID(), secret, schedule: plan }), () => at)
   const hour = 3600000
-  db.setAppSetting('instance_sync_slots', [{ ...config, credential: 'legacy', nextAt: 0, lastAt: null, result: null }])
+  db.setAppSetting('instance_sync_slots', [{ ...config, includeUsers: false, credential: 'legacy', nextAt: 0, lastAt: null, result: null }])
   retireOldCredentials(app)
   assert.ok(!db.getAppSetting('instance_sync_slots')[0].credential && !slotList(app)[0].paired)
   assert.throws(() => manualInput(app, config), { message: rejected })
@@ -314,7 +315,13 @@ try {
   for (const extra of [{ intervalHours: 1 }, { schedule: { mode: 'hours', intervalHours: 1 } }, { time: '23:00' }, { window: {} }]) await assert.rejects(save({ ...schedule, ...extra }))
   for (const slot of [0, 4]) await assert.rejects(save({ ...schedule, slot }))
   await assert.rejects(save({ ...config, password: 'legacy' }))
-  await save(schedule)
+  const savedSlots = await save(schedule)
+  assert.ok(savedSlots[0].fingerprint === short(source) && !JSON.stringify(savedSlots).includes(source))
+  assert.ok(manualInput(app, config).source === source)
+  for (const includeUsers of [false, true]) {
+    await assert.rejects(save({ ...schedule, includeUsers }))
+    assert.throws(() => manualInput(app, { ...config, includeUsers }))
+  }
   await assert.rejects(save({ ...schedule, slot: 2, address: schedule.address + '/' }))
   for (const slot of [2, 3]) await save({ ...schedule, slot, enabled: false, address: schedule.address + slot })
   assert.equal(slotList(app).length, 3)
@@ -450,7 +457,7 @@ try {
   try {
     const address = await sender.listen({ port: 0, host: '127.0.0.1' })
     const settings = { ...config, address }
-    const connect = async (credential, cfg = settings, start = false) => {
+    const connect = async (credential, cfg = typeof credential === 'string' ? settings : credential.config, start = false) => {
       const signal = AbortSignal.timeout(6000)
       const channel = await connectChannel(app, cfg, credential, signal)
       try {
@@ -458,28 +465,60 @@ try {
         return channel.grant
       } finally { channel.close() }
     }
-    const legacy = { id: randomUUID(), secret, source: identity(sender).fingerprint, receiver, config: { ...settings, intervalHours: 1 } }
+    const legacy = { id: randomUUID(), secret, source: identity(sender).fingerprint, receiver, config: { ...settings, includeUsers: false, intervalHours: 1 } }
     sourceDb.setAppSetting('instance_sync_grants', [{ id: legacy.id, encrypted: encryptText(JSON.stringify(legacy), sender.config.appSecret), issuedAt: zero, lastUsedAt: null }])
     assert.equal(sourcePairing.ticket(legacy.id), null)
     assert.equal(sourcePairing.list().grants.length, 0)
+    for (const includeUsers of [true, false]) {
+      const old = { ...legacy, config: { ...settings, includeUsers }, schedule: limited }
+      sourceDb.setAppSetting('instance_sync_grants', [{ id: old.id, encrypted: encryptText(JSON.stringify(old), sender.config.appSecret), issuedAt: zero, lastUsedAt: null }])
+      db.setAppSetting('instance_sync_slots', [{ ...old.config, version: 2, credential: encryptText(JSON.stringify(old), app.config.appSecret),
+        fingerprint: old.source, nextAt: zero, lastAt: null, result: null }])
+      assert.equal(Boolean(sourcePairing.ticket(old.id)), !includeUsers)
+      assert.equal(slotList(app)[0].paired, !includeUsers)
+      if (includeUsers) {
+        assert.throws(() => manualInput(app, settings), { message: rejected })
+        await runDueSlot(app, async () => assert.fail('retired scope dispatched'), zero)
+        assert.ok(slotList(app)[0].paused)
+      } else await connect(manualInput(app, settings))
+    }
     const issued = sourcePairing.issue(limited)
+    assert.equal(sourcePairing.list().pending.includeUsers, false)
+    await assert.rejects(connect(issued.code, { ...settings, includeUsers: true }), { message: invalidCode })
     const grant = await connect(issued.code)
     assert.deepEqual(grant.schedule, limited)
-    await assert.rejects(connect(grant, settings, true), { message: outsideWindow, waitMs: 9 * hour })
+    assert.equal(grant.config.includeUsers, false)
+    await assert.rejects(connect(grant, grant.config, true), { message: outsideWindow, waitMs: 9 * hour })
     assert.equal(authorizedSessions, 0)
     assert.equal(sourcePairing.list().grants[0].lastUsedAt, null)
     sourceTime += 9 * hour
     const list = sourcePairing.list()
-    assert.ok(grant.receiver === receiver && grant.source === list.fingerprint && list.grants[0].fingerprint === receiver)
+    assert.ok(grant.receiver === receiver && grant.source === identity(sender).fingerprint)
+    assert.ok(list.fingerprint === short(grant.source) && list.grants[0].fingerprint === short(receiver))
+    assert.ok(!JSON.stringify(list).includes(receiver) && !JSON.stringify(list).includes(grant.source))
     assert.ok(!list.pending && !JSON.stringify(list).includes(grant.secret))
     await assert.rejects(connect(issued.code), { message: invalidCode })
     await assert.rejects(connect(grant, { ...settings, includeUsers: true }), { message: rejected })
     await assert.rejects(connect({ ...grant, source: receiver }), { message: rejected })
-    await connect(grant, settings, true)
+    await connect(grant, grant.config, true)
     assert.equal(authorizedSessions, 1)
     assert.ok(sourcePairing.revoke(grant.id))
     await assert.rejects(connect(grant), { message: rejected })
     assert.equal(authorizedSessions, 1)
+    const withUsers = sourcePairing.issue(limited, true)
+    assert.equal(sourcePairing.list().pending.includeUsers, true)
+    const slots = await updateSlot(app, { ...settings, code: withUsers.code }, (cfg, code) => connect(code, cfg), () => sourceTime)
+    assert.ok(slots[0].paired && slots[0].includeUsers && slots[0].fingerprint === list.fingerprint)
+    const approved = manualInput(app, settings)
+    assert.ok(approved.config.includeUsers && sourcePairing.list().grants[0].includeUsers)
+    await connect(approved, approved.config, true)
+    assert.equal(authorizedSessions, 2)
+    assert.ok(createPairing(sender).list().grants[0].includeUsers)
+    const restricted = await connect(sourcePairing.issue(limited).code)
+    assert.equal(restricted.config.includeUsers, false)
+    await assert.rejects(connect(approved), { message: rejected })
+    assert.ok(sourcePairing.revoke(restricted.id))
+    console.log('PASS masked peer views, source-only work scope, legacy grant retirement and explicit re-pairing')
     console.log('PASS real TLS pairing, single use, mutual identity, source scope enforcement, reconnect and revocation')
   } finally {
     await sender.close()

@@ -9,8 +9,8 @@ import type { Socket } from 'node:net'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { transferUrl } from './instanceTransfer.js'
 import { WindowClosed } from './syncSchedule.js'
-import { answerSchema, channelProof, controlType, grantSecret, identity, invalid, invalidCode, marker, pairKey,
-  peer, protocol, rejected, transferType, type Config, type Context, type createPairing, type Grant, type Ticket } from './syncPairing.js'
+import { answerSchema, channelProof, controlType, grantSecret, identity, invalid, invalidCode, marker, pairAnswer, pairKey,
+  peer, protocol, rejected, transferType, type ReceiverConfig, type Context, type createPairing, type Grant, type Ticket } from './syncPairing.js'
 
 const upgrade = 'pictelier-sync-v2'
 const options = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
@@ -144,7 +144,7 @@ export function registerChannel(app: FastifyInstance, pairing: Pairing, requireL
   })
 }
 
-function tunnel(config: Config, signal: AbortSignal) {
+function tunnel(config: ReceiverConfig, signal: AbortSignal) {
   const url = transferUrl(config.address)
   const transport = url.protocol === 'https:' ? https : http
   return new Promise<Socket>((resolve, reject) => {
@@ -198,7 +198,7 @@ function makeClient(socket: tls.TLSSocket, denied: string) {
   return { call, close }
 }
 
-export async function connectChannel(app: Context, config: Config, credential: string | Grant, signal: AbortSignal) {
+export async function connectChannel(app: Context, config: ReceiverConfig, credential: string | Grant, signal: AbortSignal) {
   const local = identity(app)
   const saved = typeof credential !== 'string' ? credential : null
   if (saved && saved.receiver !== local.fingerprint) throw invalid(rejected)
@@ -218,13 +218,20 @@ export async function connectChannel(app: Context, config: Config, credential: s
     const channel = channelProof(socket, config, name)
     client = makeClient(socket, denied)
     const response = await client.call('hello', { config, proof: channel.sign(local) }, limit)
-    const parsed = answerSchema.safeParse(await response.json())
+    const rawAnswer: unknown = await response.json()
+    const parsed = saved ? answerSchema.safeParse(rawAnswer) : pairAnswer.safeParse(rawAnswer)
     if (!parsed.success) throw invalid(denied)
     const { id, proof, schedule } = parsed.data
-    const source = channel.verify(proof, id, local.fingerprint, schedule)
+    let agreed = saved?.config
+    if (!agreed) {
+      if (!('includeUsers' in parsed.data) || typeof parsed.data.includeUsers !== 'boolean') throw invalid(denied)
+      agreed = { ...config, includeUsers: parsed.data.includeUsers }
+    }
+    const source = channelProof(socket, agreed, name).verify(proof, id, local.fingerprint, schedule)
     if (source === local.fingerprint || (saved && (id !== saved.id || source !== saved.source))) throw invalid(rejected)
     if (saved && JSON.stringify(saved.schedule) !== JSON.stringify(schedule)) throw invalid(rejected)
-    return { ...client, grant: saved ?? { id, secret: grantSecret(socket), receiver: local.fingerprint, source, config, schedule } }
+    const grant: Grant = saved ?? { id, secret: grantSecret(socket), receiver: local.fingerprint, source, config: agreed, schedule, scopeBySource: true }
+    return { ...client, grant }
   } catch (error) {
     client?.close()
     raw.destroy()
