@@ -54,6 +54,7 @@ export class Submission {
     const { app, id } = this
     const fingerprint = crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex')
     const result = app.db.sqlite.transaction(() => {
+      if (getBackupJobState(app).active) throw error(503, '服务器维护中，暂不接收新任务')
       if (key) {
         const previous = app.db.sqlite.prepare('SELECT task_id, fingerprint FROM task_submissions WHERE owner = ? AND submission_id = ?')
           .get(owner, key) as { task_id: string; fingerprint: string } | undefined
@@ -62,7 +63,7 @@ export class Submission {
           return previous.task_id
         }
       }
-      if (paused(app) || getBackupJobState(app).active) throw error(503, '服务器维护中，暂不接收新任务')
+      if (paused(app)) throw error(503, '服务器维护中，暂不接收新任务')
       create()
       if (key) app.db.sqlite.prepare('INSERT INTO task_submissions(owner,submission_id,fingerprint,task_id) VALUES (?,?,?,?)')
         .run(owner, key, fingerprint, id)

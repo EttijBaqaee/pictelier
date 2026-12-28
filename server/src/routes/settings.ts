@@ -1,29 +1,31 @@
 import { usageBalance } from '../lib/usageBalance.js'
+import { iterateUsageOutputs, readBackupTasks, summarizeUsageOutputs, taskOrigins, type UsageOutput } from '../lib/archiveData.js'
+import { planArchive, writeArchive } from '../lib/archiveWriter.js'
+import { commitRestoredMedia, extractMedia, groupBackupParts, MediaRollbackError } from '../lib/restoreMedia.js'
+import { receiving } from '../lib/submissions.js'
 import { isVideoApi, PROVIDER_MODES, type ProviderApiMode } from '../lib/providerModes.js'
 import { registerOperations } from './operations.js'
 import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCodeName.js'
 import { REFERENCE_IMAGE_MODES, normalizeReferenceImageMode } from '../lib/referenceImageMode.js'
 import { normalizeImageExtensions } from "../lib/imageCapabilities.js"
 import { deduplicateStoredInputImages } from '../lib/inputImageStorage.js'
+import { stageDelta, type DeltaTransfer } from '../lib/instanceTransfer.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { finished, pipeline } from 'node:stream/promises'
+import { pipeline } from 'node:stream/promises'
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
-import { Zip, ZipDeflate, ZipPassThrough } from 'fflate'
 import type { CentralDirectory } from 'unzipper'
 import unzipper from 'unzipper'
 import { z } from 'zod'
 import {
-  createSession,
   createPlainUsageCode,
   getAllowedProviderProfileIds,
   getSessionToken,
   hashSecret,
   requireAdmin,
   requireAuth,
-  setSessionCookie,
 } from '../lib/auth.js'
 import { normalizeMaxReferenceImages } from '../lib/maxReferenceImages.js'
 import { decryptText, encryptText, maskSecret } from '../lib/crypto.js'
@@ -31,7 +33,14 @@ import {
   appendManagementOperationLog,
   getBackupJobState,
   getDefaultBackupJobState,
-  getMaintenanceMessage,
+  backupSettingIsPortable,
+  DiscardCleanupError,
+  DiscardSync,
+  backupSignal,
+  sealBackup,
+  requestBackupStop,
+  withBackupLock,
+  waitForBackupBoundary,
   getUsageCodeMediaExportState,
   listManagementOperationLogs,
   patchBackupJobState,
@@ -41,6 +50,7 @@ import {
 } from '../lib/maintenance.js'
 import type {
   AppSettingRecord,
+  TaskReceipt,
   ProviderProfileRecord,
   TaskEventRowRecord,
   UsageCodeActivityRecord,
@@ -54,6 +64,10 @@ import { validateProxyUrl } from '../lib/upstreamFetch.js'
 import { assertPublicReferenceSettings, isPublicReferenceVerified, normalizePublicReferenceBaseUrl } from '../lib/publicReferenceImages.js'
 import { fetchWaveSpeedBalance } from '../lib/wavespeedApi.js'
 import { fetchKieBalance } from '../lib/kieApi.js'
+import { hashFile } from '../lib/videoApi.js'
+import { planIncremental, reuseVerifiedFile } from '../lib/incrementalBackup.js'
+import { commitMergedMedia, planMerge, portableMetadata, portableParams } from '../lib/mergeBackup.js'
+import { registerInstanceSync } from './instanceSync.js'
 import { fetchVeniceBalance } from '../lib/imageApi.js'
 
 type UsageCodeEventCategory =
@@ -373,6 +387,7 @@ const fullBackupUsageCodeSchema = z.object({
 
 const fullBackupTaskSchema = z.object({
   id: z.string().min(1),
+  origin: z.object({ sourceId: z.string().uuid(), originalId: z.string().min(1) }).strict().optional(),
   prompt: z.string(),
   taskType: z.enum(['image', 'video']),
   status: z.string().min(1),
@@ -441,6 +456,7 @@ const fullBackupUsageCodeActivitySchema = z.object({
 })
 
 const fullBackupManifestSchema = z.object({
+  sourceId: z.string().uuid().optional(),
   kind: z.literal('admin_full_backup'),
   version: z.literal(2),
   exportedAt: z.string().min(1),
@@ -450,9 +466,26 @@ const fullBackupManifestSchema = z.object({
   tasks: z.array(fullBackupTaskSchema),
   taskImages: z.array(fullBackupTaskImageSchema),
   taskEvents: z.array(fullBackupTaskEventSchema),
+  taskReceipts: z.array(z.object({
+    taskId: z.string().min(1),
+    submissionId: z.string().regex(/^[\w.:-]{8,128}$/),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  })).optional(),
   usageQuotaEvents: z.array(fullBackupUsageQuotaEventSchema),
   usageCodeActivityLogs: z.array(fullBackupUsageCodeActivitySchema),
 })
+
+// Peer transfers deliberately use a distinct, strict schema. No provider,
+// application setting, session, upstream response or free-form log is valid.
+const syncManifestSchema = z.object({
+  kind: z.literal('pictelier_sync_content'), version: z.literal(1), sourceId: z.string().uuid(),
+  includeUsers: z.boolean(),
+  tasks: z.array(fullBackupTaskSchema.omit({ providerProfileId: true, providerProfileModel: true, upstreamRequestId: true,
+    upstreamUsageJson: true, errorMessage: true, reservedImageCredits: true }).strict()),
+  usageCodes: z.array(fullBackupUsageCodeSchema.omit({ allowedProviderProfileIds: true, isEnabled: true,
+    providerImageQuotas: true, providerVideoQuotas: true, providerUsedImageCredits: true, providerUsedVideoCredits: true }).strict()),
+  taskImages: z.array(fullBackupTaskImageSchema.strict()),
+}).strict()
 
 const splitBackupIndexPartSchema = z.object({
   name: z.string().min(1),
@@ -468,6 +501,18 @@ const splitBackupIndexFileSchema = z.object({
   sha256: z.string().min(1),
 })
 
+const protectedManifestSchema = z.object({ kind: z.literal('pictelier_encrypted_manifest'), version: z.literal(1), ciphertext: z.string().min(1) })
+
+function openManifest(raw: unknown, secret: string) {
+  const envelope = protectedManifestSchema.safeParse(raw)
+  if (!envelope.success) return raw
+  try {
+    return JSON.parse(decryptText(envelope.data.ciphertext, secret)) as unknown
+  } catch {
+    throw Object.assign(new Error('无法解密备份，请检查来源实例的 APP_SECRET 和文件完整性'), { statusCode: 400 })
+  }
+}
+
 const splitBackupIndexSchema = z.object({
   kind: z.literal('admin_split_backup_index'),
   version: z.literal(1),
@@ -475,7 +520,8 @@ const splitBackupIndexSchema = z.object({
   exportedAt: z.string().min(1),
   totalBytes: z.number().int().nonnegative(),
   totalFiles: z.number().int().nonnegative(),
-  manifest: fullBackupManifestSchema,
+  manifest: z.union([protectedManifestSchema, fullBackupManifestSchema]),
+  incremental: z.boolean().optional(),
   parts: z.array(splitBackupIndexPartSchema).min(1),
   files: z.array(splitBackupIndexFileSchema),
 })
@@ -656,10 +702,10 @@ const usageCodeEventQuerySchema = z.object({
   taskId: z.string().trim().nullable().optional(),
 })
 
-const RESTORED_ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 const serverBackupImportSchema = z.object({
   archivePath: z.string().min(1),
+  sourceSecret: z.string().max(4096).optional(),
 })
 
 const usageCodeMediaExportDownloadCompleteSchema = z.object({
@@ -1085,7 +1131,7 @@ async function listBackupImportCandidates(rootDir: string): Promise<BackupImport
 
   const singleCandidates: BackupImportCandidate[] = artifacts
     .filter((artifact) => path.extname(artifact.absolutePath).toLowerCase() === '.zip')
-    .filter((artifact) => !splitPartPaths.has(path.resolve(artifact.absolutePath)))
+    .filter((artifact) => !splitPartPaths.has(path.resolve(artifact.absolutePath)) && !/^pictelier-full-backup-\d+\.part-\d+\.zip$/.test(path.basename(artifact.absolutePath)))
     .map((artifact) => ({
       kind: 'single' as const,
       filePath: artifact.absolutePath,
@@ -1430,58 +1476,6 @@ function dataUrlToBytes(dataUrl: string) {
   }
 }
 
-function getUsageMediaArchiveEntries(
-  app: Parameters<FastifyPluginAsync>[0],
-  usageCodeIds: string[],
-) {
-  const tasks = app.db.listTasksForUsageCodes(usageCodeIds, 5000)
-  const seenImageIds = new Set<string>()
-  const entries: Array<{
-    imageId: string
-    taskId: string
-    prompt: string
-    kind: 'input' | 'mask' | 'output' | 'thumb' | 'video_input' | 'video_output'
-    filePath: string
-    mimeType: string
-    bytes: number
-  }> = []
-
-  for (const task of tasks) {
-    const images = app.db.listTaskImages(task.id)
-    for (const image of images) {
-      if (image.kind !== 'output' && image.kind !== 'video_output') continue
-      if (seenImageIds.has(image.id)) continue
-      seenImageIds.add(image.id)
-      entries.push({
-        imageId: image.id,
-        taskId: task.id,
-        prompt: task.prompt,
-        kind: image.kind,
-        filePath: image.filePath,
-        mimeType: image.mimeType,
-        bytes: image.bytes,
-      })
-    }
-  }
-
-  return entries
-}
-
-function summarizeUsageMediaEntries(entries: Array<{
-  kind: 'input' | 'mask' | 'output' | 'thumb' | 'video_input' | 'video_output'
-  bytes: number
-}>) {
-  return entries.reduce(
-    (summary, entry) => {
-      if (entry.kind === 'output') summary.imageCount += 1
-      if (entry.kind === 'video_output') summary.videoCount += 1
-      summary.totalBytes += entry.bytes
-      return summary
-    },
-    { imageCount: 0, videoCount: 0, totalBytes: 0 },
-  )
-}
-
 function getUsageCodeMediaExportBaseDir(app: Parameters<FastifyPluginAsync>[0]) {
   return path.join(app.config.backupsDir, 'usage-code-media-exports')
 }
@@ -1502,36 +1496,41 @@ function getUsageCodeMediaDownloadOwner(request: FastifyRequest) {
   return getSessionToken(request) ?? `ip:${request.ip}`
 }
 
-function buildUsageMediaArchiveEntries(entries: ReturnType<typeof getUsageMediaArchiveEntries>) {
+function buildUsageMediaArchiveEntries(entries: Iterable<UsageOutput>) {
   const folderCount = new Map<string, number>()
-  const taskFolderMap = new Map<string, string>()
-  const taskFileCount = new Map<string, Map<string, number>>()
-  const archiveEntries: Array<{ sourceFilePath: string; archivePath: string; bytes: number }> = []
+  const folderFileCount = new Map<string, number>()
+  const summary = { imageCount: 0, videoCount: 0, totalBytes: 0 }
+  const archiveEntries: Array<{ filePath: string; archivePath: string; bytes: number }> = []
+  let previousTaskId: string | undefined
+  let folderName = ''
 
   for (const entry of entries) {
-    let folderName = taskFolderMap.get(entry.taskId)
-    if (!folderName) {
+    if (entry.kind === 'output') summary.imageCount++
+    else summary.videoCount++
+    summary.totalBytes += entry.bytes
+    if (previousTaskId !== entry.taskId) {
+      previousTaskId = entry.taskId
+      folderFileCount.clear()
       const folderBaseName = `任务-${shortenPromptForArchive(entry.prompt)}`
-      const nextFolderIndex = (folderCount.get(folderBaseName) ?? 0) + 1
+      let nextFolderIndex = (folderCount.get(folderBaseName) ?? 0) + 1
+      while (nextFolderIndex > 1 && folderCount.has(`${folderBaseName}-${nextFolderIndex}`)) nextFolderIndex++
       folderCount.set(folderBaseName, nextFolderIndex)
       folderName = nextFolderIndex > 1 ? `${folderBaseName}-${nextFolderIndex}` : folderBaseName
-      taskFolderMap.set(entry.taskId, folderName)
+      if (nextFolderIndex > 1) folderCount.set(folderName, 1)
     }
 
     const fileBaseName = buildUsageMediaArchiveFileName(entry, 1)
-    const folderFileCount = taskFileCount.get(entry.taskId) ?? new Map<string, number>()
     const nextFileIndex = (folderFileCount.get(fileBaseName) ?? 0) + 1
     folderFileCount.set(fileBaseName, nextFileIndex)
-    taskFileCount.set(entry.taskId, folderFileCount)
 
     archiveEntries.push({
-      sourceFilePath: entry.filePath,
+      filePath: entry.filePath,
       archivePath: `${folderName}/${buildUsageMediaArchiveFileName(entry, nextFileIndex)}`,
       bytes: entry.bytes,
     })
   }
 
-  return archiveEntries
+  return { archiveEntries, summary }
 }
 
 function resolveUsageCodeMediaExportPath(app: Parameters<FastifyPluginAsync>[0], filePath: string) {
@@ -1608,6 +1607,7 @@ type LegacyImportPayload = {
 }
 
 type ParsedAdminBackupPayload = {
+  taskReceipts?: TaskReceipt[]
   providerProfiles: ProviderProfileRecord[]
   appSettings: AppSettingRecord[]
   usageCodes: UsageCodeRawRecord[]
@@ -1652,10 +1652,11 @@ type ParsedAdminBackupPayload = {
 }
 
 type ParsedAdminBackupImport = {
+  relayed?: Map<string, { sourceId: string; originalId: string }>
+  sourceId?: string
   kind: 'full' | 'legacy'
   archivePath: string | null
   payload: ParsedAdminBackupPayload
-  tempDir: string | null
   mediaStats: {
     totalFiles: number
     totalBytes: number
@@ -1668,8 +1669,8 @@ type ParsedAdminBackupImport = {
       currentFilePath: string | null
       message?: string
     }) => void,
+    paths?: Map<string, string>,
   ) => Promise<void>
-  cleanupPaths: string[]
 }
 
 type BackupImportCandidate =
@@ -1704,6 +1705,32 @@ async function sleep(ms: number) {
 
 const MAX_BACKUP_PART_BYTES = 3_500_000_000
 const MAX_USAGE_CODE_MEDIA_EXPORT_PART_BYTES = 512 * 1024 * 1024
+
+function getBackupSourceId(app: Parameters<FastifyPluginAsync>[0]) {
+  const existing = app.db.getAppSetting<string>('backup_source_id')
+  if (existing) return existing
+  const id = crypto.randomUUID()
+  app.db.setAppSetting('backup_source_id', id)
+  return id
+}
+
+function buildSyncContent(app: Parameters<FastifyPluginAsync>[0], includeUsers: boolean) {
+  const { tasks, taskImages } = readBackupTasks(app.db, includeUsers ? 'with_users' : 'admin')
+  const owners = new Set(tasks.map(t => t.ownerUsageCodeId).filter(Boolean))
+  return {
+    kind: 'pictelier_sync_content', version: 1, sourceId: getBackupSourceId(app), includeUsers,
+    tasks: tasks.map(t => ({ id: t.id, origin: t.origin, taskType: t.taskType, prompt: t.prompt, status: t.status,
+      progressPercent: t.progressPercent, currentStep: t.status, paramsJson: portableParams(t.paramsJson),
+      ownerKind: t.ownerKind, ownerUsageCodeId: t.ownerUsageCodeId, createdAt: t.createdAt, updatedAt: t.updatedAt,
+      finishedAt: t.finishedAt, isArchived: t.isArchived, isFavorite: t.isFavorite })),
+    taskImages: taskImages.map(i => ({ ...i, metadataJson: portableMetadata(i.metadataJson) })),
+    usageCodes: (includeUsers ? app.db.listUsageCodes() : []).filter(c => owners.has(c.id)).map(c => ({ id: c.id, name: c.name, userTier: c.userTier,
+      code: c.codeEncrypted ? decryptText(c.codeEncrypted, app.config.appSecret) : '',
+      imageQuota: c.imageQuota, videoQuota: c.videoQuota, usedImageCredits: c.usedImageCredits, usedVideoCredits: c.usedVideoCredits,
+      outputImageCount: c.outputImageCount, outputVideoCount: c.outputVideoCount, createdAt: c.createdAt,
+      updatedAt: c.updatedAt, lastUsedAt: c.lastUsedAt })),
+  }
+}
 
 function buildFullBackupManifest(app: Parameters<FastifyPluginAsync>[0]) {
   const providerProfiles = app.db.listProviderProfiles().map((profile) => ({
@@ -1746,7 +1773,7 @@ function buildFullBackupManifest(app: Parameters<FastifyPluginAsync>[0]) {
     createdAt: profile.createdAt,
     updatedAt: profile.updatedAt,
   }))
-  const appSettings = app.db.listAppSettings().map((setting) => ({
+  const appSettings = app.db.listAppSettings().filter(setting => backupSettingIsPortable(setting.key)).map((setting) => ({
     key: setting.key,
     value: JSON.parse(setting.valueJson),
     updatedAt: setting.updatedAt,
@@ -1772,42 +1799,7 @@ function buildFullBackupManifest(app: Parameters<FastifyPluginAsync>[0]) {
     updatedAt: code.updatedAt,
     lastUsedAt: code.lastUsedAt,
   }))
-  const tasks = app.db.listTasks(100000).map((task) => ({
-    id: task.id,
-    prompt: task.prompt,
-    taskType: task.taskType,
-    status: task.status,
-    progressPercent: task.progressPercent,
-    currentStep: task.currentStep,
-    paramsJson: task.paramsJson,
-    errorMessage: task.errorMessage,
-    providerProfileId: task.providerProfileId,
-    providerProfileModel: task.providerProfileModel,
-    upstreamRequestId: task.upstreamRequestId,
-    upstreamUsageJson: task.upstreamUsageJson,
-    ownerUsageCodeId: task.ownerUsageCodeId,
-    ownerKind: task.ownerKind,
-    reservedImageCredits: task.reservedImageCredits,
-    createdAt: task.createdAt,
-    updatedAt: task.updatedAt,
-    finishedAt: task.finishedAt,
-    isFavorite: Boolean(task.isFavorite),
-    isArchived: Boolean(task.isArchived),
-  }))
-  const taskImages = tasks.flatMap((task) => app.db.listTaskImages(task.id).map((image) => ({
-    id: image.id,
-    taskId: image.taskId,
-    kind: image.kind,
-    filePath: image.filePath,
-    mimeType: image.mimeType,
-    width: image.width,
-    height: image.height,
-    bytes: image.bytes,
-    sha256: image.sha256,
-    metadataJson: image.metadataJson,
-    sortOrder: image.sortOrder,
-    createdAt: image.createdAt,
-  })))
+  const { tasks, taskImages, taskReceipts } = readBackupTasks(app.db)
   const taskEvents = app.db.listAllTaskEvents()
   const usageQuotaEvents = app.db.listAllUsageQuotaEvents()
   const usageCodeActivityLogs = app.db.listAllUsageCodeActivityLogs()
@@ -1822,6 +1814,7 @@ function buildFullBackupManifest(app: Parameters<FastifyPluginAsync>[0]) {
     tasks,
     taskImages,
     taskEvents,
+    taskReceipts,
     usageQuotaEvents,
     usageCodeActivityLogs,
   }
@@ -2105,278 +2098,6 @@ async function runRemoteResetJob(
   }
 }
 
-function toUint8Array(chunk: Buffer | Uint8Array | string) {
-  if (typeof chunk === 'string') {
-    return new TextEncoder().encode(chunk)
-  }
-  return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-}
-
-async function writeFullBackupArchiveToFile(
-  outputPath: string,
-  input: {
-    manifestJson?: string | null
-    taskImages: Array<{ filePath: string; bytes: number }>
-    mediaDir: string
-  },
-  options: {
-    onProgress?: (input: { processedFiles: number; processedBytes: number; totalFiles: number; totalBytes: number }) => Promise<void> | void
-  } = {},
-) {
-  const output = createWriteStream(outputPath)
-  const zip = new Zip()
-  const hash = crypto.createHash('sha256')
-  const pendingWriteLimitBytes = 8 * 1024 * 1024
-  const manifestBytes = input.manifestJson ? Buffer.byteLength(input.manifestJson, 'utf-8') : 0
-  const totalFiles = input.taskImages.length + (input.manifestJson ? 1 : 0)
-  const totalBytes = input.taskImages.reduce((sum, image) => sum + image.bytes, manifestBytes)
-  let pendingWriteBytes = 0
-  let writeChain = Promise.resolve()
-  let zipClosed = false
-  let processedFiles = 0
-  let processedBytes = 0
-
-  const reportProgress = async () => {
-    await options.onProgress?.({
-      processedFiles,
-      processedBytes,
-      totalFiles,
-      totalBytes,
-    })
-  }
-
-  const writeChunk = (chunk: Uint8Array) => new Promise<void>((resolve, reject) => {
-    const buffer = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-    hash.update(buffer)
-    pendingWriteBytes += buffer.byteLength
-    output.write(buffer, (error) => {
-      pendingWriteBytes -= buffer.byteLength
-      if (error) {
-        reject(error)
-        return
-      }
-      resolve()
-    })
-  })
-
-  const closeOutput = () => new Promise<void>((resolve, reject) => {
-    if (zipClosed) {
-      resolve()
-      return
-    }
-    zipClosed = true
-    output.end((error?: Error | null) => {
-      if (error) {
-        reject(error)
-        return
-      }
-      resolve()
-    })
-  })
-
-  const zipFinished = new Promise<void>((resolve, reject) => {
-    output.once('error', reject)
-    zip.ondata = (error, chunk, final) => {
-      if (error) {
-        reject(error)
-        return
-      }
-
-      writeChain = writeChain
-        .then(() => writeChunk(chunk))
-        .then(async () => {
-          if (final) {
-            await closeOutput()
-          }
-        })
-        .catch(reject)
-    }
-
-    writeChain
-      .then(() => finished(output))
-      .then(() => resolve())
-      .catch(reject)
-  })
-
-  if (input.manifestJson) {
-    const manifestEntry = new ZipDeflate('manifest.json', { level: 6 })
-    zip.add(manifestEntry)
-    manifestEntry.push(toUint8Array(input.manifestJson), true)
-    processedFiles += 1
-    processedBytes += manifestBytes
-    await reportProgress()
-  }
-
-  for (const image of input.taskImages) {
-    const absolutePath = path.join(input.mediaDir, image.filePath)
-    const fileEntry = new ZipPassThrough(image.filePath)
-    zip.add(fileEntry)
-
-    let previousChunk: Buffer | null = null
-    for await (const chunk of createReadStream(absolutePath)) {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      if (previousChunk) {
-        fileEntry.push(toUint8Array(previousChunk), false)
-        processedBytes += previousChunk.byteLength
-        await reportProgress()
-        if (pendingWriteBytes >= pendingWriteLimitBytes) {
-          await writeChain
-        }
-      }
-      previousChunk = buffer
-    }
-
-    fileEntry.push(toUint8Array(previousChunk ?? Buffer.alloc(0)), true)
-    processedBytes += previousChunk?.byteLength ?? 0
-    processedFiles += 1
-    await reportProgress()
-    if (pendingWriteBytes >= pendingWriteLimitBytes) {
-      await writeChain
-    }
-  }
-
-  zip.end()
-  await zipFinished
-  const stat = await fs.stat(outputPath)
-  return {
-    bytes: stat.size,
-    sha256: hash.digest('hex'),
-  }
-}
-
-async function writeUsageMediaArchiveToFile(
-  outputPath: string,
-  input: {
-    textFiles?: Array<{ name: string; content: string }>
-    files: Array<{ sourceFilePath: string; archivePath: string; bytes: number }>
-    mediaDir: string
-  },
-  options: {
-    onProgress?: (input: { processedFiles: number; processedBytes: number; totalFiles: number; totalBytes: number }) => Promise<void> | void
-  } = {},
-) {
-  const output = createWriteStream(outputPath)
-  const zip = new Zip()
-  const hash = crypto.createHash('sha256')
-  const pendingWriteLimitBytes = 8 * 1024 * 1024
-  const textFiles = input.textFiles ?? []
-  const textFileBytes = textFiles.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf-8'), 0)
-  const totalFiles = input.files.length + textFiles.length
-  const totalBytes = input.files.reduce((sum, file) => sum + file.bytes, textFileBytes)
-  let pendingWriteBytes = 0
-  let writeChain = Promise.resolve()
-  let zipClosed = false
-  let processedFiles = 0
-  let processedBytes = 0
-
-  const reportProgress = async () => {
-    await options.onProgress?.({
-      processedFiles,
-      processedBytes,
-      totalFiles,
-      totalBytes,
-    })
-  }
-
-  const writeChunk = (chunk: Uint8Array) => new Promise<void>((resolve, reject) => {
-    const buffer = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-    hash.update(buffer)
-    pendingWriteBytes += buffer.byteLength
-    output.write(buffer, (error) => {
-      pendingWriteBytes -= buffer.byteLength
-      if (error) {
-        reject(error)
-        return
-      }
-      resolve()
-    })
-  })
-
-  const closeOutput = () => new Promise<void>((resolve, reject) => {
-    if (zipClosed) {
-      resolve()
-      return
-    }
-    zipClosed = true
-    output.end((error?: Error | null) => {
-      if (error) {
-        reject(error)
-        return
-      }
-      resolve()
-    })
-  })
-
-  const zipFinished = new Promise<void>((resolve, reject) => {
-    output.once('error', reject)
-    zip.ondata = (error, chunk, final) => {
-      if (error) {
-        reject(error)
-        return
-      }
-
-      writeChain = writeChain
-        .then(() => writeChunk(chunk))
-        .then(async () => {
-          if (final) {
-            await closeOutput()
-          }
-        })
-        .catch(reject)
-    }
-
-    writeChain
-      .then(() => finished(output))
-      .then(() => resolve())
-      .catch(reject)
-  })
-
-  for (const textFile of textFiles) {
-    const entry = new ZipDeflate(textFile.name, { level: 6 })
-    zip.add(entry)
-    entry.push(toUint8Array(textFile.content), true)
-    processedFiles += 1
-    processedBytes += Buffer.byteLength(textFile.content, 'utf-8')
-    await reportProgress()
-  }
-
-  for (const file of input.files) {
-    const absolutePath = path.join(input.mediaDir, file.sourceFilePath)
-    const fileEntry = new ZipPassThrough(file.archivePath)
-    zip.add(fileEntry)
-
-    let previousChunk: Buffer | null = null
-    for await (const chunk of createReadStream(absolutePath)) {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      if (previousChunk) {
-        fileEntry.push(toUint8Array(previousChunk), false)
-        processedBytes += previousChunk.byteLength
-        await reportProgress()
-        if (pendingWriteBytes >= pendingWriteLimitBytes) {
-          await writeChain
-        }
-      }
-      previousChunk = buffer
-    }
-
-    fileEntry.push(toUint8Array(previousChunk ?? Buffer.alloc(0)), true)
-    processedBytes += previousChunk?.byteLength ?? 0
-    processedFiles += 1
-    await reportProgress()
-    if (pendingWriteBytes >= pendingWriteLimitBytes) {
-      await writeChain
-    }
-  }
-
-  zip.end()
-  await zipFinished
-  const stat = await fs.stat(outputPath)
-  return {
-    bytes: stat.size,
-    sha256: hash.digest('hex'),
-  }
-}
-
 function getBackupProgressPercent(input: {
   phase: 'preparing' | 'running' | 'completed' | 'failed'
   processedBytes?: number
@@ -2389,105 +2110,6 @@ function getBackupProgressPercent(input: {
   const processedBytes = Math.max(0, input.processedBytes ?? 0)
   if (totalBytes <= 0) return 10
   return Math.max(10, Math.min(99, Math.floor((processedBytes / totalBytes) * 100)))
-}
-
-function buildSplitBackupPlan(manifest: ReturnType<typeof buildFullBackupManifest>, backupId: string) {
-  const manifestJson = JSON.stringify(manifest, null, 2)
-  const totalBytes = manifest.taskImages.reduce((sum, image) => sum + image.bytes, Buffer.byteLength(manifestJson, 'utf-8'))
-  if (totalBytes <= MAX_BACKUP_PART_BYTES) return null
-
-  const parts: Array<{
-    name: string
-    taskImages: Array<(typeof manifest.taskImages)[number]>
-    estimatedBytes: number
-  }> = []
-
-  let currentImages: Array<(typeof manifest.taskImages)[number]> = []
-  let currentBytes = Buffer.byteLength(manifestJson, 'utf-8')
-
-  for (const image of manifest.taskImages) {
-    const willOverflow = currentImages.length > 0 && currentBytes + image.bytes > MAX_BACKUP_PART_BYTES
-    if (willOverflow) {
-      parts.push({
-        name: `${backupId}.part-${String(parts.length + 1).padStart(3, '0')}.zip`,
-        taskImages: currentImages,
-        estimatedBytes: currentBytes,
-      })
-      currentImages = []
-      currentBytes = 0
-    }
-    currentImages.push(image)
-    currentBytes += image.bytes
-  }
-
-  if (currentImages.length > 0) {
-    parts.push({
-      name: `${backupId}.part-${String(parts.length + 1).padStart(3, '0')}.zip`,
-      taskImages: currentImages,
-      estimatedBytes: currentBytes,
-    })
-  }
-
-  return {
-    backupId,
-    manifestJson,
-    totalBytes,
-    totalFiles: manifest.taskImages.length + 1,
-    parts,
-  }
-}
-
-function buildUsageMediaSplitPlan(
-  files: Array<{ sourceFilePath: string; archivePath: string; bytes: number }>,
-  textFiles: Array<{ name: string; content: string }>,
-  exportId: string,
-) {
-  const textFileBytes = textFiles.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf-8'), 0)
-  const totalBytes = files.reduce((sum, file) => sum + file.bytes, textFileBytes)
-  if (totalBytes <= MAX_USAGE_CODE_MEDIA_EXPORT_PART_BYTES) return null
-
-  const parts: Array<{
-    name: string
-    files: typeof files
-    estimatedBytes: number
-    textFiles: Array<{ name: string; content: string }>
-  }> = []
-
-  let currentFiles: typeof files = []
-  let currentBytes = textFileBytes
-
-  for (const file of files) {
-    const willOverflow = currentFiles.length > 0 && currentBytes + file.bytes > MAX_USAGE_CODE_MEDIA_EXPORT_PART_BYTES
-    if (willOverflow) {
-      parts.push({
-        name: `${exportId}.part-${String(parts.length + 1).padStart(3, '0')}.zip`,
-        files: currentFiles,
-        estimatedBytes: currentBytes,
-        textFiles: parts.length === 0 ? textFiles : [],
-      })
-      currentFiles = []
-      currentBytes = 0
-    }
-
-    currentFiles.push(file)
-    currentBytes += file.bytes
-  }
-
-  if (currentFiles.length > 0 || textFiles.length > 0) {
-    parts.push({
-      name: `${exportId}.part-${String(parts.length + 1).padStart(3, '0')}.zip`,
-      files: currentFiles,
-      estimatedBytes: currentBytes,
-      textFiles: parts.length === 0 ? textFiles : [],
-    })
-  }
-
-  return {
-    exportId,
-    totalBytes,
-    totalFiles: files.length + textFiles.length,
-    parts,
-  }
 }
 
 async function removeUsageCodeMediaExportDir(app: Parameters<FastifyPluginAsync>[0], usageCodeIds: string[]) {
@@ -2584,17 +2206,13 @@ async function runUsageCodeMediaExportJob(
   usageCodeIds: string[],
 ) {
   const startedAt = new Date().toISOString()
-  const entries = getUsageMediaArchiveEntries(app, usageCodeIds)
-  const summary = summarizeUsageMediaEntries(entries)
-  const archiveEntries = buildUsageMediaArchiveEntries(entries)
+  const { archiveEntries, summary } = buildUsageMediaArchiveEntries(iterateUsageOutputs(app.db, usageCodeIds))
   const textFiles = archiveEntries.length ? [] : [{ name: 'README.txt', content: '当前使用码下没有可导出的图片或视频文件。' }]
   const exportId = `usage-code-media-${Date.now()}`
   const exportDir = getUsageCodeMediaExportDir(app, usageCodeIds)
-  const splitPlan = buildUsageMediaSplitPlan(archiveEntries, textFiles, exportId)
+  const { splitPlan, totalBytes, totalFiles } = planArchive(exportId, archiveEntries, textFiles, MAX_USAGE_CODE_MEDIA_EXPORT_PART_BYTES)
   const filename = splitPlan ? `${exportId}.index.json` : `${exportId}.zip`
   const filePath = path.join(exportDir, filename)
-  const totalBytes = splitPlan?.totalBytes ?? summary.totalBytes + textFiles.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf-8'), 0)
-  const totalFiles = splitPlan?.totalFiles ?? archiveEntries.length + textFiles.length
   let lastProgressUpdatedAt = 0
 
   setUsageCodeMediaExportState(app, usageCodeIds, {
@@ -2627,24 +2245,14 @@ async function runUsageCodeMediaExportJob(
       for (let index = 0; index < splitPlan.parts.length; index += 1) {
         const part = splitPlan.parts[index]
         const partPath = path.join(exportDir, part.name)
-        const partResult = await writeUsageMediaArchiveToFile(partPath, {
+        const partResult = await writeArchive(partPath, {
           textFiles: part.textFiles,
           files: part.files,
           mediaDir: app.config.mediaDir,
         }, {
           onProgress: async ({ processedFiles, processedBytes }) => {
-            const processedFilesBeforePart = splitPlan.parts
-              .slice(0, index)
-              .reduce((sum, item) => sum + item.files.length + item.textFiles.length, 0)
-            const processedBytesBeforePart = splitPlan.parts
-              .slice(0, index)
-              .reduce((sum, item) => (
-                sum
-                + item.files.reduce((inner, file) => inner + file.bytes, 0)
-                + item.textFiles.reduce((inner, file) => inner + Buffer.byteLength(file.content, 'utf-8'), 0)
-              ), 0)
-            const nextProcessedFiles = processedFilesBeforePart + processedFiles
-            const nextProcessedBytes = processedBytesBeforePart + processedBytes
+            const nextProcessedFiles = part.beforeFiles + processedFiles
+            const nextProcessedBytes = part.beforeBytes + processedBytes
             const now = Date.now()
             const shouldFlush = nextProcessedFiles >= splitPlan.totalFiles || now - lastProgressUpdatedAt >= 400
             if (!shouldFlush) return
@@ -2661,10 +2269,9 @@ async function runUsageCodeMediaExportJob(
             })
           },
         })
-        const partStat = await fs.stat(partPath)
         indexParts.push({
           name: part.name,
-          bytes: partStat.size,
+          bytes: partResult.bytes,
           sha256: partResult.sha256,
           fileCount: part.files.length + part.textFiles.length,
         })
@@ -2683,7 +2290,7 @@ async function runUsageCodeMediaExportJob(
       }
       await fs.writeFile(filePath, JSON.stringify(indexPayload, null, 2), 'utf-8')
     } else {
-      await writeUsageMediaArchiveToFile(filePath, {
+      await writeArchive(filePath, {
         textFiles,
         files: archiveEntries,
         mediaDir: app.config.mediaDir,
@@ -2754,39 +2361,44 @@ async function runUsageCodeMediaExportJob(
   }
 }
 
-async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
+function recordBackupStop(app: Parameters<FastifyPluginAsync>[0], operation: 'backup_import' | 'backup_export' | 'backup_merge', startedAt: string) {
+  const message = operation === 'backup_merge' ? '合并已停止' : operation === 'backup_import' ? '恢复已停止，原数据未替换' : '备份已停止'
+  const finishedAt = new Date().toISOString()
+  setBackupJobState(app, { ...getDefaultBackupJobState(), operation, phase: 'cancelled', startedAt, finishedAt, message })
+  appendManagementOperationLog(app, { operation, status: 'cancelled', title: message, detail: '管理员已强行停止本次操作', createdAt: finishedAt })
+}
+
+async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0], incremental: boolean) {
   const startedAt = new Date().toISOString()
+  const signal = backupSignal(app)
+  let incompleteDir: string | undefined
   setBackupJobState(app, {
     ...getDefaultBackupJobState(),
     active: true,
     operation: 'backup_export',
     phase: 'preparing',
-    message: '等待现有任务完成后开始备份',
+    message: '已暂停接单和派发，等待在途操作结束',
     progressPercent: 5,
     startedAt,
   })
 
   try {
-    while (true) {
-      const snapshot = app.taskWorker.getSnapshot()
-      patchBackupJobState(app, {
-        waitingRunningTasks: snapshot.runningCount,
-        waitingPendingTasks: snapshot.pendingCount,
-        message: snapshot.runningCount > 0 || snapshot.pendingCount > 0
-          ? `等待队列清空：执行中 ${snapshot.runningCount}，排队中 ${snapshot.pendingCount}`
-          : '正在整理备份清单',
-      })
-      if (snapshot.runningCount === 0 && snapshot.pendingCount === 0) break
-      await sleep(1000)
-    }
-
+    await waitForBackupBoundary(app, receiving)
     const manifest = buildFullBackupManifest(app)
     await fs.mkdir(app.config.backupsDir, { recursive: true })
     const backupId = `pictelier-full-backup-${Date.now()}`
     const backupDir = path.join(app.config.backupsDir, backupId)
-    await fs.mkdir(backupDir, { recursive: true })
-    const splitPlan = buildSplitBackupPlan(manifest, backupId)
-    const manifestJson = JSON.stringify(manifest, null, 2)
+    await fs.mkdir(backupDir, { mode: 0o700 })
+    incompleteDir = backupDir
+    signal.throwIfAborted()
+    const sourceId = getBackupSourceId(app)
+    const protectedManifest = { kind: 'pictelier_encrypted_manifest', version: 1,
+      ciphertext: encryptText(JSON.stringify({ ...manifest, sourceId }), app.config.appSecret) }
+    const textFiles = [{ name: 'manifest.json', content: JSON.stringify(protectedManifest) }]
+    const { splitPlan, totalBytes, totalFiles } = incremental
+      ? await planIncremental(app.config.backupsDir, backupId, manifest.taskImages, textFiles, signal)
+      : planArchive(backupId, manifest.taskImages, textFiles, MAX_BACKUP_PART_BYTES)
+    let reusedParts = 0
     const filename = splitPlan ? `${backupId}.index.json` : `${backupId}.zip`
     const filePath = path.join(backupDir, filename)
     let lastProgressUpdatedAt = 0
@@ -2796,9 +2408,9 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
       operation: 'backup_export',
       filename,
       filePath,
-      totalFiles: manifest.taskImages.length + 1,
+      totalFiles,
       processedFiles: 0,
-      totalBytes: manifest.taskImages.reduce((sum, image) => sum + image.bytes, Buffer.byteLength(manifestJson, 'utf-8')),
+      totalBytes,
       processedBytes: 0,
       waitingRunningTasks: 0,
       waitingPendingTasks: 0,
@@ -2815,20 +2427,23 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
       for (let index = 0; index < splitPlan.parts.length; index += 1) {
         const part = splitPlan.parts[index]
         const partPath = path.join(backupDir, part.name)
-        const partResult = await writeFullBackupArchiveToFile(partPath, {
-          manifestJson: index === 0 ? splitPlan.manifestJson : null,
-          taskImages: part.taskImages,
+        const linked = part.prior && await reuseVerifiedFile(part.prior.path, partPath, part.prior, signal)
+        if (linked) {
+          reusedParts++
+          const processedBytes = splitPlan.parts[index + 1]?.beforeBytes ?? totalBytes
+          patchBackupJobState(app, { processedFiles: part.beforeFiles + part.files.length, processedBytes,
+            progressPercent: getBackupProgressPercent({ phase: 'running', processedBytes, totalBytes }),
+            message: `已校验并复用 ${reusedParts} 个分包` })
+        }
+        const partResult = linked ? part.prior! : await writeArchive(partPath, {
+          textFiles: part.textFiles,
+          files: part.files,
           mediaDir: app.config.mediaDir,
         }, {
+          signal,
           onProgress: async ({ processedFiles, processedBytes }) => {
-            const processedFilesBeforePart = splitPlan.parts
-              .slice(0, index)
-              .reduce((sum, item, partIndex) => sum + item.taskImages.length + (partIndex === 0 ? 1 : 0), 0)
-            const processedBytesBeforePart = splitPlan.parts
-              .slice(0, index)
-              .reduce((sum, item, partIndex) => sum + item.taskImages.reduce((inner, image) => inner + image.bytes, partIndex === 0 ? Buffer.byteLength(splitPlan.manifestJson, 'utf-8') : 0), 0)
-            const nextProcessedFiles = processedFilesBeforePart + processedFiles
-            const nextProcessedBytes = processedBytesBeforePart + processedBytes
+            const nextProcessedFiles = part.beforeFiles + processedFiles
+            const nextProcessedBytes = part.beforeBytes + processedBytes
             const now = Date.now()
             const shouldFlush = nextProcessedFiles >= splitPlan.totalFiles || now - lastProgressUpdatedAt >= 400
             if (!shouldFlush) return
@@ -2847,15 +2462,14 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
             })
           },
         })
-        const partStat = await fs.stat(partPath)
-        aggregateBytes += partStat.size
+        aggregateBytes += partResult.bytes
         indexParts.push({
           name: part.name,
-          bytes: partStat.size,
+          bytes: partResult.bytes,
           sha256: partResult.sha256,
-          fileCount: part.taskImages.length + (index === 0 ? 1 : 0),
+          fileCount: part.files.length + part.textFiles.length,
         })
-        for (const image of part.taskImages) {
+        for (const image of part.files) {
           indexFiles.push({
             filePath: image.filePath,
             partName: part.name,
@@ -2863,7 +2477,6 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
             sha256: image.sha256,
           })
         }
-        bytes += partResult.bytes
       }
 
       const indexPayload = {
@@ -2873,18 +2486,20 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
         exportedAt: manifest.exportedAt,
         totalBytes: splitPlan.totalBytes,
         totalFiles: splitPlan.totalFiles,
-        manifest,
+        manifest: protectedManifest,
+        incremental, reusedParts,
         parts: indexParts,
         files: indexFiles,
       }
-      await fs.writeFile(filePath, JSON.stringify(indexPayload, null, 2), 'utf-8')
+      await fs.writeFile(filePath, JSON.stringify(indexPayload), { encoding: 'utf-8', signal, mode: 0o600 })
       bytes = aggregateBytes + (await fs.stat(filePath)).size
     } else {
-      bytes = (await writeFullBackupArchiveToFile(filePath, {
-        manifestJson,
-        taskImages: manifest.taskImages,
+      bytes = (await writeArchive(filePath, {
+        textFiles,
+        files: manifest.taskImages,
         mediaDir: app.config.mediaDir,
       }, {
+        signal,
         onProgress: async ({ processedFiles, processedBytes, totalFiles, totalBytes }) => {
           const now = Date.now()
           const shouldFlush = processedFiles >= totalFiles || now - lastProgressUpdatedAt >= 400
@@ -2906,19 +2521,21 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
       })).bytes
     }
 
+    sealBackup(app)
+    incompleteDir = undefined
     setBackupJobState(app, {
       ...getDefaultBackupJobState(),
       active: false,
       operation: 'backup_export',
       phase: 'completed',
-      message: '备份已完成',
+      message: incremental ? `增量备份已完成，复用 ${reusedParts} 个分包` : '备份已完成',
       progressPercent: 100,
       startedAt,
       finishedAt: new Date().toISOString(),
-      totalFiles: manifest.taskImages.length + 1,
-      processedFiles: manifest.taskImages.length + 1,
-      totalBytes: manifest.taskImages.reduce((sum, image) => sum + image.bytes, Buffer.byteLength(manifestJson, 'utf-8')),
-      processedBytes: manifest.taskImages.reduce((sum, image) => sum + image.bytes, Buffer.byteLength(manifestJson, 'utf-8')),
+      totalFiles,
+      processedFiles: totalFiles,
+      totalBytes,
+      processedBytes: totalBytes,
       waitingRunningTasks: 0,
       waitingPendingTasks: 0,
       filename,
@@ -2928,12 +2545,16 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
     appendManagementOperationLog(app, {
       operation: 'backup_export',
       status: 'completed',
-      title: '服务器备份已完成',
+      title: incremental ? `增量备份已完成，复用 ${reusedParts} 个分包` : '服务器备份已完成',
       detail: `备份文件已写入 ${filePath}`,
       createdAt: new Date().toISOString(),
     })
     app.log.info({ filePath, bytes }, '服务器备份导出完成')
   } catch (error) {
+    if (incompleteDir) {
+      await fs.rm(incompleteDir, { recursive: true, force: true }).catch(err => app.log.warn({ err }, '未能清理本次未完成的备份'))
+    }
+    if (signal.aborted) return recordBackupStop(app, 'backup_export', startedAt)
     setBackupJobState(app, {
       ...getDefaultBackupJobState(),
       active: false,
@@ -2959,54 +2580,62 @@ async function runBackupExportJob(app: Parameters<FastifyPluginAsync>[0]) {
 async function runImportRestoreJob<T>(
   app: Parameters<FastifyPluginAsync>[0],
   work: () => Promise<T>,
+  merge: boolean,
 ) {
   const startedAt = new Date().toISOString()
+  const operation = merge ? 'backup_merge' : 'backup_import'
   setBackupJobState(app, {
     ...getDefaultBackupJobState(),
     active: true,
-    operation: 'backup_import',
-    phase: 'running',
-    message: '管理员正在恢复备份',
-    progressPercent: 10,
+    operation,
+    phase: 'preparing',
+    message: '已暂停接单和派发，等待在途操作结束',
+    progressPercent: 5,
     startedAt,
   })
 
   try {
+    await waitForBackupBoundary(app, receiving)
+    patchBackupJobState(app, { phase: 'running', message: '正在读取备份清单', waitingRunningTasks: 0, waitingPendingTasks: 0 })
     const result = await work()
     setBackupJobState(app, {
       ...getDefaultBackupJobState(),
       active: false,
-      operation: 'backup_import',
+      operation,
       phase: 'completed',
-      message: '备份恢复已完成',
+      message: merge ? '备份合并已完成' : '备份恢复已完成',
       progressPercent: 100,
       startedAt,
       finishedAt: new Date().toISOString(),
     })
     appendManagementOperationLog(app, {
-      operation: 'backup_import',
+      operation,
       status: 'completed',
-      title: '服务器备份恢复已完成',
-      detail: '备份数据已恢复到当前服务器',
+      title: merge ? '备份合并已完成' : '服务器备份恢复已完成',
+      detail: merge ? '已追加来源记录，保留本机数据和设置' : '备份数据已恢复到当前服务器',
       createdAt: new Date().toISOString(),
     })
     return result
   } catch (error) {
+    if (backupSignal(app).aborted) {
+      recordBackupStop(app, operation, startedAt)
+      throw backupSignal(app).reason
+    }
     setBackupJobState(app, {
       ...getDefaultBackupJobState(),
       active: false,
-      operation: 'backup_import',
+      operation,
       phase: 'failed',
-      message: '备份恢复失败',
+      message: merge ? '备份合并失败' : '备份恢复失败',
       progressPercent: 0,
       startedAt,
       finishedAt: new Date().toISOString(),
       error: error instanceof Error ? error.message : String(error),
     })
     appendManagementOperationLog(app, {
-      operation: 'backup_import',
+      operation,
       status: 'failed',
-      title: '服务器备份恢复失败',
+      title: merge ? '备份合并失败' : '服务器备份恢复失败',
       detail: error instanceof Error ? error.message : String(error),
       createdAt: new Date().toISOString(),
     })
@@ -3129,7 +2758,7 @@ function buildLegacyImportPayload(app: Parameters<FastifyPluginAsync>[0], payloa
 
 function normalizeArchiveRelativePath(input: string) {
   const normalized = path.posix.normalize(String(input).replace(/\\/g, '/')).replace(/^\/+/, '')
-  if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../')) {
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
     throw new Error(`备份包含非法路径：${input}`)
   }
   return normalized
@@ -3142,14 +2771,12 @@ function buildMediaStatsFromTaskImages(taskImages: ParsedAdminBackupPayload['tas
   }
 }
 
-function buildMediaEntryByteMap(entries: Array<{ filePath: string; bytes: number }>) {
-  return new Map(entries.map((entry) => [normalizeArchiveRelativePath(entry.filePath), Math.max(0, entry.bytes)] as const))
-}
-
 async function streamArchiveEntriesToDir(
   directory: CentralDirectory,
+  signal: AbortSignal,
+  mediaDir: string,
   targetDir: string,
-  requiredEntries: Array<{ filePath: string; bytes: number }>,
+  requiredEntries: Array<{ filePath: string; bytes: number; sha256?: string }>,
   onProgress: (progress: {
     processedFiles: number
     processedBytes: number
@@ -3157,29 +2784,33 @@ async function streamArchiveEntriesToDir(
     message?: string
   }) => void,
   progressMessage?: string,
+  paths?: Map<string, string>,
 ) {
-  const normalizedPathMap = buildMediaEntryByteMap(requiredEntries)
+  const normalizedPathMap = new Map(requiredEntries.filter(item => !paths || paths.has(item.filePath)).map(item => [normalizeArchiveRelativePath(item.filePath), item]))
   let processedFiles = 0
   let processedBytes = 0
 
   for (const entry of directory.files) {
+    signal.throwIfAborted()
     const normalizedEntryPath = normalizeArchiveRelativePath(entry.path)
     if (normalizedEntryPath === 'manifest.json') continue
-    if (!normalizedPathMap.has(normalizedEntryPath)) continue
+    const expected = normalizedPathMap.get(normalizedEntryPath)
+    if (!expected) continue
     if (entry.type !== 'File') {
       throw new Error(`备份文件条目无效：${entry.path}`)
     }
 
-    const destination = path.join(targetDir, normalizedEntryPath)
+    const destination = path.join(targetDir, paths?.get(expected.filePath) ?? normalizedEntryPath)
     await fs.mkdir(path.dirname(destination), { recursive: true })
-    await pipeline(entry.stream(), createWriteStream(destination))
+    const reused = !paths && await reuseVerifiedFile(path.join(mediaDir, normalizedEntryPath), destination, expected, signal)
+    if (!reused) await extractMedia(entry.stream(), destination, expected, signal)
     processedFiles += 1
-    processedBytes += normalizedPathMap.get(normalizedEntryPath) ?? 0
+    processedBytes += expected.bytes
     onProgress({
       processedFiles,
       processedBytes,
       currentFilePath: normalizedEntryPath,
-      message: progressMessage,
+      message: reused ? '正在复用已校验的本机媒体' : progressMessage,
     })
     normalizedPathMap.delete(normalizedEntryPath)
   }
@@ -3234,7 +2865,7 @@ function buildParsedPayloadFromFullManifest(
       createdAt: profile.createdAt,
       updatedAt: profile.updatedAt,
     })),
-    appSettings: manifest.appSettings.map((setting) => ({
+    appSettings: manifest.appSettings.filter(setting => backupSettingIsPortable(setting.key)).map((setting) => ({
       key: setting.key,
       valueJson: JSON.stringify(setting.value),
       updatedAt: setting.updatedAt,
@@ -3266,42 +2897,50 @@ function buildParsedPayloadFromFullManifest(
     tasks: manifest.tasks,
     taskImages: manifest.taskImages,
     taskEvents: manifest.taskEvents,
+    taskReceipts: manifest.taskReceipts,
   }
+}
+
+function backupOrigins(db: Parameters<typeof readBackupTasks>[0], manifest: z.infer<typeof fullBackupManifestSchema>) {
+  const local = db.getAppSetting<string>('backup_source_id')
+  return taskOrigins(manifest.tasks, manifest.sourceId !== local ? manifest.sourceId : undefined)
 }
 
 async function parseBackupArchiveFile(
   app: Parameters<FastifyPluginAsync>[0],
   archivePath: string,
+  sourceSecret?: string,
 ): Promise<ParsedAdminBackupImport> {
   const directory = await unzipper.Open.file(archivePath)
+  backupSignal(app).throwIfAborted()
   const manifestEntry = directory.files.find((entry) => normalizeArchiveRelativePath(entry.path) === 'manifest.json')
   if (!manifestEntry || manifestEntry.type !== 'File') {
     throw new Error('备份文件缺少 manifest.json')
   }
 
-  const parsedManifest = JSON.parse((await manifestEntry.buffer()).toString('utf-8'))
-  if (parsedManifest?.kind === 'admin_full_backup' && parsedManifest?.version === 2) {
+  const parsedManifest = openManifest(JSON.parse((await manifestEntry.buffer()).toString('utf-8')), sourceSecret || app.config.appSecret)
+  if (parsedManifest && typeof parsedManifest === 'object' && 'kind' in parsedManifest && parsedManifest.kind === 'admin_full_backup') {
     const manifest = fullBackupManifestSchema.parse(parsedManifest)
     const payload = buildParsedPayloadFromFullManifest(app, manifest)
     return {
       kind: 'full' as const,
+      sourceId: manifest.sourceId,
+      relayed: backupOrigins(app.db, manifest),
       archivePath,
       payload,
-      tempDir: null,
       mediaStats: buildMediaStatsFromTaskImages(payload.taskImages),
-      restoreMediaToDir: async (targetDir, onProgress) => {
+      restoreMediaToDir: async (targetDir, onProgress, paths) => {
         await streamArchiveEntriesToDir(
           directory,
+          backupSignal(app),
+          app.config.mediaDir,
           targetDir,
-          payload.taskImages.map((image) => ({
-            filePath: image.filePath,
-            bytes: image.bytes,
-          })),
+          payload.taskImages,
           onProgress,
           '正在解压媒体文件',
+          paths,
         )
       },
-      cleanupPaths: [],
     }
   }
 
@@ -3316,11 +2955,12 @@ async function parseBackupArchiveFile(
     kind: 'legacy' as const,
     archivePath,
     payload,
-    tempDir: null,
     mediaStats: buildMediaStatsFromTaskImages(payload.taskImages),
     restoreMediaToDir: async (targetDir, onProgress) => {
       await streamArchiveEntriesToDir(
         directory,
+        backupSignal(app),
+        app.config.mediaDir,
         targetDir,
         manifest.images.map((image) => ({
           filePath: image.filePath,
@@ -3330,7 +2970,6 @@ async function parseBackupArchiveFile(
         '正在解压媒体文件',
       )
     },
-    cleanupPaths: [],
   }
 }
 
@@ -3338,18 +2977,23 @@ async function parseSplitBackupIndexFile(
   app: Parameters<FastifyPluginAsync>[0],
   indexPath: string,
   availableFilePaths?: string[],
+  sourceSecret?: string,
 ): Promise<ParsedAdminBackupImport> {
-  const parsedIndex = splitBackupIndexSchema.parse(JSON.parse(await fs.readFile(indexPath, 'utf-8')))
+  const signal = backupSignal(app)
+  const parsedIndex = splitBackupIndexSchema.parse(JSON.parse(await fs.readFile(indexPath, { encoding: 'utf-8', signal })))
   const availableSet = new Set((availableFilePaths ?? []).map((item) => path.resolve(item)))
-  const payload = buildParsedPayloadFromFullManifest(app, parsedIndex.manifest)
+  const manifest = fullBackupManifestSchema.parse(openManifest(parsedIndex.manifest, sourceSecret || app.config.appSecret))
+  const payload = buildParsedPayloadFromFullManifest(app, manifest)
+  const filesByPart = groupBackupParts(payload.taskImages, parsedIndex.parts, parsedIndex.files)
 
   return {
     kind: 'full',
+    sourceId: manifest.sourceId,
+    relayed: backupOrigins(app.db, manifest),
     archivePath: indexPath,
     payload,
-    tempDir: null,
     mediaStats: buildMediaStatsFromTaskImages(payload.taskImages),
-    restoreMediaToDir: async (targetDir, onProgress) => {
+    restoreMediaToDir: async (targetDir, onProgress, paths) => {
       let processedFiles = 0
       let processedBytes = 0
 
@@ -3358,51 +3002,58 @@ async function parseSplitBackupIndexFile(
         if (availableSet.size > 0 && !availableSet.has(partPath)) {
           throw new Error(`备份缺少分包：${part.name}`)
         }
-        const stat = await fs.stat(partPath).catch(() => null)
-        if (!stat) {
+        const stat = await fs.lstat(partPath).catch(() => null)
+        if (!stat?.isFile()) {
           throw new Error(`备份缺少分包：${part.name}`)
         }
         if (stat.size !== part.bytes) {
           throw new Error(`备份分包大小不匹配：${part.name}`)
         }
+        if (await hashFile(partPath, signal) !== part.sha256.toLowerCase()) {
+          throw new Error(`备份分包校验失败：${part.name}`)
+        }
         const directory = await unzipper.Open.file(partPath)
-        const requiredEntries = parsedIndex.files
-          .filter((item) => item.partName === part.name)
-          .map((item) => ({
-            filePath: item.filePath,
-            bytes: item.bytes,
-          }))
-        await streamArchiveEntriesToDir(directory, targetDir, requiredEntries, (progress) => {
+        const requiredEntries = filesByPart.get(part.name)!.filter(item => !paths || paths.has(item.filePath))
+        await streamArchiveEntriesToDir(directory, signal, app.config.mediaDir, targetDir, requiredEntries, (progress) => {
           onProgress({
             processedFiles: processedFiles + progress.processedFiles,
             processedBytes: processedBytes + progress.processedBytes,
             currentFilePath: progress.currentFilePath,
             message: progress.message,
           })
-        }, `正在解压媒体文件（第 ${partIndex + 1}/${parsedIndex.parts.length} 个分包）`)
+        }, `正在解压媒体文件（第 ${partIndex + 1}/${parsedIndex.parts.length} 个分包）`, paths)
         processedFiles += requiredEntries.length
         processedBytes += requiredEntries.reduce((sum, item) => sum + item.bytes, 0)
       }
     },
-    cleanupPaths: [],
   }
 }
 
-async function parseBackupImportPayload(
+async function restoreUploadedBackup(
   app: Parameters<FastifyPluginAsync>[0],
   request: FastifyRequest,
-): Promise<ParsedAdminBackupImport> {
-  const contentType = request.headers['content-type'] ?? ''
-
-  if (contentType.includes('multipart/form-data')) {
-    const parts = await request.files()
+  merge: boolean,
+) {
+  if (merge && !request.isMultipart()) throw new Error('合并需要完整备份文件')
+  if (!request.isMultipart()) return restoreParsedBackupToServer(app, parseLegacyBackup(app, request))
+  const signal = backupSignal(app)
+  const uploadBatchDir = await fs.mkdtemp(path.join(app.config.backupImportsDir, 'upload-'))
+  const stopUpload = () => { if (!request.raw.complete) request.raw.destroy() }
+  signal.addEventListener('abort', stopUpload, { once: true })
+  try {
+    signal.throwIfAborted()
     const uploadedPaths: string[] = []
-    const uploadBatchDir = path.join(app.config.backupImportsDir, `${Date.now()}`)
-    await fs.mkdir(uploadBatchDir, { recursive: true })
-    for await (const file of parts) {
+    let sourceSecret: string | undefined
+    for await (const file of request.parts({ limits: { files: 4096, fields: 1, parts: 4097, fieldSize: 16384 } })) {
+      if (file.type === 'field') {
+        if (file.fieldname !== 'sourceSecret' || file.valueTruncated) throw new Error('备份参数无效')
+        sourceSecret = z.string().max(4096).parse(file.value)
+        continue
+      }
       const safeFileName = path.basename(file.filename || `backup-${Date.now()}.zip`).replace(/[^\w.-]+/g, '-')
       const archivePath = path.join(uploadBatchDir, safeFileName)
-      await pipeline(file.file, createWriteStream(archivePath))
+      await pipeline(file.file, createWriteStream(archivePath, { flags: 'wx', mode: 0o600 }), { signal })
+      if (file.file.truncated) throw new Error('备份文件未完整上传')
       uploadedPaths.push(archivePath)
     }
 
@@ -3414,23 +3065,20 @@ async function parseBackupImportPayload(
     if (indexFiles.length > 1) {
       throw new Error('一次只能上传一组备份引导文件')
     }
-    if (indexFiles.length === 1) {
-      const parsed = await parseSplitBackupIndexFile(app, indexFiles[0], uploadedPaths)
-      return {
-        ...parsed,
-        cleanupPaths: [uploadBatchDir],
-      }
-    }
-    if (uploadedPaths.length !== 1) {
+    if (!indexFiles.length && uploadedPaths.length !== 1) {
       throw new Error('单包备份只能上传一个 ZIP 文件')
     }
-    const parsed = await parseBackupArchiveFile(app, uploadedPaths[0])
-    return {
-      ...parsed,
-      cleanupPaths: [uploadBatchDir],
-    }
+    const parsed = indexFiles.length
+      ? await parseSplitBackupIndexFile(app, indexFiles[0], uploadedPaths, sourceSecret)
+      : await parseBackupArchiveFile(app, uploadedPaths[0], sourceSecret)
+    return await restoreParsedBackupToServer(app, parsed, merge)
+  } finally {
+    signal.removeEventListener('abort', stopUpload)
+    await fs.rm(uploadBatchDir, { recursive: true, force: true }).catch(error => app.log.warn({ error }, '未能清理临时上传包'))
   }
+}
 
+function parseLegacyBackup(app: Parameters<FastifyPluginAsync>[0], request: FastifyRequest): ParsedAdminBackupImport {
   const payload = backupImportSchema.parse(request.body)
   const legacyPayload: LegacyImportPayload = {
     runtimeSettings: payload.runtimeSettings,
@@ -3449,7 +3097,6 @@ async function parseBackupImportPayload(
     kind: 'legacy' as const,
     archivePath: null,
     payload: parsedPayload,
-    tempDir: null,
     mediaStats: buildMediaStatsFromTaskImages(parsedPayload.taskImages),
     restoreMediaToDir: async (targetDir, onProgress) => {
       let processedFiles = 0
@@ -3472,7 +3119,6 @@ async function parseBackupImportPayload(
         })
       }
     },
-    cleanupPaths: [],
   }
 }
 
@@ -3501,105 +3147,22 @@ async function ensureRestoreMediaWorkspace(
   }
 }
 
-async function listDirectoryEntryNames(directory: string) {
-  const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => [])
-  return entries.map((entry) => entry.name)
-}
-
-async function copyDirectoryEntries(fromDir: string, toDir: string) {
-  await fs.mkdir(toDir, { recursive: true })
-  const entryNames = await listDirectoryEntryNames(fromDir)
-  for (const entryName of entryNames) {
-    const sourcePath = path.join(fromDir, entryName)
-    const targetPath = path.join(toDir, entryName)
-    await fs.rm(targetPath, { recursive: true, force: true }).catch(() => undefined)
-    await fs.cp(sourcePath, targetPath, { recursive: true, force: true })
-  }
-  return entryNames
-}
-
-async function moveDirectoryEntries(fromDir: string, toDir: string) {
-  await fs.mkdir(toDir, { recursive: true })
-  const entryNames = await listDirectoryEntryNames(fromDir)
-  for (const entryName of entryNames) {
-    await fs.rename(path.join(fromDir, entryName), path.join(toDir, entryName))
-  }
-  return entryNames
-}
-
-async function rollbackMovedEntries(fromDir: string, toDir: string, entryNames: string[]) {
-  for (const entryName of entryNames.reverse()) {
-    const sourcePath = path.join(fromDir, entryName)
-    const targetPath = path.join(toDir, entryName)
-    await fs.access(sourcePath).then(() => fs.rename(sourcePath, targetPath)).catch(() => undefined)
-  }
-}
-
-function isRenameBlockedError(error: unknown) {
-  if (!error || typeof error !== 'object') return false
-  const code = 'code' in error ? String((error as { code?: unknown }).code ?? '') : ''
-  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
-}
-
-async function swapRestoredMediaDirectory(
-  app: Parameters<FastifyPluginAsync>[0],
-  stagingMediaDir: string,
-  previousMediaDir: string,
-) {
-  await fs.mkdir(path.dirname(app.config.mediaDir), { recursive: true })
-  await fs.rm(previousMediaDir, { recursive: true, force: true }).catch(() => undefined)
-
-  let currentExists = true
-  try {
-    await fs.access(app.config.mediaDir)
-  } catch {
-    currentExists = false
-  }
-
-  if (currentExists) {
-    try {
-      await fs.rename(app.config.mediaDir, previousMediaDir)
-    } catch (error) {
-      if (!isRenameBlockedError(error)) throw error
-
-      const previousEntryNames = await copyDirectoryEntries(app.config.mediaDir, previousMediaDir)
-      try {
-        await copyDirectoryEntries(stagingMediaDir, app.config.mediaDir)
-      } catch (moveError) {
-        await fs.rm(app.config.mediaDir, { recursive: true, force: true }).catch(() => undefined)
-        await fs.mkdir(app.config.mediaDir, { recursive: true })
-        await rollbackMovedEntries(previousMediaDir, app.config.mediaDir, previousEntryNames)
-        throw moveError
-      }
-      await fs.rm(previousMediaDir, { recursive: true, force: true }).catch(() => undefined)
-      await fs.rm(stagingMediaDir, { recursive: true, force: true }).catch(() => undefined)
-      return
-    }
-  }
-
-  try {
-    await fs.rename(stagingMediaDir, app.config.mediaDir)
-  } catch (error) {
-    if (currentExists) {
-      await fs.rename(previousMediaDir, app.config.mediaDir).catch(() => undefined)
-    }
-    throw error
-  }
-
-  await fs.rm(previousMediaDir, { recursive: true, force: true }).catch(() => undefined)
-}
-
 async function restoreParsedBackupToServer(
   app: Parameters<FastifyPluginAsync>[0],
-  reply: FastifyReply,
-  currentSessionToken: string | null,
   parsed: ParsedAdminBackupImport,
+  merge = false,
+  sync?: { transfer: DeltaTransfer; beforeCommit: () => Promise<void> },
 ) {
+  if (merge && parsed.kind !== 'full') throw new Error('旧版简易备份不支持合并，请使用完整备份')
+  const plan = merge ? planMerge(app.db, parsed.payload, parsed.sourceId, parsed.relayed) : undefined
+  const payload = plan?.payload ?? parsed.payload
+  const stats = plan ? buildMediaStatsFromTaskImages(payload.taskImages) : parsed.mediaStats
   const restoreWorkspaceDir = await fs.mkdtemp(path.join(app.config.dataDir, 'backup-restore-work-'))
   const stagingMediaDir = path.join(restoreWorkspaceDir, 'media-next')
   const previousMediaDir = path.join(restoreWorkspaceDir, 'media-prev')
-  const totalFiles = Math.max(1, parsed.mediaStats.totalFiles)
-  const totalBytes = parsed.mediaStats.totalBytes
+  let keepWorkspace = false
+  const totalFiles = Math.max(1, stats.totalFiles)
+  const totalBytes = stats.totalBytes
 
   patchBackupJobState(app, {
     phase: 'running',
@@ -3622,6 +3185,7 @@ async function restoreParsedBackupToServer(
       progressPercent: getRestoreProgressPercent('extracting', 0),
     })
     await parsed.restoreMediaToDir(stagingMediaDir, (progress) => {
+      backupSignal(app).throwIfAborted()
       const ratioByFiles = progress.processedFiles / totalFiles
       const ratioByBytes = totalBytes > 0 ? progress.processedBytes / totalBytes : ratioByFiles
       patchBackupJobState(app, {
@@ -3634,8 +3198,17 @@ async function restoreParsedBackupToServer(
         filename: progress.currentFilePath ? path.basename(progress.currentFilePath) : null,
         filePath: progress.currentFilePath,
       })
-    })
+    }, plan?.paths)
 
+    if (sync) {
+      await sync.beforeCommit()
+      if (sync.transfer.save.aborted) plan!.retainComplete(sync.transfer.ready)
+    }
+    sealBackup(app)
+    if (plan && !payload.tasks.length) {
+      return { ok: true, uploadedArchivePath: parsed.archivePath, importedTasks: 0, importedImages: 0,
+        importedProviderProfiles: 0, importedUsageCodes: 0, skippedTasks: plan.skippedTasks }
+    }
     patchBackupJobState(app, {
       message: '正在收尾切换',
       progressPercent: getRestoreProgressPercent('switching', 0),
@@ -3644,19 +3217,27 @@ async function restoreParsedBackupToServer(
       totalBytes,
       processedBytes: totalBytes,
     })
-    await swapRestoredMediaDirectory(app, stagingMediaDir, previousMediaDir)
-    patchBackupJobState(app, {
-      message: '正在收尾切换',
-      progressPercent: getRestoreProgressPercent('switching', 1),
-    })
-
     patchBackupJobState(app, {
       message: '正在写入数据库',
       progressPercent: getRestoreProgressPercent('database', 0),
     })
-    app.db.replaceFullBackup(parsed.payload)
-    const inputStorage = await deduplicateStoredInputImages(app.db, app.config.mediaDir)
-    app.log.info(inputStorage, '已检查备份恢复的输入图并合并重复文件')
+    try {
+      if (plan) commitMergedMedia(app.config.mediaDir, stagingMediaDir, payload, () => app.db.replaceFullBackup(payload, 'merge', plan.origins))
+      else commitRestoredMedia(app.config.mediaDir, stagingMediaDir, previousMediaDir, () => app.db.replaceFullBackup(payload, 'replace', parsed.relayed))
+    } catch (error) {
+      keepWorkspace = error instanceof MediaRollbackError
+      throw error
+    }
+    if (!merge) app.taskWorker.configure(app.db.getDistributionSettings())
+    app.taskEvents.notifyMaintenance('restored')
+    if (!merge) {
+      try {
+        const inputStorage = await deduplicateStoredInputImages(app.db, app.config.mediaDir)
+        app.log.info(inputStorage, '已检查备份恢复的输入图并合并重复文件')
+      } catch (error) {
+        app.log.warn({ error }, '备份已恢复，输入图去重未完成，保留原文件')
+      }
+    }
     patchBackupJobState(app, {
       message: '正在写入数据库',
       progressPercent: getRestoreProgressPercent('database', 1),
@@ -3664,46 +3245,59 @@ async function restoreParsedBackupToServer(
       filePath: null,
     })
 
-    if (currentSessionToken) {
-      const expiresAt = new Date(Date.now() + RESTORED_ADMIN_SESSION_TTL_MS)
-      app.db.createAuthSession({
-        id: crypto.randomUUID(),
-        tokenHash: hashSecret(currentSessionToken, app.config.appSecret),
-        role: 'admin',
-        usageCodeId: null,
-        expiresAt: expiresAt.toISOString(),
-      })
-      setSessionCookie(reply, currentSessionToken, expiresAt)
-    } else {
-      const nextSession = createSession(app, {
-        role: 'admin',
-        usageCodeId: null,
-      })
-      setSessionCookie(reply, nextSession.token, nextSession.expiresAt)
-    }
-
     return {
       ok: true,
       uploadedArchivePath: parsed.archivePath,
-      importedTasks: parsed.payload.tasks.length,
-      importedImages: parsed.payload.taskImages.length,
-      importedProviderProfiles: parsed.payload.providerProfiles.length,
-      importedUsageCodes: parsed.payload.usageCodes.length,
+      importedTasks: payload.tasks.length,
+      importedImages: payload.taskImages.length,
+      importedProviderProfiles: payload.providerProfiles.length,
+      importedUsageCodes: payload.usageCodes.length,
+      skippedTasks: plan?.skippedTasks ?? 0,
     }
   } finally {
-    if (parsed.tempDir) {
-      await fs.rm(parsed.tempDir, { recursive: true, force: true }).catch(() => undefined)
-    }
-    await fs.rm(restoreWorkspaceDir, { recursive: true, force: true }).catch(() => undefined)
-    for (const cleanupPath of parsed.cleanupPaths) {
-      await fs.rm(cleanupPath, { recursive: true, force: true }).catch(() => undefined)
+    if (!keepWorkspace) {
+      // This job's staging tree only. Never walk the live media tree by digest.
+      await fs.rm(restoreWorkspaceDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {
+        if (sync && backupSignal(app).reason instanceof DiscardSync) throw new DiscardCleanupError('未能清理全部临时文件，本次作品未入库')
+      })
     }
   }
 }
 
 export const settingsRoutes: FastifyPluginAsync = async (app) => {
-  registerOperations(app, requireLanForDataManagement, () => usageCodeMediaExportRunners.size > 0
-    || usageCodeMediaDownloadLocks.size > 0 || !!backupExportRunner || !!remoteResetRunner)
+  const busy = () => usageCodeMediaExportRunners.size > 0 || usageCodeMediaDownloadLocks.size > 0
+    || !!backupExportRunner || !!remoteResetRunner
+  registerOperations(app, requireLanForDataManagement, busy)
+  registerInstanceSync(app, {
+    busy, requireLan: requireLanForDataManagement,
+    snapshot: includeUsers => buildSyncContent(app, includeUsers),
+    merge: async (snapshot, includeUsers, beforeCommit) => {
+      const parsed = syncManifestSchema.safeParse(snapshot.manifest)
+      if (!parsed.success) throw new Error('同步清单格式或字段不符合协议')
+      const manifest = parsed.data
+      const ids = new Set(manifest.tasks.map(t => t.id))
+      const owners = new Set(manifest.tasks.map(t => t.ownerUsageCodeId).filter(Boolean))
+      if (manifest.includeUsers !== includeUsers || manifest.tasks.some(t => t.ownerKind !== 'admin' && (!includeUsers || t.ownerKind !== 'usage_code'))
+        || manifest.usageCodes.some(c => !includeUsers || !owners.has(c.id)) || manifest.taskImages.some(i => !ids.has(i.taskId))) {
+        throw new Error('来源内容超出了本次授权的同步范围')
+      }
+      const payload: ParsedAdminBackupPayload = {
+        providerProfiles: [], appSettings: [], taskEvents: [], usageQuotaEvents: [], usageCodeActivityLogs: [],
+        tasks: manifest.tasks.map(({ origin: _, ...t }) => ({ ...t, errorMessage: null, providerProfileId: null })), taskImages: manifest.taskImages,
+        usageCodes: manifest.usageCodes.map(({ code, ...c }) => ({ ...c, userTier: c.userTier ?? inferUsageCodeUserTierFromQuota(c),
+          codeEncrypted: encryptText(code, app.config.appSecret), codeHash: hashSecret(code, app.config.appSecret),
+          allowedProviderProfileIds: [], providerImageQuotas: null, providerVideoQuotas: null,
+          providerUsedImageCredits: null, providerUsedVideoCredits: null, isEnabled: 0 })),
+      }
+      return restoreParsedBackupToServer(app, {
+        kind: 'full', archivePath: null, sourceId: manifest.sourceId, payload,
+        relayed: taskOrigins(manifest.tasks),
+        mediaStats: buildMediaStatsFromTaskImages(payload.taskImages),
+        restoreMediaToDir: (dir, progress, paths) => stageDelta(app.db, app.config.mediaDir, snapshot, payload.taskImages, paths!, dir, progress, backupSignal(app)),
+      }, true, { transfer: snapshot, beforeCommit })
+    },
+  })
+  const restore = <T>(merge: boolean, work: () => Promise<T>) => withBackupLock(app, merge ? 'backup_merge' : 'backup_import', () => runImportRestoreJob(app, work, merge), busy())
   app.get('/api/runtime-settings', async (request, reply) => {
     const auth = await requireAuth(app, request, reply)
     reply.header('Cache-Control', 'no-store')
@@ -4061,14 +3655,14 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       providerProfileId: profile.id,
       apiMode: profile.apiMode,
     })
-    for (const code of app.db.listUsageCodesWithStats()) {
-        app.db.insertUsageCodeActivityLog({
-          usageCodeId: code.id,
-          actorKind: 'admin',
-          eventType: 'usage_code_provider_quota_initialized',
-          message: `管理员新增 API 配置「${profile.remarkName ?? profile.name}」，该端点默认未授权，额度设为 0`,
-        })
-      }
+    for (const code of app.db.listUsageCodes()) {
+      app.db.insertUsageCodeActivityLog({
+        usageCodeId: code.id,
+        actorKind: 'admin',
+        eventType: 'usage_code_provider_quota_initialized',
+        message: `管理员新增 API 配置「${profile.remarkName ?? profile.name}」，该端点默认未授权，额度设为 0`,
+      })
+    }
     return serializeProfile(app, profile)
   })
 
@@ -4251,7 +3845,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     const next = app.db.getDistributionSettings()
     app.taskWorker.configure(next)
     if (current.enabled !== next.enabled || current.maxConcurrentTasks !== next.maxConcurrentTasks) {
-      for (const code of app.db.listUsageCodesWithStats()) {
+      for (const code of app.db.listUsageCodes()) {
         app.db.insertUsageCodeActivityLog({
           usageCodeId: code.id,
           actorKind: 'admin',
@@ -4279,7 +3873,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       reply.code(404)
       return { message: '使用码不存在' }
     }
-    const stats = app.db.listUsageCodesWithStats().find((item) => item.id === params.codeId)
+    const stats = app.db.getUsageCodeWithStats(params.codeId)
     const result = queryUsageCodeEvents(app, {
       usageCodeId: params.codeId,
       page: query.page,
@@ -4326,7 +3920,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     })
     if (!usageCode) throw new Error('创建使用码失败')
 
-    const stats = app.db.listUsageCodesWithStats().find((item) => item.id === usageCode.id)
+    const stats = app.db.getUsageCodeWithStats(usageCode.id)
     app.db.insertUsageCodeActivityLog({
       usageCodeId: usageCode.id,
       actorKind: 'admin',
@@ -4412,7 +4006,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       }
     }
 
-    const stats = app.db.listUsageCodesWithStats().find((item) => item.id === updated.id)
+    const stats = app.db.getUsageCodeWithStats(updated.id)
     return stats ? serializeUsageCode(app, stats) : updated
   })
 
@@ -4430,7 +4024,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       reply.code(404)
       return { message: '使用码不存在' }
     }
-    const stats = app.db.listUsageCodesWithStats().find((item) => item.id === adjusted.id)
+    const stats = app.db.getUsageCodeWithStats(adjusted.id)
     return stats ? serializeUsageCode(app, stats) : adjusted
   })
 
@@ -4448,42 +4042,35 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
   app.get('/api/admin/data/import-candidates', async (request, reply) => {
     await requireAdmin(app, request, reply)
     requireLanForDataManagement(request, reply)
-    return {
+    reply.header('Cache-Control', 'no-store')
+    return withBackupLock(app, 'backup_scan', async () => ({
       items: await listBackupImportCandidates(app.config.backupsDir),
-    }
+    }), busy())
   })
 
-  app.post('/api/admin/data/import-from-server', async (request, reply) => {
-    await requireAdmin(app, request, reply)
-    requireLanForDataManagement(request, reply)
-    return runImportRestoreJob(app, async () => {
-      const payload = serverBackupImportSchema.parse(request.body)
-      const archivePath = resolveBackupArchivePath(app, payload.archivePath)
-      await fs.access(archivePath)
-      const parsed = path.extname(archivePath).toLowerCase() === '.json'
-        ? await parseSplitBackupIndexFile(app, archivePath)
-        : await parseBackupArchiveFile(app, archivePath)
-      const currentSessionToken = getSessionToken(request)
-      const result = await restoreParsedBackupToServer(app, reply, currentSessionToken, parsed)
-      return {
-        ok: true,
-        importedTasks: result.importedTasks,
-        importedImages: result.importedImages,
-        importedProviderProfiles: result.importedProviderProfiles,
-        importedUsageCodes: result.importedUsageCodes,
-      }
+  for (const intent of ['import', 'merge'] as const) {
+    const merge = intent === 'merge'
+    app.post(`/api/admin/data/${intent}-from-server`, async (request, reply) => {
+      await requireAdmin(app, request, reply)
+      requireLanForDataManagement(request, reply)
+      return restore(merge, async () => {
+        const payload = serverBackupImportSchema.parse(request.body)
+        const archivePath = resolveBackupArchivePath(app, payload.archivePath)
+        if (await fs.realpath(archivePath) !== archivePath) throw new Error('备份路径不能包含符号链接')
+        const parsed = path.extname(archivePath).toLowerCase() === '.json'
+          ? await parseSplitBackupIndexFile(app, archivePath, undefined, payload.sourceSecret)
+          : await parseBackupArchiveFile(app, archivePath, payload.sourceSecret)
+        const { uploadedArchivePath: _, ...result } = await restoreParsedBackupToServer(app, parsed, merge)
+        return result
+      })
     })
-  })
 
-  app.post('/api/admin/data/import', async (request, reply) => {
-    await requireAdmin(app, request, reply)
-    requireLanForDataManagement(request, reply)
-    return runImportRestoreJob(app, async () => {
-      const parsed = await parseBackupImportPayload(app, request)
-      const currentSessionToken = getSessionToken(request)
-      return restoreParsedBackupToServer(app, reply, currentSessionToken, parsed)
+    app.post(`/api/admin/data/${intent}`, async (request, reply) => {
+      await requireAdmin(app, request, reply)
+      requireLanForDataManagement(request, reply)
+      return restore(merge, () => restoreUploadedBackup(app, request, merge))
     })
-  })
+  }
 
   app.get('/api/admin/data/export/status', async (request, reply) => {
     await requireAdmin(app, request, reply)
@@ -4520,16 +4107,11 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
   app.post('/api/admin/data/export/start', async (request, reply) => {
     await requireAdmin(app, request, reply)
     requireLanForDataManagement(request, reply)
-    const current = getBackupJobState(app)
-    if (current.active) {
-      reply.code(409)
-      return {
-        message: getMaintenanceMessage(),
-        state: current,
-      }
+    if (getBackupJobState(app).active || busy()) {
+      return reply.code(409).send({ code: 'BACKUP_BUSY', message: '已有维护操作先开始，本次备份已取消，未加入队列' })
     }
-
-    backupExportRunner = runBackupExportJob(app)
+    const { incremental } = z.object({ incremental: z.boolean().default(false) }).parse(request.body ?? {})
+    backupExportRunner = withBackupLock(app, 'backup_export', () => runBackupExportJob(app, incremental), busy())
       .catch((error) => {
         app.log.error(error, '服务器备份导出失败')
       })
@@ -4541,6 +4123,14 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     return getBackupJobState(app)
   })
 
+  app.post('/api/admin/data/stop', async (request, reply) => {
+    await requireAdmin(app, request, reply)
+    requireLanForDataManagement(request, reply)
+    const { jobId } = z.object({ jobId: z.string().uuid() }).strict().parse(request.body)
+    requestBackupStop(app, jobId)
+    return reply.code(202).send({ stopping: true })
+  })
+
   app.get('/api/user/data/export-media/summary', async (request, reply) => {
     const auth = await requireAuth(app, request, reply)
     if (auth.role !== 'user') {
@@ -4548,9 +4138,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       return { message: '只有使用码用户可以查看自己的导出预估' }
     }
 
-    const entries = getUsageMediaArchiveEntries(app, auth.usageCodeIds)
-    const summary = summarizeUsageMediaEntries(entries)
-    return summary
+    return summarizeUsageOutputs(app.db, auth.usageCodeIds)
   })
 
   app.post('/api/user/data/export-media/start', async (request, reply) => {
@@ -4649,6 +4237,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const filePath = path.join(getUsageCodeMediaExportDir(app, auth.usageCodeIds), target.fileName)
+    if (getBackupJobState(app).active) return reply.code(503).send({ message: '维护进行中，请稍后再下载' })
     const downloadOwner = getUsageCodeMediaDownloadOwner(request)
     const lockResult = acquireUsageCodeMediaDownloadLock(auth.usageCodeIds, downloadOwner)
     if (!lockResult.ok) {

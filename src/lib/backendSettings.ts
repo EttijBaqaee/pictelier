@@ -159,12 +159,15 @@ export interface BackendManagementOperationLog {
     | 'storage'
     | 'drain'
     | 'backup_export'
+    | 'backup_merge'
+    | 'instance_sync_send'
+    | 'instance_sync_receive'
     | 'backup_import'
     | 'remote_reset_usage_code'
     | 'remote_reset_admin'
     | 'remote_reset_tasks'
     | 'remote_reset_all'
-  status: 'completed' | 'failed'
+  status: 'completed' | 'failed' | 'cancelled'
   title: string
   detail: string
   createdAt: string

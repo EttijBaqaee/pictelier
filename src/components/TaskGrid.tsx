@@ -71,6 +71,7 @@ function buildPageOptions(totalPages: number, currentPage: number, visibleCount:
 
 export default function TaskGrid() {
   const tasks = useStore((s) => s.tasks)
+  const showSyncNotice = useStore(s => s.authStatus?.role === 'user' && s.authStatus.syncPrivacyNotice === true)
   const searchTags = useStore((s) => s.searchTags)
   const searchTagMode = useStore((s) => s.searchTagMode)
   const filterStatus = useStore((s) => s.filterStatus)
@@ -365,9 +366,17 @@ export default function TaskGrid() {
     )
   }
 
+  const syncNotice = showSyncNotice && (
+    <p role="note" className="mb-3 px-1 text-center text-xs leading-5 font-medium text-pretty text-red-700 sm:text-sm dark:text-red-400">
+      {t('隐私提醒：你的作品和提示词可能会同步到其他实例。建议在图片或视频生成后立即下载，确认保存成功后再删除任务。')}
+    </p>
+  )
+
   if (!tasks.length) {
     return (
-      <div className="text-center py-20 text-gray-400 dark:text-gray-500">
+      <div className="text-center text-gray-400 dark:text-gray-500">
+        {syncNotice}
+        <div className="py-20">
         {searchTags.length > 0 || filterFavorite || filterArchived || filterTaskType !== 'all' ? (
           <p className="text-sm">{t("没有找到匹配的记录")}</p>
         ) : (
@@ -388,6 +397,7 @@ export default function TaskGrid() {
             <p className="text-sm">{t("输入提示词开始生成图片")}</p>
           </>
         )}
+        </div>
       </div>
     )
   }
@@ -399,6 +409,7 @@ export default function TaskGrid() {
       className="relative min-h-[50vh] pb-8 md:pb-12"
     >
       {renderPagination('top')}
+      {syncNotice}
       {pageDirty && taskPage > 1 && <div className="mb-3 text-center"><button type="button" onClick={() => setTaskPage(1)} className="rounded-full bg-blue-50 px-4 py-2 text-sm text-blue-700 dark:bg-blue-950 dark:text-blue-200">{t('图库有更新，回到首页查看')}</button></div>}
       <div ref={gridRef} className="grid grid-cols-1 gap-4 pb-6 sm:grid-cols-2 lg:grid-cols-3">
         {tasks.map((task) => (

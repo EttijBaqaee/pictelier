@@ -53,6 +53,8 @@ import {
 import { isCompletedReminderUnread, markCompletedReminderSeen } from '../lib/announcement'
 import { defaultMaxReferenceImages, isMultiModelImageMode as isSpecialMultiModelMode, normalizeMaxReferenceImages, referenceImageLimit } from '../lib/maxReferenceImages'
 import { isMuseApi, isVideoApi } from '../../server/src/lib/providerModes'
+import Switch from './Switch'
+import InstanceSyncPanel from './InstanceSyncPanel'
 import { MUSE_BASE_URL, MUSE_MODELS } from '../../server/src/lib/museProtocol'
 import {
   fetchAdminBackupImportCandidates,
@@ -70,11 +72,10 @@ import {
   type UsageCodeMediaExportFile,
   type UsageCodeMediaExportSummary,
 } from '../lib/backendBackup'
-import { addSessionUsageCode, availableCredits, fetchAuthStatus } from '../lib/backendAuth'
-import { fetchBackendTasks } from '../lib/backendTasks'
+import { addSessionUsageCode, availableCredits } from '../lib/backendAuth'
 import { copyTextToClipboard, getClipboardFailureMessage } from '../lib/clipboard'
 import { renderTextWithLinks } from '../lib/linkify'
-import { useStore, clearAllData, clearLocalTaskCache } from '../store'
+import { useStore, refreshAuthStatus, clearLocalTaskCache } from '../store'
 import {
   ALL_VIDEO_RESOLUTION_OPTIONS,
   ALL_VIDEO_DURATION_OPTIONS,
@@ -376,27 +377,6 @@ function toServerDateTimeValue(value: string) {
   return new Date(value).toISOString()
 }
 
-function Switch({
-  checked,
-  onChange,
-  disabled = false,
-}: {
-  checked: boolean
-  onChange: (checked: boolean) => void
-  disabled?: boolean
-}) {
-  return (
-    <button
-      type="button"
-      onClick={() => onChange(!checked)}
-      disabled={disabled}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:cursor-wait disabled:opacity-60 ${checked ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
-    >
-      <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-5' : 'translate-x-1'}`} />
-    </button>
-  )
-}
-
 function PreferenceRow({
   title,
   description,
@@ -619,8 +599,6 @@ export default function SettingsModal() {
   const settings = useStore((s) => s.settings)
   const setSettings = useStore((s) => s.setSettings)
   const authStatus = useStore((s) => s.authStatus)
-  const setAuthStatus = useStore((s) => s.setAuthStatus)
-  const setTasks = useStore((s) => s.setTasks)
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
   const [draft, setDraft] = useState<AppSettings>(settings)
   const [profiles, setProfiles] = useState<BackendProviderProfile[]>([])
@@ -675,6 +653,9 @@ export default function SettingsModal() {
   const [isDeletingUsageCodeExportFiles, setIsDeletingUsageCodeExportFiles] = useState(false)
   const [importCandidates, setImportCandidates] = useState<AdminBackupImportCandidate[]>([])
   const [showImportCandidates, setShowImportCandidates] = useState(false)
+  const [mergeBackup, setMergeBackup] = useState(true)
+  const [incremental, setIncremental] = useState(false)
+  const sourceSecretRef = useRef<HTMLInputElement>(null)
   const [managementLogs, setManagementLogs] = useState<BackendManagementOperationLog[]>([])
   const [mediaStats, setMediaStats] = useState<BackendMediaStats | null>(null)
   const [maintenanceCardNow, setMaintenanceCardNow] = useState(() => Date.now())
@@ -791,7 +772,7 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
       backupState.active
       || backupState.phase === 'failed'
       || (
-        backupState.phase === 'completed'
+          (backupState.phase === 'completed' || backupState.phase === 'cancelled')
         && backupState.finishedAt
         && maintenanceCardNow - new Date(backupState.finishedAt).getTime() <= COMPLETED_MAINTENANCE_CARD_MS
       )
@@ -1909,40 +1890,6 @@ const hasUnreadEndedReminders = useMemo(
     })
   }
 
-  const refreshFromBackend = async () => {
-    const [runtimeSettings, tasks] = await Promise.all([
-      fetchBackendRuntimeSettings(),
-      fetchBackendTasks(),
-    ])
-
-    if (runtimeSettings) {
-      const nextSettings: Partial<AppSettings> = {
-        baseUrl: runtimeSettings.baseUrl,
-        apiKey: runtimeSettings.apiKey,
-        apiKeyMasked: runtimeSettings.apiKeyMasked ?? null,
-        apiKeyConfigured: runtimeSettings.apiKeyConfigured,
-        model: runtimeSettings.model,
-        apiMode: runtimeSettings.apiMode,
-        timeout: runtimeSettings.timeoutSeconds,
-        codexCli: runtimeSettings.codexCli,
-        referenceImageMode: runtimeSettings.referenceImageMode,
-        imageExtensions: runtimeSettings.imageExtensions,
-        grokApiCompat: runtimeSettings.grokApiCompat,
-        xaiImage2kEnabled: runtimeSettings.xaiImage2kEnabled,
-        responseFormatB64Json: runtimeSettings.responseFormatB64Json,
-        clearInputAfterSubmit: runtimeSettings.clearInputAfterSubmit,
-        persistInputOnRestart: runtimeSettings.persistInputOnRestart,
-        reuseTaskApiProfileTemporarily: runtimeSettings.reuseTaskApiProfileTemporarily,
-        alwaysShowRetryButton: runtimeSettings.alwaysShowRetryButton,
-        showUsageCodeAliasOnTaskCard: runtimeSettings.showUsageCodeAliasOnTaskCard,
-      }
-      setSettings(nextSettings)
-      setDraft((prev) => ({ ...prev, ...nextSettings }))
-    }
-
-    useStore.getState().setTasks(tasks)
-  }
-
 
   const handleQueryProviderBalance = async () => {
     if (profileDraft.apiMode !== 'wavespeed' && profileDraft.apiMode !== 'kie' && profileDraft.apiMode !== 'venice_images') {
@@ -2213,11 +2160,9 @@ const hasUnreadEndedReminders = useMemo(
     if (!code) return
     setIsSaving(true)
     try {
-      const nextStatus = await addSessionUsageCode(code)
-      setAuthStatus(nextStatus)
+      await addSessionUsageCode(code)
+      await refreshAuthStatus()
       setAddCodeValue('')
-      const tasks = await fetchBackendTasks()
-      setTasks(tasks)
       useStore.getState().showToast(t("使用码已添加"), 'success')
     } catch (err) {
       useStore.getState().showToast(
@@ -2256,10 +2201,10 @@ const hasUnreadEndedReminders = useMemo(
   const startBackupExportNow = async () => {
     setIsExporting(true)
     try {
-      await startBackendBackupExport()
-      const nextStatus = await fetchAuthStatus()
-      setAuthStatus(nextStatus)
-      useStore.getState().showToast(t("服务器备份任务已启动"), 'success')
+      const started = await startBackendBackupExport(incremental)
+      await refreshAuthStatus()
+      if (started) useStore.getState().showToast(t("服务器备份任务已启动"), 'success')
+      else useStore.getState().showToast(t('已有维护操作先开始，本次备份已取消，未加入队列'), 'info')
     } catch (err) {
       useStore.getState().showToast(
         t("启动备份失败：{0}", err instanceof Error ? err.message : String(err)),
@@ -2272,8 +2217,8 @@ const hasUnreadEndedReminders = useMemo(
 
   const handleExportBackup = () => {
     setConfirmDialog({
-      title: t("开始服务器备份"),
-      message: t("确认后会先停止新的写入请求。系统会等待现有任务队列执行完成，再自动冻结普通用户和管理员的写入操作，然后开始生成服务器备份包。"),
+      title: incremental ? t('开始增量备份') : t("开始服务器备份"),
+      message: t('所有终端将暂停提交和派发新任务。执行中的任务结束后开始备份，排队任务会在备份结束后继续。'),
       confirmText: t("确认开始"),
       action: () => {
         void startBackupExportNow()
@@ -2285,8 +2230,7 @@ const hasUnreadEndedReminders = useMemo(
     setIsExporting(true)
     try {
       await startUsageCodeMediaExport()
-      const latestAuth = await fetchAuthStatus()
-      setAuthStatus(latestAuth)
+      await refreshAuthStatus()
       setUsageCodeExportFiles([])
       setUsageCodeDownloadStates({})
       useStore.getState().showToast(t("导出任务已开始。生成完成后可下载成品文件。"), 'success')
@@ -2428,8 +2372,7 @@ const hasUnreadEndedReminders = useMemo(
         setIsDeletingUsageCodeExportFiles(true)
         void deleteUsageCodeMediaExportFiles()
           .then(async () => {
-            const latestAuth = await fetchAuthStatus()
-            setAuthStatus(latestAuth)
+            await refreshAuthStatus()
             setUsageCodeExportFiles([])
             setUsageCodeDownloadStates({})
             useStore.getState().showToast(t("远端备份已删除"), 'success')
@@ -2543,20 +2486,37 @@ const hasUnreadEndedReminders = useMemo(
     })
   }
 
-  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const takeSecret = (field: HTMLInputElement | null) => {
+    const value = field?.value
+    if (field) field.value = ''
+    return value
+  }
+
+  const confirmRestore = (action: () => void) => setConfirmDialog(mergeBackup ? {
+    title: t('确认合并备份'), confirmText: t('合并作品'), action,
+    message: t('仅追加历史作品和对应使用码，不覆盖本机作品或设置。新增使用码默认停用且未授权节点。'),
+  } : {
+    title: t('确认恢复备份'),
+    message: t('恢复将替换当前任务、媒体、使用码和设置。所有终端将暂停写入，其他管理员无需退出。请先排空当前队列。备份中未派发的任务将取消并退回预留额度，不会自动重发。'),
+    tone: 'danger', confirmText: t('确认恢复'), action,
+  })
+
+  const handleImportFile = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
     if (!files.length) return
+    confirmRestore(() => { void restoreLocalFiles(files) })
+  }
 
+  const restoreLocalFiles = async (files: File[]) => {
     setIsImporting(true)
     try {
-      const result = await importBackendBackup(files)
-      await clearAllData({ silent: true })
-      await refreshFromBackend()
-      await loadSettings()
+      const result = await importBackendBackup(files, mergeBackup, takeSecret(sourceSecretRef.current))
+      await refreshAuthStatus()
       setShowImportCandidates(false)
       useStore.getState().showToast(
-        t("导入完成：{0} 条任务，{1} 个媒体文件", result.importedTasks, result.importedImages),
+        mergeBackup ? t('合并完成：新增 {0} 条任务、{1} 个媒体，跳过 {2} 条任务', result.importedTasks, result.importedImages, result.skippedTasks ?? 0)
+          : t("导入完成：{0} 条任务，{1} 个媒体文件", result.importedTasks, result.importedImages),
         'success',
       )
     } catch (err) {
@@ -2591,13 +2551,12 @@ const hasUnreadEndedReminders = useMemo(
   const handleImportServerBackup = async (archivePath: string) => {
     setIsImporting(true)
     try {
-      const result = await importBackendBackupFromServer(archivePath)
-      await clearAllData({ silent: true })
-      await refreshFromBackend()
-      await loadSettings()
+      const result = await importBackendBackupFromServer(archivePath, mergeBackup, takeSecret(sourceSecretRef.current))
+      await refreshAuthStatus()
       setShowImportCandidates(false)
       useStore.getState().showToast(
-        t("恢复完成：{0} 条任务，{1} 个媒体文件", result.importedTasks, result.importedImages),
+        mergeBackup ? t('合并完成：新增 {0} 条任务、{1} 个媒体，跳过 {2} 条任务', result.importedTasks, result.importedImages, result.skippedTasks ?? 0)
+          : t("恢复完成：{0} 条任务，{1} 个媒体文件", result.importedTasks, result.importedImages),
         'success',
       )
     } catch (err) {
@@ -2617,8 +2576,7 @@ const hasUnreadEndedReminders = useMemo(
     setIsClearingRemote(true)
     try {
       await resetBackendRemoteData(mode, options)
-      const latestAuth = await fetchAuthStatus()
-      useStore.getState().setAuthStatus(latestAuth)
+      await refreshAuthStatus()
       useStore.getState().showToast(t("清理任务已提交，请等待进度完成"), 'success')
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -4708,7 +4666,11 @@ const hasUnreadEndedReminders = useMemo(
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <div className="text-sm font-medium text-blue-900 dark:text-blue-100">
-                        {backupState.operation === 'backup_import'
+                        {backupState.phase === 'cancelled' ? t(backupState.message)
+                          : backupState.operation?.startsWith('instance_sync_') ? t('跨实例同步')
+                          : backupState.operation === 'backup_merge' ? t('合并作品')
+                          : backupState.operation === 'backup_scan' ? t('正在读取备份列表')
+                          : backupState.operation === 'backup_import'
                           ? backupState.phase === 'completed'
                             ? t("服务器备份恢复已完成")
                             : backupState.phase === 'failed'
@@ -4716,7 +4678,7 @@ const hasUnreadEndedReminders = useMemo(
                               : t("正在恢复服务器备份")
                           : backupState.operation === 'backup_export'
                             ? backupState.phase === 'preparing'
-                              ? t("正在等待任务队列完成")
+                              ? t('等待在途操作结束')
                               : backupState.phase === 'running'
                                 ? t("正在生成服务器备份包")
                                 : backupState.phase === 'completed'
@@ -4795,6 +4757,8 @@ const hasUnreadEndedReminders = useMemo(
                   )}
                 </div>
               </div>
+              <InstanceSyncPanel disabled={isImporting || isExporting || isClearingRemote || Boolean(backupState?.active)} onRunning={setIsImporting} />
+              <PreferenceRow title={t('增量备份')} description={t('首次建立基线，之后复用未变化的媒体分卷。每个备份目录均可独立恢复。')} checked={incremental} onChange={setIncremental} />
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -4802,7 +4766,7 @@ const hasUnreadEndedReminders = useMemo(
                   disabled={isExporting || isImporting || isClearingRemote || Boolean(backupState?.active)}
                   className="rounded-xl border border-gray-200/80 bg-gray-50/60 px-4 py-2.5 text-sm text-gray-700 transition hover:bg-gray-100/80 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:hover:bg-white/[0.06]"
                 >
-                  {isExporting ? t("提交中...") : backupState?.active ? t("备份进行中") : t("生成服务器备份包")}
+                  {isExporting ? t("提交中...") : backupState?.active ? t("备份进行中") : incremental ? t('开始增量备份') : t("生成服务器备份包")}
                 </button>
                 <button
                   type="button"
@@ -4810,13 +4774,20 @@ const hasUnreadEndedReminders = useMemo(
                   disabled={isImporting || isExporting || isClearingRemote || Boolean(backupState?.active)}
                   className="rounded-xl border border-gray-200/80 bg-gray-50/60 px-4 py-2.5 text-sm text-gray-700 transition hover:bg-gray-100/80 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:hover:bg-white/[0.06]"
                 >
-                  {isImporting ? t("读取中...") : t("选择并恢复备份")}
+                  {isImporting ? t("读取中...") : t('读取备份 / 合并')}
                 </button>
               </div>
               <div className="rounded-xl border border-dashed border-gray-200/80 bg-white/40 px-3 py-2 text-xs leading-5 text-gray-500 dark:border-white/[0.08] dark:bg-white/[0.02] dark:text-gray-400">
                 {t("每次服务器备份都会写入 `backups/备份批次目录/`。大体积备份会拆成引导文件和多个分包。恢复本地分包时，需要把同一目录内的 `.index.json` 和全部 `.zip` 一起上传。")}</div>
               {showImportCandidates && (
                 <div className="space-y-3 rounded-xl border border-gray-200/80 bg-white/50 p-3 dark:border-white/[0.08] dark:bg-white/[0.03]">
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1 text-sm dark:bg-white/[0.06]">
+                    {[true, false].map(merge => <button key={String(merge)} type="button" aria-pressed={mergeBackup === merge} onClick={() => setMergeBackup(merge)}
+                      className={`rounded-lg px-2 py-2 font-medium transition ${mergeBackup === merge ? 'bg-white shadow-sm dark:bg-gray-700 ' + (merge ? 'text-blue-500 dark:text-blue-300' : 'text-red-500 dark:text-red-300') : 'text-gray-500 dark:text-gray-400'}`}>
+                      {merge ? t('合并作品') : t('覆盖恢复')}</button>)}
+                  </div>
+                  <label className="block text-sm">{t('来源 APP_SECRET（可选）')}<input type="password" ref={sourceSecretRef} maxLength={4096} autoComplete="new-password" className="mt-1 block w-full rounded-xl border border-gray-300 bg-transparent px-3 py-2 dark:border-white/15" /></label>
+                  <p className="text-xs leading-5 text-gray-500 dark:text-gray-400">{t('仅当加密备份来自不同密钥的实例时填写。本机备份和旧版明文清单可留空。')}</p>
                   <div className="flex items-center justify-between gap-3">
                     <div className="text-sm font-medium text-gray-800 dark:text-gray-100">{t("可导入的服务器备份目录")}</div>
                     <button
@@ -4851,11 +4822,11 @@ const hasUnreadEndedReminders = useMemo(
                           <div className="mt-2 flex justify-end">
                             <button
                               type="button"
-                              onClick={() => void handleImportServerBackup(item.filePath)}
+                              onClick={() => confirmRestore(() => { void handleImportServerBackup(item.filePath) })}
                               disabled={isImporting || isExporting || isClearingRemote || Boolean(item.missingPartNames?.length)}
                               className="rounded-lg border border-gray-200/80 bg-gray-50/80 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-gray-200 dark:hover:bg-white/[0.1]"
                             >
-                              {isImporting ? t("恢复中...") : item.kind === 'split' ? t("恢复这组备份") : t("从该文件恢复")}
+                              {isImporting ? t("恢复中...") : mergeBackup ? t('合并作品') : item.kind === 'split' ? t("恢复这组备份") : t("从该文件恢复")}
                             </button>
                           </div>
                         </div>

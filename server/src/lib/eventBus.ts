@@ -17,9 +17,21 @@ export interface TaskListEventRecord {
   ownerKind?: string
 }
 
+type MaintenanceChange = 'start' | 'stopping' | 'restored' | 'end'
+
 export class TaskEventBus {
   private emitter = new EventEmitter()
   private static readonly TASK_LIST_CHANNEL = '__task-list__'
+  private static readonly MAINTENANCE = Symbol('maintenance')
+
+  notifyMaintenance(change: MaintenanceChange) {
+    this.emitter.emit(TaskEventBus.MAINTENANCE, change)
+  }
+
+  onMaintenance(listener: (change: MaintenanceChange) => void) {
+    this.emitter.on(TaskEventBus.MAINTENANCE, listener)
+    return () => { this.emitter.off(TaskEventBus.MAINTENANCE, listener) }
+  }
 
   emit(taskId: string, event: TaskEventRecord) {
     this.emitter.emit(taskId, event)

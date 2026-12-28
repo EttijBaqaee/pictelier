@@ -248,16 +248,20 @@ export function canAccessTask(auth: AuthContext, task: { ownerKind: string; owne
 export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) {
   const distribution = app.db.getDistributionSettings()
   const globalMaintenance = getBackupJobState(app)
-  const maintenance = auth?.role === 'user' && !globalMaintenance.active
+  const state = auth?.role === 'user' && !globalMaintenance.active
     ? getUsageCodeMediaExportState(app, auth.usageCodeIds)
     : globalMaintenance
+  const maintenance = auth?.role === 'admin' || (auth && state.operation === 'usage_code_media_export')
+    ? state : { ...state, syncId: undefined, includeUsers: undefined, readyTasks: undefined, saving: undefined, jobId: undefined, canStop: false, filePath: null, filename: null, error: null, message: '' }
+  const generation = auth ? app.db.getAppSetting<string>('restore_generation') : null
   const usageCodes = auth?.role === 'user' ? serializeUsageCodeList(auth.usageCodes, app.config.appSecret) : []
   return {
     authenticated: Boolean(auth),
-    cacheIdentity: auth ? hashSecret(JSON.stringify(['browser-cache-v1', auth.sessionId, auth.role, [...auth.usageCodeIds].sort()]), app.config.appSecret) : null,
+    cacheIdentity: auth ? hashSecret(JSON.stringify(['browser-cache-v1', auth.sessionId, auth.role, [...auth.usageCodeIds].sort(), ...(generation ? [generation] : [])]), app.config.appSecret) : null,
     role: auth?.role ?? null,
     distributionEnabled: distribution.enabled,
-    submissionsPaused: Boolean(auth && app.db.getAppSetting<boolean>('pause_submissions')),
+    syncPrivacyNotice: auth?.role === 'user' && app.config.allowSyncSource === true,
+    submissionsPaused: Boolean(auth && (globalMaintenance.active || app.db.getAppSetting<boolean>('pause_submissions'))),
     adminConfigured: Boolean(app.config.adminPassword),
     maintenance,
     user: serializeAggregatedUser(usageCodes),

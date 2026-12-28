@@ -135,9 +135,9 @@ export async function pollVideoGeneration(provider: ProviderProfileRecord, apiKe
   return response.json() as Promise<VideoPollResult>
 }
 
-export async function hashFile(file: string) {
+export async function hashFile(file: string, signal?: AbortSignal) {
   const digest = crypto.createHash('sha256')
-  for await (const chunk of createReadStream(file)) digest.update(chunk)
+  for await (const chunk of createReadStream(file, { signal })) digest.update(chunk)
   return digest.digest('hex')
 }
 

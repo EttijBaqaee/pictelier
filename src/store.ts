@@ -906,10 +906,14 @@ export function getCodexCliPromptKey(settings: AppSettings): string {
 
 let privacyTransition = Promise.resolve()
 let privacyInitialized = false
+let authRequest = 0
+let appliedAuthRequest = 0
 
-async function applyAuthStatus(status: AuthStatus) {
+async function applyAuthStatus(status: AuthStatus, request = ++authRequest) {
   // Serialize StrictMode initialization and auth refreshes before restoring drafts.
   privacyTransition = privacyTransition.catch(() => undefined).then(async () => {
+    if (request < appliedAuthRequest) return
+    appliedAuthRequest = request
     const next = status.authenticated ? status.cacheIdentity ?? null : null
     const previous = localStorage.getItem(PRIVATE_OWNER_KEY)
     const changed = !privacyInitialized || previous !== next || getPrivateCacheIdentity() !== next
@@ -938,7 +942,8 @@ async function applyAuthStatus(status: AuthStatus) {
         lightboxImageList: [], lightboxStartEditor: false, showSettings: false,
         maskEditorImageId: null, pendingInputImages: 0, loadedTaskImageIds: [],
         taskPage: 1, taskTotal: 0, isRefreshingTasks: false,
-        taskImageBlurOverrides: {}, settings: { ...state.settings, apiKey: '', proxyUrl: '' },
+        confirmDialog: null, taskImageBlurOverrides: {}, settings: { ...state.settings, apiKey: '', proxyUrl: '',
+          ...(!preserveDraft ? { providerProfileId: null } : {}) },
         ...(!preserveDraft ? { prompt: '', inputImages: [], maskDraft: null } : {}),
       }))
       if (next) localStorage.setItem(PRIVATE_OWNER_KEY, next)
@@ -1019,11 +1024,14 @@ export async function restorePersistedInputDrafts() {
 
 /** 初始化：从 IndexedDB 加载任务和图片缓存，清理孤立图片 */
 export async function initStore() {
+  const request = ++authRequest
   let authStatus: AuthStatus | null = null
   try {
     authStatus = await fetchAuthStatus()
-    await applyAuthStatus(authStatus)
+    await applyAuthStatus(authStatus, request)
+    if (request < appliedAuthRequest) return
   } catch (err) {
+    if (request < appliedAuthRequest) return
     authStatus = null
     useStore.getState().setAuthStatus({
       authenticated: false,
@@ -1046,15 +1054,13 @@ export async function initStore() {
   }
 
   if (!authStatus?.authenticated) {
-    await applyAuthStatus(useStore.getState().authStatus!)
-    closeTaskListEventSource()
-    taskStreamInitialized = false
-    useStore.getState().setTasks([])
     return
   }
 
+  const epoch = getPrivateCacheEpoch()
   try {
     const runtimeSettings = await fetchBackendRuntimeSettings()
+    if (!isPrivateCacheEpoch(epoch)) return
     if (runtimeSettings) {
       const currentSettings = useStore.getState().settings
       useStore.getState().setSettings({
@@ -1067,6 +1073,8 @@ export async function initStore() {
         apiMode: runtimeSettings.apiMode,
         timeout: runtimeSettings.timeoutSeconds,
         codexCli: runtimeSettings.codexCli,
+        referenceImageMode: runtimeSettings.referenceImageMode,
+        xaiImage2kEnabled: runtimeSettings.xaiImage2kEnabled,
         imageExtensions: runtimeSettings.imageExtensions,
         grokApiCompat: runtimeSettings.grokApiCompat,
         responseFormatB64Json: runtimeSettings.responseFormatB64Json,
@@ -1093,17 +1101,19 @@ export async function initStore() {
     )
   }
 
+  if (!isPrivateCacheEpoch(epoch)) return
   await restorePersistedInputDrafts()
-
-  setupTaskStreams()
+  if (isPrivateCacheEpoch(epoch)) setupTaskStreams()
 }
 
 export async function refreshAuthStatus(options: { silent?: boolean } = {}) {
-  const wasAuthenticated = useStore.getState().authStatus?.authenticated
+  const request = ++authRequest
+  const previous = useStore.getState().authStatus
   try {
     const status = await fetchAuthStatus()
-    await applyAuthStatus(status)
-    if (status.authenticated && wasAuthenticated === false) await initStore()
+    await applyAuthStatus(status, request)
+    if (request < appliedAuthRequest) return
+    if (status.authenticated && (!previous?.authenticated || status.cacheIdentity !== previous.cacheIdentity)) await initStore()
     if (!status.authenticated) {
       closeTaskListEventSource()
       taskStreamInitialized = false
@@ -1128,10 +1138,12 @@ export async function logout() {
   taskStreamInitialized = false
   useStore.getState().setTasks([])
   useStore.getState().setDetailTaskId(null)
+  const request = ++authRequest
   try {
     const status = await fetchAuthStatus()
-    await applyAuthStatus(status)
+    await applyAuthStatus(status, request)
   } catch {
+    if (request < appliedAuthRequest) return
     useStore.getState().setAuthStatus({
       authenticated: false,
       role: null,
@@ -1149,6 +1161,7 @@ export async function logout() {
 export async function submitTask(options: { allowFullMask?: boolean; usageCodeId?: string | null } = {}) {
   const state = useStore.getState()
   if (state.isSubmittingTask) return
+  if (!state.authStatus?.authenticated || state.authStatus.submissionsPaused) return
   if (state.pendingInputImages > 0 || state.inputImages.some((image) => !image.dataUrl)) {
     state.showToast(t("参考图仍在读取或处理，请等待完成后再提交"), 'info')
     return
@@ -1249,6 +1262,7 @@ async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeI
       const error = musePromptError(requestPrompt, orderedInputImages.length, taskMode === 'video')
       if (error) { showToast(t(error), 'error'); return }
     }
+    if (!isPrivateCacheEpoch(epoch) || useStore.getState().authStatus?.submissionsPaused) return
     const result = await createBackendTask({
       prompt: requestPrompt,
       params: normalizedParams,
@@ -1268,9 +1282,8 @@ async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeI
     const task = result.task
     if (!isPrivateCacheEpoch(epoch)) return
     await cacheSubmittedTaskImages(task, orderedInputImages.map((image, index) => ({ ...image, dataUrl: inputDataUrls[index] })), taskMode === 'image' ? maskDraft?.maskDataUrl : undefined)
-    if (result.auth) {
-      useStore.getState().setAuthStatus(result.auth)
-    }
+    if (!isPrivateCacheEpoch(epoch)) return
+    if (result.auth) scheduleAuthRefresh(0)
 
     if (useStore.getState().taskPage === 1) scheduleTaskRefresh(0)
     else useStore.setState({ taskPageDirty: true })
@@ -2074,10 +2087,14 @@ function setupGlobalTaskListStream() {
   if (taskListEventSource || typeof window === 'undefined') return
 
   const source = new EventSource(appUrl('/api/tasks/events'))
+  source.addEventListener('maintenance', () => {
+    if (source === taskListEventSource) void refreshAuthStatus({ silent: true })
+  })
   source.addEventListener('snapshot', () => {
     scheduleTaskRefresh(0)
   })
   source.addEventListener('task', (event) => {
+    if (source !== taskListEventSource) return
     const payload = JSON.parse((event as MessageEvent<string>).data) as
       | { type: 'delete'; taskId: string }
       | { type: 'upsert'; task: TaskRecord }

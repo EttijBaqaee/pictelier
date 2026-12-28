@@ -26,6 +26,7 @@ export class TaskWorker {
   private running = new Set<string>()
   private cancelled = new Set<string>()
   private pending: string[] = []
+  private dispatchPaused = false
   private maxConcurrentTasks: number
 
   constructor(
@@ -58,8 +59,13 @@ export class TaskWorker {
     this.drain()
   }
 
+  setDispatchPaused(paused: boolean) {
+    this.dispatchPaused = paused
+    if (!paused) this.drain()
+  }
+
   private drain() {
-    while (this.running.size < this.maxConcurrentTasks && this.pending.length > 0) {
+    while (!this.dispatchPaused && this.running.size < this.maxConcurrentTasks && this.pending.length > 0) {
       const taskId = this.pending.shift()
       if (!taskId || this.running.has(taskId)) continue
       if (this.cancelled.has(taskId) || !this.db.taskExists(taskId)) {

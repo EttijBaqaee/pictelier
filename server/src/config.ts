@@ -52,6 +52,7 @@ const envSchema = z.object({
   REFERENCE_BASE_PATH: z.string().optional(),
   HEALTH_BASE_PATH: z.string().optional(),
   TRUSTED_PROXIES: z.string().default(''),
+  ALLOW_SYNC_SOURCE: z.string().optional(),
   UPLOAD_MAX_FILE_MB: z.coerce.number().int().min(1).max(1024).default(32),
   UPLOAD_MAX_TOTAL_MB: z.coerce.number().int().min(1).max(2048).default(128),
   PORT: z.coerce.number().int().positive().default(8787),
@@ -112,6 +113,7 @@ if (trustedProxies.some((value) => ['true', '*', '0.0.0.0/0', '::/0'].includes(v
 export const appConfig = {
   ...resolveBasePaths(parsed),
   trustedProxies: trustedProxies.length ? trustedProxies : false as false,
+  allowSyncSource: parsed.ALLOW_SYNC_SOURCE === 'yes',
   uploadFileBytes: parsed.UPLOAD_MAX_FILE_MB * 1024 * 1024,
   uploadTotalBytes: parsed.UPLOAD_MAX_TOTAL_MB * 1024 * 1024,
   port: parsed.PORT,

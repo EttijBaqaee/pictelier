@@ -6,7 +6,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.27
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.28
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -33,6 +33,8 @@ services:
       HEALTH_BASE_PATH: "${HEALTH_BASE_PATH:-}"
       # 可选：默认留空，不信任转发 IP；只填实际反向代理 IP 或受限 CIDR，多个值用逗号分隔。
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
+      # 被同步端默认关闭。只有明确设置小写 yes 才允许发码和被其他实例同步；主动接收不受影响。
+      ALLOW_SYNC_SOURCE: "${ALLOW_SYNC_SOURCE:-no}"
       # 可选：单文件上传上限，默认 32 MiB；填写 1–1024 的整数。
       UPLOAD_MAX_FILE_MB: "${UPLOAD_MAX_FILE_MB:-32}"
       # 可选：单次上传累计上限，默认 128 MiB；填写 1–2048 的整数。

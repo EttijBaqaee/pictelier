@@ -1,0 +1,42 @@
+import { useEffect, useState } from 'react'
+import { cancelSyncReservation, syncSlots, type SyncSlot } from '../lib/backendBackup'
+import { t } from '../lib/i18n'
+
+export const syncDate = (ms: number) => new Date(ms).toLocaleString(undefined, {
+  timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+}) + ' UTC+8'
+
+export function ReservationList({ slots, onChange }: { slots: SyncSlot[]; onChange: (slots: SyncSlot[]) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function cancel(id: string) {
+    setBusy(true); setError('')
+    try {
+      await cancelSyncReservation(id)
+      onChange(slots.map(slot => slot.reservation?.id === id ? { ...slot, reservation: undefined } : slot))
+    } catch (err) { setError(err instanceof Error ? t(err.message) : t('操作失败')) }
+    finally {
+      await syncSlots().then(onChange).catch(() => undefined)
+      setBusy(false)
+    }
+  }
+  return <>{slots.map(({ slot, reservation }) => reservation && <div key={reservation.id} className="my-3 space-y-1 rounded-xl border border-blue-200 bg-blue-50/60 p-3 text-sm text-gray-800 dark:border-blue-400/30 dark:bg-blue-500/10 dark:text-gray-100">
+    <div className="flex flex-wrap items-center justify-between gap-1">
+      <span className="font-medium">{t('同步预约单 · 槽位 {0}', slot)}</span>
+      <button type="button" disabled={busy} onClick={() => void cancel(reservation.id)} className="rounded-lg border border-red-300 px-2 py-1.5 text-xs font-medium text-red-600 disabled:opacity-50 dark:border-red-400/40 dark:text-red-300">{t('撤销预约单')}</button>
+    </div>
+    <p className="text-xs tabular-nums">{syncDate(reservation.at)}</p>
+    <p className="text-xs text-gray-500 dark:text-gray-400">{t('到时自动同步。撤销仅取消本单，不关闭定时同步。')}</p>
+  </div>)}{error && <p role="alert" className="text-xs text-red-500">{error}</p>}</>
+}
+
+// A modal maintenance dialog otherwise hides the only cancellation control.
+export function MaintenanceReservations() {
+  const [slots, setSlots] = useState<SyncSlot[]>([])
+  useEffect(() => {
+    let active = true
+    void syncSlots().then(list => { if (active) setSlots(list) }).catch(() => undefined)
+    return () => { active = false }
+  }, [])
+  return <ReservationList slots={slots} onChange={setSlots} />
+}

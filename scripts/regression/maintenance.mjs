@@ -1,0 +1,494 @@
+// Run after build:server. In-memory databases, loopback and synthetic media only.
+import assert from 'node:assert/strict'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { AppDatabase } from '../../server/dist/lib/db.js'
+import { TaskWorker } from '../../server/dist/lib/taskWorker.js'
+import { TaskEventBus } from '../../server/dist/lib/eventBus.js'
+import { Submission, receiving } from '../../server/dist/lib/submissions.js'
+import { iterateUsageOutputs, readBackupTasks, summarizeUsageOutputs, taskOrigins } from '../../server/dist/lib/archiveData.js'
+import { planArchive, writeArchive } from '../../server/dist/lib/archiveWriter.js'
+import { planIncremental, reuseVerifiedFile } from '../../server/dist/lib/incrementalBackup.js'
+import { commitMergedMedia, planMerge } from '../../server/dist/lib/mergeBackup.js'
+import { transferUrl, stageDelta, transferType } from '../../server/dist/lib/instanceTransfer.js'
+import { cancelReservation, manualInput, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot } from '../../server/dist/lib/syncSlots.js'
+import { allowedAt, nextOpening, nextSchedule, outsideWindow, scheduleSchema, WindowClosed } from '../../server/dist/lib/syncSchedule.js'
+import { encryptText } from '../../server/dist/lib/crypto.js'
+import { codeSchema, createPairing, identity, invalidCode, rejected } from '../../server/dist/lib/syncPairing.js'
+import { connectChannel, registerChannel } from '../../server/dist/lib/syncChannel.js'
+import { backupSettingIsPortable, DiscardSync, incrementalSaveSignal, patchBackupJobState } from '../../server/dist/lib/maintenance.js'
+import { commitRestoredMedia, extractMedia, groupBackupParts } from '../../server/dist/lib/restoreMedia.js'
+import { backupSignal, getBackupJobState, requestBackupStop, sealBackup, waitForBackupBoundary, withBackupLock, recoverInterruptedMaintenance } from '../../server/dist/lib/maintenance.js'
+
+const unzipper = createRequire(new URL('../../server/package.json', import.meta.url))('unzipper')
+const Fastify = createRequire(new URL('../../server/package.json', import.meta.url))('fastify')
+const sha = data => createHash('sha256').update(data).digest('hex')
+const temp = await realpath(tmpdir())
+const work = await mkdtemp(path.join(temp, 'pictelier-maintenance-'))
+const db = new AppDatabase(':memory:')
+const sql = db.sqlite
+const taskEvents = new TaskEventBus()
+const taskWorker = new TaskWorker(db, taskEvents, { maxConcurrentTasks: 1, mediaDir: work })
+const app = { db, taskWorker, taskEvents, config: { mediaDir: work }, log: { warn() {} } }
+const insert = `INSERT INTO tasks(id,prompt,status,progress_percent,current_step,params_json,created_at,updated_at,owner_kind,owner_usage_code_id)`
+try {
+  sql.exec(`INSERT INTO usage_codes(id,code_hash,name,created_at,updated_at) VALUES ('a','fixture-a','A','0','0'),('b','fixture-b','B','0','0');
+    WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<100001)
+    ${insert} SELECT 't'||i,'sample','succeeded',100,'succeeded','{}',printf('%09d',i),'0',
+      CASE WHEN i<=5002 THEN 'usage_code' ELSE 'admin' END,
+      CASE WHEN i<=5001 THEN 'a' WHEN i=5002 THEN 'b' ELSE NULL END FROM s;
+    UPDATE tasks SET is_favorite=1, is_archived=1 WHERE id='t1';
+    INSERT INTO task_images(id,task_id,kind,file_path,mime_type,bytes,sha256,created_at,sort_order) VALUES
+      ('z','t1','output','z.png','image/png',21,'x','0',2),('a','t1','video_output','a.mp4','video/mp4',34,'x','0',1),
+      ('b','t1','thumb','b.png','image/png',5,'x','0',0),('c','t5002','output','c.png','image/png',89,'x','0',0),
+      ('d','t5003','output','d.png','image/png',90,'x','0',0);
+    INSERT INTO task_events(task_id,status,step,percent,created_at) VALUES('t1','succeeded','succeeded',100,'0');`)
+  const snapshot = readBackupTasks(db)
+  assert.equal(snapshot.tasks.length, 100001)
+  assert.equal(snapshot.tasks.at(-1).id, 't1')
+  assert.equal(snapshot.tasks.at(-1).isArchived, true)
+  assert.equal(snapshot.tasks.at(-1).isFavorite, true)
+  assert.equal(snapshot.taskImages.length, 5)
+  assert.deepEqual(readBackupTasks(db, 'admin').taskImages.map(i => i.id), ['d'])
+  assert.equal(readBackupTasks(db, 'with_users').taskImages.length, 5)
+  assert.equal(db.getUsageCodeWithStats('a').taskCount, 5001)
+  assert.equal(db.getUsageCodeWithStats('none'), undefined)
+  assert.deepEqual([...iterateUsageOutputs(db, [])], [])
+  assert.deepEqual([...iterateUsageOutputs(db, ['a','a'])].map(i => i.filePath), ['a.mp4','z.png'])
+  assert.deepEqual(summarizeUsageOutputs(db, ['a']), { imageCount: 1, videoCount: 1, totalBytes: 55 })
+  assert.equal(summarizeUsageOutputs(db, ['b','a']).totalBytes, 144)
+  console.log('PASS 100001 tasks, 5001 per owner, archive flags, ordering, scope and totals')
+
+  const starts = []
+  const active = Promise.withResolvers()
+  taskWorker.process = async id => { starts.push(id); if (id === 't1') await active.promise }
+  taskWorker.enqueue('t1')
+  taskWorker.enqueue('t2')
+  assert.throws(() => withBackupLock(app, 'backup_import', async () => {}), { statusCode: 409 })
+  const changes = []
+  taskEvents.onMaintenance(change => changes.push(change))
+  const otherTerminal = { ...app }
+  const upload = new Submission(app)
+  const lock = withBackupLock(app, 'backup_export', async () => {
+    assert.equal(getBackupJobState(otherTerminal).active, true)
+    assert.throws(() => withBackupLock(otherTerminal, 'backup_import', async () => {}), { statusCode: 409 })
+    assert.throws(() => withBackupLock(otherTerminal, 'backup_scan', async () => {}), { statusCode: 409 })
+    assert.throws(() => upload.commit('admin', 'test-retry', [], () => assert.fail('admitted')), { statusCode: 503 })
+    await upload.close()
+    active.resolve()
+    await waitForBackupBoundary(app, receiving)
+    taskWorker.configure(db.getDistributionSettings())
+    assert.deepEqual(starts, ['t1'])
+    assert.equal(taskWorker.getSnapshot().pendingCount, 1)
+    throw new Error('synthetic failure')
+  })
+  await assert.rejects(lock, /synthetic failure/)
+  assert.deepEqual(starts, ['t1','t2'])
+  assert.deepEqual(changes, ['start','end'])
+  assert.equal(getBackupJobState(app).active, false)
+  const stopping = withBackupLock(app, 'backup_export', async () => {
+    const signal = backupSignal(app)
+    const jobId = getBackupJobState(app).jobId
+    assert.throws(() => requestBackupStop(otherTerminal, 'expired'), { statusCode: 409 })
+    requestBackupStop(otherTerminal, jobId)
+    assert.equal(signal.aborted, true)
+    assert.equal(getBackupJobState(app).stopping, true)
+    await waitForBackupBoundary(app, new Set())
+  })
+  await assert.rejects(stopping, { statusCode: 409 })
+  await withBackupLock(app, 'backup_import', async () => {
+    sealBackup(app)
+    assert.throws(() => requestBackupStop(otherTerminal, getBackupJobState(app).jobId), { statusCode: 409 })
+    assert.equal(backupSignal(app).aborted, false)
+  })
+  db.setAppSetting('backup_job_state', { active: true, operation: 'backup_export' })
+  recoverInterruptedMaintenance(app)
+  assert.equal(getBackupJobState(app).phase, 'failed')
+  await withBackupLock(app, 'instance_sync_receive', async () => {
+    const { jobId } = getBackupJobState(app)
+    assert.throws(() => requestBackupStop(otherTerminal, jobId), { statusCode: 409 })
+    assert.throws(() => requestBackupStop(otherTerminal, jobId, 'other'), { statusCode: 409 })
+    requestBackupStop(otherTerminal, jobId, 'current')
+    assert.ok(backupSignal(app).aborted)
+  }, false, 'current')
+  await withBackupLock(app, 'instance_sync_receive', async () => {
+    const { jobId } = getBackupJobState(app)
+    assert.throws(() => requestBackupStop(otherTerminal, jobId, 'stale', 'discard'), { statusCode: 409 })
+    patchBackupJobState(app, { readyTasks: 2 })
+    requestBackupStop(otherTerminal, jobId, 'current', 'discard')
+    assert.ok(backupSignal(app).reason instanceof DiscardSync)
+    assert.equal(incrementalSaveSignal(app).aborted, false)
+    assert.equal(getBackupJobState(app).canStop, false)
+    assert.throws(() => sealBackup(app), DiscardSync)
+    for (const mode of ['save','force','discard']) assert.throws(() => requestBackupStop(app, jobId, 'current', mode), { statusCode: 409 })
+  }, false, 'current')
+  await withBackupLock(app, 'instance_sync_receive', async () => {
+    const { jobId } = getBackupJobState(app)
+    patchBackupJobState(app, { readyTasks: 1 })
+    requestBackupStop(app, jobId, 'other', 'save')
+    assert.throws(() => requestBackupStop(app, jobId, 'other', 'discard'), { statusCode: 409 })
+    assert.ok(!backupSignal(app).aborted && incrementalSaveSignal(app).aborted)
+  }, false, 'other')
+  for (const operation of ['instance_sync_receive', 'instance_sync_send']) await withBackupLock(app, operation, async () => {
+    const { jobId } = getBackupJobState(app)
+    if (operation === 'instance_sync_receive') sealBackup(app)
+    assert.throws(() => requestBackupStop(app, jobId, 'protected', 'discard'), { statusCode: 409 })
+    assert.equal(backupSignal(app).aborted, false)
+  }, false, 'protected')
+  console.log('PASS receiver-only discard, stale IDs, conflicting choices and sealed commit')
+  assert.equal(transferUrl('example.invalid/app/').pathname, '/app/api/instance-sync/v2/channel')
+  assert.equal(transferUrl('http://192.168.1.8:8080').protocol, 'http:')
+  assert.throws(() => transferUrl('file:///test'))
+  assert.throws(() => transferUrl('https://example.invalid/?secret=fixture'))
+  console.log('PASS mutual exclusion, in-flight submission, frozen dispatch, failure release and interrupted lock')
+
+  const text = 'a'.repeat(65535) + '🌊' + '绘坊'.repeat(50000)
+  const media = Buffer.alloc(200000, 42)
+  const file = { filePath: 'a.png', bytes: media.length, sha256: sha(media) }
+  const textFiles = [{ name: 'manifest.json', content: text }]
+  const many = Array(65534).fill({ ...file, bytes: 1 })
+  const plan = planArchive('b', many, textFiles, 3500000000)
+  assert.deepEqual(plan.splitPlan.parts.map(p => p.files.length), [65533,1])
+  assert.equal(plan.splitPlan.parts[1].beforeBytes, Buffer.byteLength(text) + 65533)
+  assert.equal(plan.splitPlan.parts[1].beforeFiles, 65534)
+  assert.equal(planArchive('b', [file], textFiles, media.length).splitPlan.parts[0].files.length, 0)
+  assert.equal(planArchive('b', [file], [], media.length).splitPlan, null)
+  const output = path.join(work, 'test.zip')
+  await writeFile(path.join(work,file.filePath), media)
+  const result = await writeArchive(output, { files: [file], textFiles, mediaDir: work })
+  const signal = new AbortController().signal
+  const baseline = await planIncremental(work, 'snapshot', [file], textFiles, signal)
+  assert.deepEqual(baseline.splitPlan.parts.map(p => p.files.length), [0, 1])
+  const badLink = path.join(work, 'bad-link')
+  assert.equal(await reuseVerifiedFile(output, badLink, { ...result, sha256: sha('wrong') }, signal), false)
+  assert.ok(!(await readdir(work)).includes('bad-link'))
+  const data = await readFile(output)
+  assert.equal(result.bytes, data.length)
+  assert.equal(result.sha256, sha(data))
+  const zip = await unzipper.Open.file(output)
+  assert.equal((await zip.files[0].buffer()).toString(), text)
+  await extractMedia(zip.files[1].stream(), path.join(work, 'copy'), file)
+  assert.equal(sha(await readFile(path.join(work, 'copy'))), file.sha256)
+  await assert.rejects(extractMedia(Readable.from([Buffer.alloc(media.length)]), path.join(work, 'bad'), file), /校验/)
+  await assert.rejects(writeArchive(output, { files: [{ ...file, bytes: 1 }], textFiles: [], mediaDir: work }), /大小/)
+  assert.equal(sha(await readFile(output)), result.sha256)
+  assert.equal((await readdir(work)).some(name => name.endsWith('.partial')), false)
+  const parts = [{ name: 'part.zip' }]
+  assert.throws(() => groupBackupParts([file], parts, []), /缺少/)
+  assert.equal(groupBackupParts([file], parts, [{ ...file, partName: 'part.zip' }]).get('part.zip').length, 1)
+  console.log('PASS classic ZIP limits, Unicode boundaries, media round trip, corruption and partial-write cleanup')
+
+  sql.exec(`DELETE FROM tasks;
+    ${insert} VALUES('q','fixture','queued',5,'queued','{}','0','0','admin',NULL);
+    INSERT INTO auth_sessions(id,token_hash,role,expires_at,created_at,last_seen_at)
+    VALUES('one','fixture-1','admin','2999','0','0'),('two','fixture-2','admin','2999','0','0');`)
+  sql.prepare('INSERT INTO task_submissions VALUES (?,?,?,?)').run('admin', 'test-retry', sha('[]'), 'q')
+  db.setAppSetting('pause_submissions', true)
+  const saved = { ...readBackupTasks(db), taskEvents: [], usageCodes: [], usageQuotaEvents: [],
+    usageCodeActivityLogs: [], providerProfiles: [], appSettings: [] }
+  const live = path.join(work,'live'), stage = path.join(work,'stage'), old = path.join(work,'old')
+  await mkdir(live)
+  await mkdir(stage)
+  await writeFile(path.join(live,'old'), 'old')
+  await writeFile(path.join(stage,'new'), 'new')
+  assert.throws(() => commitRestoredMedia(live, stage, old, () => db.replaceFullBackup({ ...saved, tasks: [...saved.tasks, ...saved.tasks] })), /UNIQUE/)
+  assert.deepEqual(await readdir(live), ['old'])
+  assert.equal(db.getTask('q').status, 'queued')
+  await withBackupLock(app, 'backup_import', async () => {
+    commitRestoredMedia(live, stage, old, () => db.replaceFullBackup(saved))
+    assert.equal(getBackupJobState(otherTerminal).active, true)
+    assert.equal(db.getAppSetting('pause_submissions'), true)
+  })
+  assert.deepEqual(await readdir(live), ['new'])
+  assert.equal(db.listActiveTasks().length, 0)
+  assert.equal(sql.prepare('SELECT COUNT(*) n FROM auth_sessions').get().n, 2)
+  assert.equal(sql.prepare('SELECT COUNT(*) n FROM task_submissions').get().n, 1)
+  db.replaceFullBackup({ ...saved, taskReceipts: undefined })
+  assert.equal(sql.prepare('SELECT COUNT(*) n FROM task_submissions').get().n, 0)
+  const code = db.createUsageCode({ id: 'test', codeHash: 'fixture', codeEncrypted: '', name: 'sample', imageQuota: 8, videoQuota: 4 })
+  const sample = { ...saved.tasks[0], ownerUsageCodeId: 'test', ownerKind: 'usage_code', reservedImageCredits: 1 }
+  db.replaceFullBackup({ ...saved, taskReceipts: [], usageCodes: [{ ...code, usedImageCredits: 3, usedVideoCredits: 1 }], tasks: [
+    { ...sample, id: 'img', reservedImageCredits: 2 }, { ...sample, id: 'video', taskType: 'video' },
+    { ...sample, id: 'unknown', upstreamRequestId: 'recorded', status: 'submitted' },
+  ] })
+  assert.equal(db.getUsageCode('test').usedImageCredits, 1)
+  assert.equal(db.getUsageCode('test').usedVideoCredits, 0)
+  assert.equal(db.getTask('unknown').currentStep, 'interrupted')
+  assert.equal(db.refundTaskQuota('img', 'second'), false)
+  assert.equal(db.refundTaskQuota('unknown', 'second'), false)
+  assert.equal(db.listActiveTasks().length, 0)
+  assert.deepEqual(sql.pragma('foreign_key_check'), [])
+  console.log('PASS DB rollback and media, old manifests, replay protection, two admin sessions and manual pause')
+
+  const foreign = { ...saved, providerProfiles: [{ id: 'ignored' }], appSettings: [{ key: 'ignored' }],
+    usageCodes: [{ ...code, codeHash: 'foreign', isEnabled: 1, allowedProviderProfileIds: ['ignored'] }],
+    tasks: [{ ...sample, id: 'img', status: 'succeeded', providerProfileId: 'ignored', upstreamUsageJson: 'ignored' },
+      { ...saved.tasks[0], status: 'succeeded', id: 'video' }],
+    taskImages: [{ ...file, id: 'img1', taskId: 'img', kind: 'output', mimeType: 'image/png', width: null, height: null, createdAt: '0' }] }
+  const subset = planMerge(db, foreign, 'source')
+  subset.retainComplete(new Set(['video']))
+  assert.equal(subset.payload.tasks.length, 1)
+  assert.equal(subset.payload.taskImages.length, 0)
+  assert.equal(subset.payload.usageCodes.length, 0)
+  const { payload, origins } = planMerge(db, foreign, 'source')
+  assert.deepEqual(payload.providerProfiles, [])
+  assert.deepEqual(payload.appSettings, [])
+  assert.equal(payload.tasks[0].providerProfileId, null)
+  assert.equal(payload.tasks[0].upstreamUsageJson, null)
+  assert.equal(payload.tasks[0].ownerKind, 'usage_code')
+  assert.equal(payload.tasks[0].ownerUsageCodeId, payload.usageCodes[0].id)
+  assert.equal(payload.tasks[1].ownerKind, 'admin')
+  assert.equal(payload.tasks[1].ownerUsageCodeId, null)
+  assert.throws(() => planMerge(db, { ...foreign, usageCodes: [code] }, 'source'), /冲突/)
+  const staged = path.join(stage, payload.taskImages[0].filePath)
+  await mkdir(path.dirname(staged), { recursive: true })
+  await writeFile(staged, media)
+  assert.throws(() => commitMergedMedia(live, stage, payload, () => { throw new Error('rollback') }), /rollback/)
+  assert.equal(sha(await readFile(staged)), file.sha256)
+  commitMergedMedia(live, stage, payload, () => db.replaceFullBackup(payload, 'merge', origins))
+  assert.equal(planMerge(db, payload, 'relay', origins).payload.tasks.length, 0)
+  assert.equal(sql.prepare('SELECT COUNT(*) n FROM sync_origins').get().n, 2)
+  assert.equal(db.getUsageCode(payload.usageCodes[0].id).isEnabled, 0)
+  assert.deepEqual(db.getUsageCode(payload.usageCodes[0].id).allowedProviderProfileIds, [])
+  assert.equal(db.getTask('img').ownerUsageCodeId, 'test')
+  assert.equal(planMerge(db, foreign, 'source').payload.tasks.length, 0)
+  assert.equal(planMerge(db, foreign, 'source').payload.usageCodes.length, 0)
+  assert.deepEqual(sql.pragma('foreign_key_check'), [])
+  console.log('PASS sync scope, distinct identities, provider exclusion, disabled codes, conflict, merge rollback and replay')
+
+  const archived = JSON.parse(JSON.stringify(readBackupTasks(db).tasks))
+  assert.deepEqual(taskOrigins(archived), origins)
+  const copy = new AppDatabase(':memory:')
+  try {
+    const restored = { ...payload, tasks: archived.filter(t => t.origin) }
+    copy.replaceFullBackup(restored, 'replace', taskOrigins(restored.tasks, 'relay'))
+    assert.deepEqual(taskOrigins(readBackupTasks(copy).tasks), origins)
+    assert.equal(planMerge(copy, restored, 'another-relay', taskOrigins(restored.tasks)).payload.tasks.length, 0)
+    const native = { ...restored, tasks: [{ ...restored.tasks.find(t => t.ownerKind === 'admin'), id: 'native', origin: undefined }], taskImages: [] }
+    copy.replaceFullBackup(native, 'replace', taskOrigins(native.tasks, 'relay'))
+    assert.equal(planMerge(copy, native, 'relay').payload.tasks.length, 0)
+    assert.deepEqual(copy.sqlite.pragma('foreign_key_check'), [])
+  } finally { copy.sqlite.close() }
+  console.log('PASS backup round trip preserves original source across relay, replacement and subsequent sync')
+
+  app.config.appSecret = 'isolated-regression'
+  let clock = 0
+  const codes = createPairing(app, () => clock, () => clock)
+  const firstCode = codes.issue()
+  assert.equal(firstCode.validForMs, 30000)
+  assert.ok(/^[a-zA-Z0-9]{16}$/.test(firstCode.code) && !/[0oO1iIlLq9g47]/.test(firstCode.code))
+  for (const char of '0oO1iIlLq9g47') assert.ok(!codeSchema.safeParse('A'.repeat(15) + char).success)
+  assert.ok(!JSON.stringify(codes.list()).includes(firstCode.code))
+  clock = 29999
+  assert.equal(codes.list().pending.remainingMs, 1)
+  clock++
+  assert.equal(codes.ticket('pair'), null)
+  const replaced = codes.issue(), freshCode = codes.issue()
+  assert.notEqual(replaced.id, freshCode.id)
+  assert.equal(codes.revoke(replaced.id), false)
+  assert.equal(codes.revoke(freshCode.id), true)
+  assert.equal(codes.ticket('pair'), null)
+  codes.issue()
+  for (let i = 0; i < 5; i++) codes.failed(codes.ticket('pair'))
+  assert.equal(codes.list().pending, null)
+  const receiver = identity(app).fingerprint
+  assert.equal(receiver, identity({ ...app, config: { ...app.config, adminPassword: randomUUID() } }).fingerprint)
+  assert.throws(() => identity({ ...app, config: { appSecret: randomUUID() } }))
+  assert.equal(identity(app).fingerprint, receiver)
+  for (const key of ['instance_sync_slots', 'instance_sync_grants', 'instance_sync_identity']) assert.equal(backupSettingIsPortable(key), false)
+  console.log('PASS 16-character alphabet, exact expiry, regeneration, cancellation, attempts and persistent identity')
+  const config = { slot: 1, enabled: true, address: 'https://example.invalid/source', includeUsers: false }
+  const schedule = { ...config, code: codes.issue().code }
+  const source = sha('source'), secret = randomBytes(32).toString('hex')
+  const save = (input, at = 0, plan = { mode: 'hours', intervalHours: 1 }) => updateSlot(app, input, async config => ({ config, receiver, source, id: randomUUID(), secret, schedule: plan }), () => at)
+  const hour = 3600000
+  db.setAppSetting('instance_sync_slots', [{ ...config, credential: 'legacy', nextAt: 0, lastAt: null, result: null }])
+  retireOldCredentials(app)
+  assert.ok(!db.getAppSetting('instance_sync_slots')[0].credential && !slotList(app)[0].paired)
+  assert.throws(() => manualInput(app, config), { message: rejected })
+  for (const intervalHours of [0, 0.5, -1, 1.5, '1', 8761]) assert.equal(scheduleSchema.safeParse({ mode: 'hours', intervalHours }).success, false)
+  for (const extra of [{ intervalHours: 1 }, { schedule: { mode: 'hours', intervalHours: 1 } }, { time: '23:00' }, { window: {} }]) await assert.rejects(save({ ...schedule, ...extra }))
+  for (const slot of [0, 4]) await assert.rejects(save({ ...schedule, slot }))
+  await assert.rejects(save({ ...config, password: 'legacy' }))
+  await save(schedule)
+  await assert.rejects(save({ ...schedule, slot: 2, address: schedule.address + '/' }))
+  for (const slot of [2, 3]) await save({ ...schedule, slot, enabled: false, address: schedule.address + slot })
+  assert.equal(slotList(app).length, 3)
+  assert.ok(!JSON.stringify(slotList(app)).includes('credential'))
+  for (const value of [schedule.code, secret]) assert.ok(!JSON.stringify(db.getAppSetting('instance_sync_slots')).includes(value))
+  for (const change of [{ address: schedule.address + 'other' }, { enabled: false }, { intervalHours: 2 }, { includeUsers: true }, { slot: 2 }]) {
+    assert.throws(() => manualInput(app, { ...config, ...change }))
+    await assert.rejects(save({ ...config, ...change }))
+  }
+  await assert.rejects(updateSlot(app, { ...schedule, includeUsers: true }, async () => { throw Error('denied') }))
+  assert.ok(manualInput(app, config).secret === secret)
+  let runs = 0
+  const execute = async () => { runs++; return { confirmed: true, partial: false } }
+  await runDueSlot(app, execute, hour - 1)
+  assert.equal(runs, 0)
+  await Promise.all([runDueSlot(app, execute, hour), runDueSlot(app, execute, hour)])
+  await runDueSlot(app, execute, hour * 2 - 1)
+  assert.equal(runs, 1)
+  await runDueSlot(app, execute, hour * 8)
+  await runDueSlot(app, execute, hour * 8 + 1)
+  assert.equal(runs, 2)
+  assert.equal(slotList(app)[0].nextAt, hour * 9)
+  await save({ slot: 1, clear: true })
+  await runDueSlot(app, execute, hour * 12)
+  assert.equal(runs, 2)
+  await save(schedule, hour * 12)
+  await runDueSlot(app, async () => ({ confirmed: true, partial: false, discarded: true }), hour * 13)
+  assert.equal(slotList(app)[0].result, 'discarded')
+  assert.equal(slotList(app)[0].nextAt, hour * 14)
+  console.log('PASS three encrypted slots, credential binding, one-hour minimum and no catch-up burst')
+
+  const minute = 60000, day = 24 * hour
+  const zero = Date.parse('2026-12-28T00:00:00+08:00')
+  const daily = { mode: 'daily', time: '00:00', jitter: true }
+  const overnight = { start: '23:00', end: '02:00' }
+  const spaced = { ...daily, mode: 'days', intervalDays: 3, window: overnight }
+  for (const bad of [{ ...daily, time: '24:00' }, { ...daily, time: '2:00' }, { ...spaced, intervalDays: 0 },
+    { ...spaced, intervalDays: 1.5 }, { ...spaced, intervalDays: 366 }, { ...daily, window: { start: '01:00', end: '01:00' } }]) {
+    assert.equal(scheduleSchema.safeParse(bad).success, false)
+  }
+  assert.ok(allowedAt(spaced, zero - hour) && allowedAt(spaced, zero + 2 * hour - 1))
+  assert.equal(allowedAt(spaced, zero + 2 * hour), false)
+  assert.equal(nextOpening(spaced, zero + 2 * hour), zero + 23 * hour)
+  assert.equal(nextOpening(daily, zero + 12 * hour), zero + 12 * hour)
+  const early = nextSchedule(spaced, zero - hour, undefined, () => 0)
+  assert.equal(early.nextAt, zero - 2 * minute)
+  const late = nextSchedule(spaced, early.nextAt, early.nominalAt, n => n - 1)
+  assert.equal(late.nextAt, zero + 3 * day + 2 * minute)
+  assert.equal(nextSchedule(spaced, zero + 11 * day, late.nominalAt).nominalAt, zero + 12 * day)
+  assert.equal(nextSchedule({ ...daily, jitter: false }, zero).nextAt, zero + day)
+  assert.equal(nextSchedule({ ...daily, window: { start: '00:00', end: '00:01' } }, zero, undefined, () => 0).nextAt, zero + day)
+  const limited = { mode: 'hours', intervalHours: 1, window: { start: '09:00', end: '11:00' } }
+  const manual = { ...config, enabled: false }
+  await save({ ...schedule, enabled: false }, zero, limited)
+  const signed = manualInput(app, manual)
+  const order = reserveIfClosed(app, signed, zero)
+  assert.equal(order.at, zero + 9 * hour)
+  assert.deepEqual(reserveIfClosed(app, signed, zero + hour), order)
+  assert.deepEqual(slotList({ ...app })[0].reservation, order)
+  cancelReservation(app, order.id)
+  const replacement = reserveIfClosed(app, signed, zero + hour)
+  assert.notEqual(replacement.id, order.id)
+  assert.throws(() => cancelReservation(app, order.id))
+  let startsAtOpening = 0
+  const take = async () => { startsAtOpening++; return { confirmed: true, partial: false } }
+  await runDueSlot(app, take, order.at - 1)
+  assert.equal(startsAtOpening, 0)
+  await Promise.all([runDueSlot(app, take, order.at), runDueSlot(app, take, order.at)])
+  assert.equal(startsAtOpening, 1)
+  assert.ok(!slotList(app)[0].reservation && !slotList(app)[0].nextAt)
+  const delayed = reserveIfClosed(app, signed, order.at, new WindowClosed(10000))
+  assert.equal(delayed.at, order.at + 10000)
+  cancelReservation(app, delayed.id)
+  await save(schedule, zero, limited)
+  await runDueSlot(app, take, zero + hour)
+  const auto = slotList(app)[0].reservation
+  assert.equal(auto.at, order.at)
+  cancelReservation(app, auto.id)
+  await runDueSlot(app, take, order.at)
+  assert.equal(startsAtOpening, 1)
+  assert.equal(slotList(app)[0].nextAt, order.at + hour)
+  await runDueSlot(app, take, order.at + hour)
+  assert.equal(startsAtOpening, 2)
+  await runDueSlot(app, take, zero + 11 * hour)
+  assert.equal(slotList(app)[0].reservation.at, order.at + day)
+  await save(schedule, hour * 12)
+  assert.ok(!slotList(app)[0].reservation)
+  console.log('PASS UTC+8 daily / N days, jitter bounds, midnight, reservations, cancellation and exactly-once dispatch')
+
+  const twins = ['input', 'output'].map(kind => ({ ...file, kind, taskId: 'fresh', filePath: kind + '.png' }))
+  const paths = new Map(twins.map(item => [item.filePath, item.filePath]))
+  const control = new AbortController()
+  const ready = new Set()
+  const delta = { save: control.signal, ready, notify() {}, requestMedia: () => assert.fail('media already available') }
+  await stageDelta(db, live, delta, twins, paths, path.join(work, 'local'), () => {}, control.signal)
+  assert.deepEqual([...ready], ['fresh'])
+  const mediaBody = bytes => new Response(bytes, { headers: { 'content-type': transferType } })
+  const unique = twins.map(item => ({ ...item, sha256: sha('same'), bytes: 4 }))
+  let transfers = 0
+  await stageDelta(db, live, { ...delta, requestMedia: async indexes => { transfers++; assert.deepEqual(indexes, [0]); return mediaBody('same') } },
+    unique, paths, path.join(work, 'first'), () => {}, control.signal)
+  assert.equal(transfers, 1)
+  const unverified = new Set()
+  await assert.rejects(stageDelta(db, live, { ...delta, ready: unverified, requestMedia: async () => mediaBody('oops') },
+    unique, paths, path.join(work, 'invalid'), () => {}, control.signal), /校验失败/)
+  assert.equal(unverified.size, 0)
+  const pause = new AbortController()
+  const complete = new Set()
+  const partial = [unique[0], { ...unique[1], taskId: 'next', sha256: sha('more') }]
+  await stageDelta(db, live, { save: pause.signal, ready: complete, notify: () => pause.abort(), requestMedia: async () => mediaBody('samemore') },
+    partial, paths, path.join(work, 'partial'), () => {}, control.signal)
+  assert.deepEqual([...complete], ['fresh'])
+  console.log('PASS verified local reuse, input/output single transfer and rejection of corrupt media')
+  const beforeRestore = slotList(app)
+  db.replaceFullBackup(saved)
+  assert.equal(identity(app).fingerprint, receiver)
+  assert.deepEqual(slotList(app), beforeRestore)
+  assert.ok(manualInput(app, config).secret === secret)
+  console.log('PASS replace restore retains local identity and encrypted paired slots')
+
+  const sender = Fastify(), sourceDb = new AppDatabase(':memory:')
+  sender.decorate('config', { apiBasePath: '', appSecret: randomUUID(), allowSyncSource: true })
+  sender.decorate('db', sourceDb)
+  let sourceTime = zero
+  const sourcePairing = createPairing(sender, () => performance.now(), () => sourceTime)
+  const checkLoopback = req => assert.equal(req.ip, '127.0.0.1')
+  let authorizedSessions = 0
+  registerChannel(sender, sourcePairing, checkLoopback, () => true, grant => async path => {
+    assert.equal(path, '/session')
+    sourcePairing.use(grant)
+    authorizedSessions++
+  })
+  try {
+    const address = await sender.listen({ port: 0, host: '127.0.0.1' })
+    const settings = { ...config, address }
+    const connect = async (credential, cfg = settings, start = false) => {
+      const signal = AbortSignal.timeout(6000)
+      const channel = await connectChannel(app, cfg, credential, signal)
+      try {
+        if (start) await channel.call('session', {}, signal)
+        return channel.grant
+      } finally { channel.close() }
+    }
+    const legacy = { id: randomUUID(), secret, source: identity(sender).fingerprint, receiver, config: { ...settings, intervalHours: 1 } }
+    sourceDb.setAppSetting('instance_sync_grants', [{ id: legacy.id, encrypted: encryptText(JSON.stringify(legacy), sender.config.appSecret), issuedAt: zero, lastUsedAt: null }])
+    assert.equal(sourcePairing.ticket(legacy.id), null)
+    assert.equal(sourcePairing.list().grants.length, 0)
+    const issued = sourcePairing.issue(limited)
+    const grant = await connect(issued.code)
+    assert.deepEqual(grant.schedule, limited)
+    await assert.rejects(connect(grant, settings, true), { message: outsideWindow, waitMs: 9 * hour })
+    assert.equal(authorizedSessions, 0)
+    assert.equal(sourcePairing.list().grants[0].lastUsedAt, null)
+    sourceTime += 9 * hour
+    const list = sourcePairing.list()
+    assert.ok(grant.receiver === receiver && grant.source === list.fingerprint && list.grants[0].fingerprint === receiver)
+    assert.ok(!list.pending && !JSON.stringify(list).includes(grant.secret))
+    await assert.rejects(connect(issued.code), { message: invalidCode })
+    await assert.rejects(connect(grant, { ...settings, includeUsers: true }), { message: rejected })
+    await assert.rejects(connect({ ...grant, source: receiver }), { message: rejected })
+    await connect(grant, settings, true)
+    assert.equal(authorizedSessions, 1)
+    assert.ok(sourcePairing.revoke(grant.id))
+    await assert.rejects(connect(grant), { message: rejected })
+    assert.equal(authorizedSessions, 1)
+    console.log('PASS real TLS pairing, single use, mutual identity, source scope enforcement, reconnect and revocation')
+  } finally {
+    await sender.close()
+    sourceDb.sqlite.close()
+  }
+} finally {
+  sql.close()
+  assert.equal(await realpath(work), work)
+  assert.equal(path.dirname(work), temp)
+  assert.ok(path.basename(work).startsWith('pictelier-maintenance-'))
+  await rm(work, { recursive: true })
+}

@@ -6,7 +6,7 @@ import { imageExtensionError } from '../lib/imageCapabilities.js'
 import { validateMarkup } from '../lib/imageOutput.js'
 import { cleanupEmptyTaskMediaDirectories } from '../lib/mediaCleanup.js'
 import { Submission, paused } from '../lib/submissions.js'
-import { storageLock } from '../lib/maintenance.js'
+import { getBackupJobState, storageLock } from '../lib/maintenance.js'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import crypto from 'node:crypto'
@@ -167,7 +167,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
 
     const key = request.headers['idempotency-key']
     if (key !== undefined && (typeof key !== 'string' || !/^[\w.:-]{8,128}$/.test(key))) return reply.code(400).send({ message: '提交标识格式无效' })
-    if (paused(app) && !key) return reply.code(503).send({ message: '服务器维护中，暂不接收新任务' })
+    if (getBackupJobState(app).active || (paused(app) && !key)) return reply.code(503).send({ message: '服务器维护中，暂不接收新任务' })
     const submission = new Submission(app)
     const taskId = submission.id
     try {
@@ -500,7 +500,12 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       }))
     })
 
-    request.raw.on('close', () => {
+    const stopMaintenance = app.taskEvents.onMaintenance(change => {
+      if (!reply.raw.writableEnded) reply.raw.write(formatSseEvent('maintenance', { change }))
+      if (change === 'restored' && auth.role === 'user') reply.raw.end()
+    })
+    reply.raw.on('close', () => {
+      stopMaintenance()
       clearInterval(heartbeat)
       unsubscribe()
     })
@@ -676,7 +681,11 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       }
     })
 
-    request.raw.on('close', () => {
+    const stopMaintenance = app.taskEvents.onMaintenance(change => {
+      if (change === 'restored') reply.raw.end()
+    })
+    reply.raw.on('close', () => {
+      stopMaintenance()
       clearInterval(heartbeat)
       unsubscribe()
     })

@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import {
   buildAuthStatus,
@@ -60,6 +60,28 @@ function clearRateLimitFailures(type: 'admin-login' | 'usage-code', ip: string) 
   authRateLimitStore.delete(getRateLimitKey(type, ip))
 }
 
+function checkAdminLogin(app: FastifyInstance, request: FastifyRequest, reply: FastifyReply) {
+  const clientIp = getClientIp(request)
+  try {
+    ensureRateLimit('admin-login', clientIp, ADMIN_LOGIN_MAX_FAILURES)
+  } catch (error) {
+    reply.code(429).send({ message: error instanceof Error ? error.message : '尝试次数过多，请稍后再试' })
+    return false
+  }
+  const parsed = adminLoginSchema.safeParse(request.body)
+  if (!parsed.success || !app.config.adminPassword) {
+    reply.code(parsed.success ? 500 : 400).send({ message: parsed.success ? '服务端未配置 ADMIN_PASSWORD' : '请输入管理员密码' })
+    return false
+  }
+  if (!verifyAdminPassword(app, parsed.data.password)) {
+    recordRateLimitFailure('admin-login', clientIp)
+    reply.code(401).send({ message: '管理员密码错误' })
+    return false
+  }
+  clearRateLimitFailures('admin-login', clientIp)
+  return true
+}
+
 export const authRoutes: FastifyPluginAsync = async (app) => {
   app.get('/api/auth/status', async (request, reply) => {
     reply.header('Cache-Control', 'no-store')
@@ -68,29 +90,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   })
 
   app.post('/api/auth/admin/login', async (request, reply) => {
-    const clientIp = getClientIp(request)
-    try {
-      ensureRateLimit('admin-login', clientIp, ADMIN_LOGIN_MAX_FAILURES)
-    } catch (error) {
-      reply.code(429)
-      return { message: error instanceof Error ? error.message : '尝试次数过多，请稍后再试' }
-    }
-    const parsed = adminLoginSchema.safeParse(request.body)
-    if (!parsed.success) {
-      reply.code(400)
-      return { message: '请输入管理员密码' }
-    }
-    const payload = parsed.data
-    if (!app.config.adminPassword) {
-      reply.code(500)
-      return { message: '服务端未配置 ADMIN_PASSWORD' }
-    }
-    if (!verifyAdminPassword(app, payload.password)) {
-      recordRateLimitFailure('admin-login', clientIp)
-      reply.code(401)
-      return { message: '管理员密码错误' }
-    }
-    clearRateLimitFailures('admin-login', clientIp)
+    if (!checkAdminLogin(app, request, reply)) return reply
 
     const session = createSession(app, {
       role: 'admin',

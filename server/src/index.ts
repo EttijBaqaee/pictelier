@@ -8,7 +8,7 @@ import { appConfig } from './config.js'
 import type { AppDatabase } from './lib/db.js'
 import { initializeStartupDatabase } from './startupDatabase.js'
 import { TaskEventBus } from './lib/eventBus.js'
-import { getBackupJobState, getMaintenanceMessage, storageLock } from './lib/maintenance.js'
+import { getBackupJobState, getMaintenanceMessage, recoverInterruptedMaintenance, storageLock, trackWrite } from './lib/maintenance.js'
 import { TaskWorker } from './lib/taskWorker.js'
 import { publicReferenceRoutes } from './lib/publicReferenceImages.js'
 import { recoverKieNetworkFailedTasks } from './lib/kieFailedTaskRecover.js'
@@ -57,6 +57,7 @@ if (process.env.PICTELIER_DATA_PREFLIGHT_FAILED === '1') {
   }], appConfig, 'database_open')
 }
 app.decorate('db', await initializeStartupDatabase(appConfig))
+recoverInterruptedMaintenance(app)
 
 for (const dir of [
   appConfig.dataDir,
@@ -129,16 +130,27 @@ if (appConfig.accessLogVerbose) {
   })
 }
 
+const backupRoutes = new Set(['import', 'import-from-server', 'merge', 'merge-from-server', 'export/start'].map(name => `${appConfig.apiBasePath}/api/admin/data/${name}`))
+backupRoutes.add(`${appConfig.apiBasePath}/api/admin/instance-sync/start`)
 app.addHook('preHandler', async (request, reply) => {
   const maintenance = getBackupJobState(app)
   const isReadOnlyMethod = request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS'
-  const isMaintenanceExempt = request.url.startsWith(`${appConfig.apiBasePath}/api/auth/admin/login`)
-    || request.url.startsWith(`${appConfig.apiBasePath}/api/auth/logout`)
+  const route = request.routeOptions.url ?? ''
+  const isMaintenanceExempt = route === `${appConfig.apiBasePath}/api/auth/admin/login`
+    || route === `${appConfig.apiBasePath}/api/auth/logout`
+    || route === `${appConfig.apiBasePath}/api/admin/data/stop`
+    || route === `${appConfig.apiBasePath}/api/admin/instance-sync/stop`
+    || route === `${appConfig.apiBasePath}/api/admin/instance-sync/cancel-reservation`
+    || (route === `${appConfig.apiBasePath}/api/admin/instance-sync/revoke` && maintenance.operation === 'instance_sync_send')
+  if (maintenance.active && route === `${appConfig.apiBasePath}/api/admin/data/export/start`) {
+    return reply.code(409).send({ code: 'BACKUP_BUSY', message: '已有维护操作先开始，本次备份已取消，未加入队列' })
+  }
 
   if ((maintenance.active || storageLock.active) && !isReadOnlyMethod && !isMaintenanceExempt) {
-    reply.code(503)
+    reply.code(503).header('Retry-After', '3')
     return reply.send({ message: getMaintenanceMessage() })
   }
+  if (!isReadOnlyMethod && !isMaintenanceExempt && !backupRoutes.has(route)) trackWrite(app, request, reply.raw)
 
   if (!request.url.startsWith(`${appConfig.mediaBasePath}/media/`)) return
 
@@ -306,10 +318,14 @@ void recoverKieNetworkFailedTasks({
   app.log.error({ err: error }, 'Kie 网络失败任务恢复异常')
 }).finally(() => { storageLock.recoveries-- })
 
-app.setErrorHandler((error, _request, reply) => {
-  app.log.error(error)
+app.setErrorHandler((error, request, reply) => {
+  const sync = request.url.startsWith(`${appConfig.apiBasePath}/api/admin/instance-sync/`)
+  if (!sync) app.log.error(error)
   const declaredStatus = error && typeof error === 'object' && 'statusCode' in error ? Number(error.statusCode) : 0
   const statusCode = declaredStatus >= 400 && declaredStatus <= 599 ? declaredStatus : reply.statusCode >= 400 ? reply.statusCode : 400
+  if (sync && (error instanceof SyntaxError || (error instanceof Error && ('code' in error || error.name === 'ZodError')))) {
+    return reply.code(statusCode).send({ message: '同步槽位参数无效' })
+  }
   reply.code(statusCode).send({
     message: error instanceof Error ? error.message : '未知错误',
   })

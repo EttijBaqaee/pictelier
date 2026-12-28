@@ -20,6 +20,7 @@ interface UsageCodeMediaExportDownloadProgress {
 }
 export interface AdminBackupImportResult {
   ok: true
+  skippedTasks?: number
   uploadedArchivePath: string | null
   importedTasks: number
   importedImages: number
@@ -54,11 +55,83 @@ async function readResponseJson<T>(response: Response): Promise<T> {
   return response.json() as Promise<T>
 }
 
-export async function startBackendBackupExport() {
-  return readResponseJson<MaintenanceStatus>(await appFetch('/api/admin/data/export/start', {
+export async function startBackendBackupExport(incremental = false) {
+  const response = await appFetch('/api/admin/data/export/start', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ incremental }),
     cache: 'no-store',
     credentials: 'include',
+  })
+  if (response.status === 409 && (await response.clone().json().catch(() => null))?.code === 'BACKUP_BUSY') return null
+  return readResponseJson<MaintenanceStatus>(response)
+}
+
+export type SyncStopMode = 'force' | 'save' | 'discard'
+
+export async function stopBackendBackup(jobId: string, syncId?: string, mode: SyncStopMode = 'force') {
+  return readResponseJson<{ stopping: boolean }>(await appFetch(syncId ? '/api/admin/instance-sync/stop' : '/api/admin/data/stop', {
+    method: 'POST', cache: 'no-store', credentials: 'include',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(syncId ? { jobId, syncId, mode } : { jobId }),
+  }))
+}
+
+export interface SyncConfig {
+  slot: number
+  address: string
+  includeUsers: boolean
+  enabled: boolean
+}
+export type SyncSchedule = { window?: { start: string; end: string } } & (
+  { mode: 'hours'; intervalHours: number } | { mode: 'daily'; time: string; jitter: boolean } |
+  { mode: 'days'; intervalDays: number; time: string; jitter: boolean }
+)
+export type SyncReservation = { id: string; at: number }
+export interface SyncSlot extends SyncConfig {
+  paired: boolean
+  schedule?: SyncSchedule
+  reservation?: SyncReservation
+  paused?: boolean
+  fingerprint?: string
+  nextAt?: number | null
+  lastAt?: number | null
+  result?: 'completed' | 'failed' | 'partial' | 'running' | 'unconfirmed' | 'discarded' | null
+}
+
+export interface SyncGrants {
+  sourceEnabled: boolean
+  fingerprint: string
+  pending: { id: string; remainingMs: number; schedule: SyncSchedule } | null
+  grants: Array<Omit<SyncConfig, 'address'> & { schedule: SyncSchedule; id: string; fingerprint: string; issuedAt: number; lastUsedAt: number | null }>
+}
+export async function syncGrants() {
+  return readResponseJson<SyncGrants>(await appFetch('/api/admin/instance-sync/grants', { credentials: 'include', cache: 'no-store', redirect: 'error' }))
+}
+export async function issueSyncCode(schedule: SyncSchedule) {
+  return readResponseJson<{ code: string; id: string; validForMs: number }>(await appFetch('/api/admin/instance-sync/issue', {
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schedule }),
+  }))
+}
+export async function revokeSyncGrant(target: { id: string } | { jobId: string; syncId: string }) {
+  return readResponseJson<{ revoked: boolean }>(await appFetch('/api/admin/instance-sync/revoke', {
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target),
+  }))
+}
+export async function syncSlots(update?: (SyncConfig & { code: string }) | { slot: number; clear: true }) {
+  return readResponseJson<SyncSlot[]>(await appFetch('/api/admin/instance-sync/slots', {
+    method: update ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
+    headers: update ? { 'Content-Type': 'application/json' } : undefined, body: update && JSON.stringify(update),
+  }))
+}
+
+export async function cancelSyncReservation(id: string) {
+  return readResponseJson<{ cancelled: true }>(await appFetch('/api/admin/instance-sync/cancel-reservation', {
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+  }))
+}
+export async function mergeFromInstance(config: SyncConfig) {
+  return readResponseJson<{ reservation: SyncReservation } | (AdminBackupImportResult & { confirmed: boolean; partial: boolean; discarded: boolean; syncId: string })>(await appFetch('/api/admin/instance-sync/start', {
+    method: 'POST', cache: 'no-store', credentials: 'include', redirect: 'error',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
   }))
 }
 
@@ -189,14 +262,16 @@ export async function fetchUsageCodeMediaExportSummary() {
   )
 }
 
-export async function importBackendBackup(files: File[]) {
+export async function importBackendBackup(files: File[], merge = false, sourceSecret?: string) {
   const formData = new FormData()
+  if (sourceSecret) formData.append('sourceSecret', sourceSecret)
   for (const file of files) {
     formData.append('archive', file, file.name)
   }
 
   return readResponseJson<AdminBackupImportResult>(
-    await appFetch('/api/admin/data/import', {
+    await appFetch(merge ? '/api/admin/data/merge' : '/api/admin/data/import', {
+      redirect: 'error',
       method: 'POST',
       credentials: 'include',
       body: formData,
@@ -213,13 +288,14 @@ export async function fetchAdminBackupImportCandidates() {
   )
 }
 
-export async function importBackendBackupFromServer(archivePath: string) {
+export async function importBackendBackupFromServer(archivePath: string, merge = false, sourceSecret?: string) {
   return readResponseJson<Omit<AdminBackupImportResult, 'uploadedArchivePath'>>(
-    await appFetch('/api/admin/data/import-from-server', {
+    await appFetch(merge ? '/api/admin/data/merge-from-server' : '/api/admin/data/import-from-server', {
+      redirect: 'error',
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ archivePath }),
+      body: JSON.stringify({ archivePath, sourceSecret }),
     }),
   )
 }

@@ -118,6 +118,12 @@ export interface TaskListQueryInput {
   offset: number
 }
 
+export interface TaskReceipt {
+  taskId: string
+  submissionId: string
+  fingerprint: string
+}
+
 export interface TaskImageRecord {
   id: string
   taskId: string
@@ -638,6 +644,13 @@ export class AppDatabase {
         FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS sync_origins (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        source_id TEXT NOT NULL,
+        original_id TEXT NOT NULL,
+        UNIQUE(source_id, original_id)
+      );
+
       CREATE TABLE IF NOT EXISTS task_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         task_id TEXT NOT NULL,
@@ -986,6 +999,7 @@ export class AppDatabase {
     }
     this.sqlite.exec('CREATE INDEX IF NOT EXISTS idx_task_images_order ON task_images(task_id, sort_order)')
     this.sqlite.exec("CREATE INDEX IF NOT EXISTS idx_task_images_input_hash ON task_images(sha256, bytes) WHERE kind IN ('input', 'video_input')")
+    this.sqlite.exec('CREATE INDEX IF NOT EXISTS idx_task_images_content ON task_images(sha256, bytes)')
     const usageQuotaEventColumns = this.sqlite.prepare('PRAGMA table_info(usage_quota_events)').all() as Array<{ name: string }>
     const usageQuotaEventColumnNames = new Set(usageQuotaEventColumns.map((column) => column.name))
     if (!usageQuotaEventColumnNames.has('provider_profile_id')) {
@@ -1825,7 +1839,7 @@ ${selectUsageCodeFields()}
       ),
     )
     const now = new Date().toISOString()
-    const codes = this.listUsageCodesWithStats()
+    const codes = this.listUsageCodes()
     const tx = this.sqlite.transaction(() => {
       for (const code of codes) {
         if (code.allowedProviderProfileIds != null) continue
@@ -1850,7 +1864,7 @@ ${selectUsageCodeFields()}
   }) {
     const now = new Date().toISOString()
     const isVideoMode = isVideoApi(input.apiMode)
-    const codes = this.listUsageCodesWithStats()
+    const codes = this.listUsageCodes()
     const tx = this.sqlite.transaction(() => {
       for (const code of codes) {
         // 新节点已默认取消授权。不要用单个零额度覆盖旧码的共享总额。
@@ -1924,7 +1938,11 @@ ${selectUsageCodeFields()}
     return true
   }
 
-  listUsageCodesWithStats() {
+  getUsageCodeWithStats(id: string) {
+    return this.listUsageCodesWithStats(id)[0]
+  }
+
+  listUsageCodesWithStats(id?: string) {
     const rows = this.sqlite
       .prepare(`
         SELECT
@@ -1949,7 +1967,7 @@ ${selectUsageCodeFields()}
           usage_codes.updated_at as updatedAt,
           usage_codes.last_used_at as lastUsedAt,
           COALESCE((
-            SELECT COUNT(DISTINCT usage_code_tasks.id)
+            SELECT COUNT(*)
             FROM tasks usage_code_tasks
             WHERE usage_code_tasks.owner_usage_code_id = usage_codes.id
               AND usage_code_tasks.owner_kind = 'usage_code'
@@ -1978,9 +1996,10 @@ ${selectUsageCodeFields()}
               AND usage_code_tasks.owner_kind = 'usage_code'
           ), 0) as taskMediaBytes
         FROM usage_codes
+        ${id === undefined ? '' : 'WHERE usage_codes.id = ?'}
         ORDER BY usage_codes.created_at DESC
       `)
-      .all() as Array<{
+      .all(...(id === undefined ? [] : [id])) as Array<{
         allowedProviderProfileIdsJson: string | null
         providerImageQuotasJson: string | null
         providerUsedImageCreditsJson: string | null
@@ -2962,7 +2981,7 @@ ${selectUsageCodeFields()}
       if (input.ownerUsageCodeIds.length === 0) {
         where.push('1 = 0')
       } else {
-        where.push(`tasks.owner_usage_code_id IN (${input.ownerUsageCodeIds.map(() => '?').join(', ')})`)
+        where.push(`tasks.owner_kind = 'usage_code' AND tasks.owner_usage_code_id IN (${input.ownerUsageCodeIds.map(() => '?').join(', ')})`)
         params.push(...input.ownerUsageCodeIds)
       }
     }
@@ -3227,114 +3246,6 @@ ${selectUsageCodeFields()}
       row.ownerUsageCodeProviderOutputImageCount = provider?.outputImageCount ?? 0
       row.ownerUsageCodeProviderOutputVideoCount = provider?.outputVideoCount ?? 0
     }
-  }
-
-  listTasksForUsageCode(usageCodeId: string, limit = 50) {
-    return this.sqlite
-      .prepare(`
-        SELECT
-          tasks.id,
-          tasks.prompt,
-          tasks.task_type as taskType,
-          tasks.status,
-          tasks.progress_percent as progressPercent,
-          tasks.current_step as currentStep,
-          tasks.params_json as paramsJson,
-          tasks.error_message as errorMessage,
-          tasks.provider_profile_id as providerProfileId,
-          tasks.provider_profile_model as providerProfileModel,
-          tasks.upstream_request_id as upstreamRequestId,
-          tasks.upstream_usage_json as upstreamUsageJson,
-          tasks.owner_usage_code_id as ownerUsageCodeId,
-          tasks.owner_kind as ownerKind,
-          tasks.reserved_image_credits as reservedImageCredits,
-          COALESCE(usage_codes.name, '已删除使用码') as ownerLabel,
-          ${this.taskOwnerStatsSelect()},
-          tasks.created_at as createdAt,
-          tasks.updated_at as updatedAt,
-          tasks.finished_at as finishedAt,
-          tasks.is_favorite as isFavorite,
-          tasks.is_archived as isArchived
-        FROM tasks
-        LEFT JOIN usage_codes ON usage_codes.id = tasks.owner_usage_code_id
-        WHERE tasks.owner_kind = 'usage_code'
-          AND tasks.owner_usage_code_id = ?
-        ORDER BY tasks.created_at DESC
-        LIMIT ?
-      `)
-      .all(usageCodeId, limit) as TaskRecord[]
-  }
-
-  listTasksForUsageCodes(usageCodeIds: string[], limit = 50) {
-    if (usageCodeIds.length === 0) return []
-    const placeholders = usageCodeIds.map(() => '?').join(', ')
-    return this.sqlite
-      .prepare(`
-        SELECT
-          tasks.id,
-          tasks.prompt,
-          tasks.task_type as taskType,
-          tasks.status,
-          tasks.progress_percent as progressPercent,
-          tasks.current_step as currentStep,
-          tasks.params_json as paramsJson,
-          tasks.error_message as errorMessage,
-          tasks.provider_profile_id as providerProfileId,
-          tasks.provider_profile_model as providerProfileModel,
-          tasks.upstream_request_id as upstreamRequestId,
-          tasks.upstream_usage_json as upstreamUsageJson,
-          tasks.owner_usage_code_id as ownerUsageCodeId,
-          tasks.owner_kind as ownerKind,
-          tasks.reserved_image_credits as reservedImageCredits,
-          COALESCE(usage_codes.name, '已删除使用码') as ownerLabel,
-          ${this.taskOwnerStatsSelect()},
-          tasks.created_at as createdAt,
-          tasks.updated_at as updatedAt,
-          tasks.finished_at as finishedAt,
-          tasks.is_favorite as isFavorite,
-          tasks.is_archived as isArchived
-        FROM tasks
-        LEFT JOIN usage_codes ON usage_codes.id = tasks.owner_usage_code_id
-        WHERE tasks.owner_kind = 'usage_code'
-          AND tasks.owner_usage_code_id IN (${placeholders})
-        ORDER BY tasks.created_at DESC
-        LIMIT ?
-      `)
-      .all(...usageCodeIds, limit) as TaskRecord[]
-  }
-
-  listAllUsageCodeTasks() {
-    return this.sqlite
-      .prepare(`
-        SELECT
-          tasks.id,
-          tasks.prompt,
-          tasks.task_type as taskType,
-          tasks.status,
-          tasks.progress_percent as progressPercent,
-          tasks.current_step as currentStep,
-          tasks.params_json as paramsJson,
-          tasks.error_message as errorMessage,
-          tasks.provider_profile_id as providerProfileId,
-          tasks.provider_profile_model as providerProfileModel,
-          tasks.upstream_request_id as upstreamRequestId,
-          tasks.upstream_usage_json as upstreamUsageJson,
-          tasks.owner_usage_code_id as ownerUsageCodeId,
-          tasks.owner_kind as ownerKind,
-          tasks.reserved_image_credits as reservedImageCredits,
-          COALESCE(usage_codes.name, '已删除使用码') as ownerLabel,
-          ${this.taskOwnerStatsSelect()},
-          tasks.created_at as createdAt,
-          tasks.updated_at as updatedAt,
-          tasks.finished_at as finishedAt,
-          tasks.is_favorite as isFavorite,
-          tasks.is_archived as isArchived
-        FROM tasks
-        LEFT JOIN usage_codes ON usage_codes.id = tasks.owner_usage_code_id
-        WHERE tasks.owner_kind = 'usage_code'
-        ORDER BY tasks.created_at DESC
-      `)
-      .all() as TaskRecord[]
   }
 
   listUsageCodeTaskMediaCleanupRecords(usageCodeIds?: string[]) {
@@ -3815,6 +3726,7 @@ ${selectUsageCodeFields()}
   }
 
   replaceFullBackup(input: {
+    taskReceipts?: TaskReceipt[]
     providerProfiles: ProviderProfileRecord[]
     appSettings: AppSettingRecord[]
     usageCodes: Array<UsageCodeRawRecord>
@@ -3857,17 +3769,24 @@ ${selectUsageCodeFields()}
       createdAt: string
     }>
     taskEvents: TaskEventRowRecord[]
-  }) {
+  }, mode: 'replace' | 'merge' = 'replace', origins?: Map<string, { sourceId: string; originalId: string }>) {
     const tx = this.sqlite.transaction(() => {
-      this.sqlite.prepare('DELETE FROM auth_sessions').run()
-      this.sqlite.prepare('DELETE FROM usage_quota_events').run()
-      this.sqlite.prepare('DELETE FROM usage_code_activity_logs').run()
-      this.sqlite.prepare('DELETE FROM task_events').run()
-      this.sqlite.prepare('DELETE FROM task_images').run()
-      this.sqlite.prepare('DELETE FROM tasks').run()
-      this.sqlite.prepare('DELETE FROM app_settings').run()
-      this.sqlite.prepare('DELETE FROM provider_profiles').run()
-      this.sqlite.prepare('DELETE FROM usage_codes').run()
+      const paused = this.getAppSetting<boolean>('pause_submissions') === true
+      const sourceId = this.getAppSetting<string>('backup_source_id')
+      const merge = mode === 'merge'
+      if (!merge) {
+        // Admin sessions belong to this installation. Users must verify again
+        // against the replacement usage codes, but not on an append-only merge.
+        this.sqlite.prepare("DELETE FROM auth_sessions WHERE role <> 'admin'").run()
+        this.sqlite.prepare('DELETE FROM usage_quota_events').run()
+        this.sqlite.prepare('DELETE FROM usage_code_activity_logs').run()
+        this.sqlite.prepare('DELETE FROM task_events').run()
+        this.sqlite.prepare('DELETE FROM task_images').run()
+        this.sqlite.prepare('DELETE FROM tasks').run()
+        this.sqlite.prepare("DELETE FROM app_settings WHERE key NOT IN ('instance_sync_slots', 'instance_sync_grants', 'instance_sync_identity')").run()
+        this.sqlite.prepare('DELETE FROM provider_profiles').run()
+        this.sqlite.prepare('DELETE FROM usage_codes').run()
+      }
 
       const insertProviderProfile = this.sqlite.prepare(`
         INSERT INTO provider_profiles (
@@ -4160,15 +4079,20 @@ ${selectUsageCodeFields()}
           maxReferenceImages: normalizeMaxReferenceImages(profile.apiMode, profile.maxReferenceImages),
         })
       }
-      for (const setting of input.appSettings) {
-        insertAppSetting.run(setting)
+      if (!merge) {
+        for (const setting of input.appSettings) insertAppSetting.run(setting)
+        this.setAppSetting('pause_submissions', paused)
+        if (sourceId) this.setAppSetting('backup_source_id', sourceId)
       }
-      const blankReferenceSettings = this.getGrokBlankReferenceSettings()
-      for (const profile of input.providerProfiles) {
-        if (profile.grokAddBlankReferenceForSingleImage) blankReferenceSettings[profile.id] = true
-        else delete blankReferenceSettings[profile.id]
+      this.setAppSetting('restore_generation', crypto.randomUUID())
+      if (!merge) {
+        const blankReferenceSettings = this.getGrokBlankReferenceSettings()
+        for (const profile of input.providerProfiles) {
+          if (profile.grokAddBlankReferenceForSingleImage) blankReferenceSettings[profile.id] = true
+          else delete blankReferenceSettings[profile.id]
+        }
+        this.setAppSetting(GROK_BLANK_REFERENCE_SETTINGS_KEY, blankReferenceSettings)
       }
-      this.setAppSetting(GROK_BLANK_REFERENCE_SETTINGS_KEY, blankReferenceSettings)
       for (const usageCode of input.usageCodes) {
         insertUsageCode.run({
           ...usageCode,
@@ -4194,6 +4118,13 @@ ${selectUsageCodeFields()}
           isArchived: task.isArchived ? 1 : 0,
         })
       }
+      if (origins?.size) {
+        const record = this.sqlite.prepare('INSERT INTO sync_origins (task_id,source_id,original_id) VALUES (?,?,?)')
+        for (const task of input.tasks) {
+          const origin = origins.get(task.id)
+          if (origin) record.run(task.id, origin.sourceId, origin.originalId)
+        }
+      }
       for (const image of input.taskImages) {
         insertTaskImage.run({
           ...image,
@@ -4202,17 +4133,51 @@ ${selectUsageCodeFields()}
         })
       }
       for (const event of input.taskEvents) {
-        insertTaskEvent.run(event)
+        insertTaskEvent.run(merge ? { ...event, id: null } : event)
+      }
+      const insertReceipt = this.sqlite.prepare(`
+        INSERT INTO task_submissions(owner, submission_id, fingerprint, task_id)
+        SELECT CASE WHEN owner_kind = 'admin' THEN 'admin' ELSE 'code:' || owner_usage_code_id END,
+          @submissionId, @fingerprint, id FROM tasks
+        WHERE id = @taskId AND (owner_kind = 'admin' OR (owner_kind = 'usage_code' AND owner_usage_code_id IS NOT NULL))
+      `)
+      for (const receipt of input.taskReceipts ?? []) {
+        if (insertReceipt.run(receipt).changes !== 1) throw new Error('备份提交回执没有对应的任务或归属')
       }
       for (const event of input.usageQuotaEvents) {
-        insertUsageQuotaEvent.run(event)
+        insertUsageQuotaEvent.run(merge ? { ...event, id: null } : event)
       }
       for (const event of input.usageCodeActivityLogs) {
-        insertUsageCodeActivityLog.run(event)
+        insertUsageCodeActivityLog.run(merge ? { ...event, id: null } : event)
       }
+      if (!merge) this.settleRestoredTasks()
     })
 
     tx()
+  }
+
+  // A queued task may already have run on the source server since the snapshot.
+  // Never replay it on restart; release only provably undispatched reservations.
+  private settleRestoredTasks() {
+    const unfinished = this.sqlite.prepare(`
+      SELECT id, (status = 'queued' AND current_step = 'queued' AND upstream_request_id IS NULL
+        AND upstream_usage_json IS NULL AND NOT EXISTS (
+          SELECT 1 FROM task_images WHERE task_id = tasks.id AND kind IN ('output', 'video_output')
+        )) AS unsubmitted
+      FROM tasks WHERE status IN ('queued', 'submitted', 'processing', 'downloading')
+    `).all() as { id: string; unsubmitted: number }[]
+    const stop = this.sqlite.prepare(`UPDATE tasks SET status = 'failed', current_step = ?, progress_percent = 100,
+      error_message = ?, updated_at = ?, finished_at = ? WHERE id = ?`)
+    const event = this.sqlite.prepare(`INSERT INTO task_events (task_id,status,step,percent,message,created_at)
+      VALUES (?, 'failed', ?, 100, ?, ?)`)
+    const now = new Date().toISOString()
+    for (const task of unfinished) {
+      const step = task.unsubmitted ? 'cancelled' : 'interrupted'
+      const message = task.unsubmitted ? '备份时尚未派发，恢复后已取消，请按需重新提交' : '备份中的任务未完成，上游状态待核对，未自动重发'
+      if (task.unsubmitted) this.refundTaskQuota(task.id, 'restore_queued')
+      stop.run(step, message, now, now, task.id)
+      event.run(task.id, step, message, now)
+    }
   }
 
   clearTaskData() {

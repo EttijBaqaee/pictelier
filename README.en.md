@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.27
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.28
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,22 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-27) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-28) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-28"></a>
+
+## What changes in 0.3.66.28
+
+- **[Backups and restores](#backups-restores-and-instance-sync):** incremental snapshots reuse verified media volumes and restore independently. `APP_SECRET` encrypts the manifest, not media or the external volume index. Older plaintext manifests are supported. Merge appends history and related codes; replace overwrites local data.
+- **Instance sync:** three manual or scheduled sources, one-way imports, origin tracking across backups, and verified media reuse. Later edits and deletions are not mirrored. Serving is off by default. Only `ALLOW_SYNC_SOURCE=yes` enables it, with a red privacy notice for access-code users.
+- **Schedules and reservations:** the source sets an hourly, daily or every-N-days schedule, optional ±2-minute variation for clock times, and permitted hours. Requests outside those hours wait for the next opening. The receiver can cancel before execution.
+- **Pairing and privacy:** share a 30-second single-use code only with a trusted receiver. The receiver can include user works without further approval. This transfers the associated access codes themselves, prompts, references and generated media.
+- **Maintenance:** submissions and dispatch pause while active work finishes. Backup and access-code media export no longer truncate queries at 100,000 and 5,000 tasks respectively.
+- **Upgrading from 0.3.66.27:** pause submissions, drain the queue, stop the app and back up the full data directory and configuration. Keep the same mount, paths and `APP_SECRET`. Recreate with the [new image](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.28), verify history, profiles and credits, then resume submissions.
 
 <a id="release-0-3-66-27"></a>
 
@@ -220,7 +231,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.27` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.28` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -229,7 +240,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.27 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.28 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -278,6 +289,8 @@ API, media, reference, and health prefixes are independent of the home prefix. A
 Forward all configured paths to the same application, preserving their full paths and query strings. See [deploy/nginx.conf.example](deploy/nginx.conf.example). Keep API connections open for long generation requests and disable proxy buffering for server-sent events. Configure proxy upload limits to match the application limits.
 
 Set `TRUSTED_PROXIES` to the actual proxy IP addresses or restricted CIDRs, comma-separated. It is empty by default. Only explicitly trusted proxies can supply forwarded client addresses.
+
+**Serving sync is off by default.** Only on the source, set `ALLOW_SYNC_SOURCE=yes` (or `ALLOW_SYNC_SOURCE: "yes"` under Compose `environment`) and recreate the container. Only literal lowercase `yes` enables it. Unset, empty, `YES`, `true` and `1` all disable issuing codes and accepting connections, including existing grants. Receiving works and revoking saved grants remain available. The switch preserves the identity and unrevoked grants across restarts. When enabled, access-code users see a red privacy notice above the gallery even before pairing. Administrators do not see this notice.
 
 <a id="section-5"></a>
 
@@ -369,6 +382,23 @@ Administrators can create usage codes, limit which providers they may use, set i
 To edit an existing code, open **Settings → Distribution**, then select **Edit access and quotas** on its card. You can rename the code in the bordered field at the top of its card. A √ button appears when the name changes; click it or press Enter in the field to save. Leaving the field does not save. Names allow up to 32 Chinese characters or 64 English letters/digits, or an equivalent mix, for both creation and renaming. All whitespace is removed from input. Renaming keeps the access code itself unchanged. Toggle API tags to grant or revoke access. No selected APIs means no API access. Enter a total image/video quota or a relative change such as `+10` or `-5`; click the √ button that appears after a change or press Enter in the quota field to save. Leaving the field does not save. All whitespace is removed from quota input. Used credits remain unchanged, remaining credits stop at zero, and quota changes are logged. Grants apply to API profiles; create separate profiles when models need separate access.
 
 The server stores its SQLite database and uploaded/generated media under `/app/data`. Persist the entire directory. Use the administrator data controls to export or restore application backups and manage media exports. Keep backup archives private because they contain application data and provider configuration.
+
+### Backups, restores, and instance sync
+
+Go to **Settings → Data management** on a local or LAN administrator session. Multiple admin devices can remain signed in. Backup operations pause submissions and dispatch across the instance. Running work finishes before a snapshot is written. The first backup wins; competing requests are canceled, not queued. **Force stop** is available before the final commit. A manual submission pause survives maintenance.
+
+- **Incremental backup** saves a complete manifest and reuses verified, unchanged media volumes as hard links. Changed volumes or unsupported filesystems fall back to rewriting. Copy a complete snapshot directory to restore independently. Never edit linked parts in place. New manifests are encrypted with `APP_SECRET`; media and file information in the index are not. Preserve the secret separately. Legacy plaintext backups remain readable.
+- **Replace and restore** replaces local content, codes, provider profiles and settings. Pause admissions and drain the queue first. Interrupted work is not replayed; undispatched reservations are released. Identical verified local media can be reused. **Merge works** instead appends finished history and access codes without replacing local settings. Enter the source `APP_SECRET` only for an encrypted backup using a different key.
+- **Instance sync**: Sign in locally on each instance over a trusted management network or HTTPS. Under **Receive works**, enter the source API base address (include the deployment prefix, omit `/api`; bare domains default to HTTPS). On the source, open **Codes & grants**, set the schedule and generate a 16-character, case-sensitive code using letters and digits except `0oO1iIlLq9g47`. Complete pairing within **30 seconds**. Use, regeneration, revocation, exhausting attempts, or restart invalidates the code. Share it only with a trusted receiver: the holder can choose to include access-code works. **Pair & save** and **Pair & sync** both save the grant; the latter also requests a sync or reserves it for the next opening. No administrator credential or web session is exchanged.
+- **Transport**: Both instances need `Pictelier-Sync/2` and LAN access. Only the receiver initiates connections. Direct `http://LAN-IP:port` works without a public domain, certificate or online service. Proxies must pass HTTP/1.1 `Connection: Upgrade`, `Upgrade: pictelier-sync-v2`, `X-Pictelier-Sync` and bidirectional traffic at `/api/instance-sync/v2/channel` under the API prefix. The upgraded connection uses TLS 1.3 PSK with the pairing code and then a per-grant key. Channel-bound Ed25519 signatures verify both pinned SHA-256 fingerprints. Outer HTTPS still validates its certificate; no legacy fallback. Provider settings, API keys, proxies, preferences and management logs are excluded.
+- **Identity and upgrades**: Keep the same database volume (`APP_DATA_DIR`, mounted at `/app/data`) and `APP_SECRET` across image upgrades and container recreation. Administrator password changes do not change fingerprints. If decryption fails, check the volume and secret; keys are not silently replaced. A fresh database or a full wipe creates a new identity. Never clone a live installation with its keys. Private keys and grants are encrypted locally and excluded from application backups; replace restores preserve the local identity. On a mismatch or revocation, verify the peer before pairing again.
+- **Three source slots:** the receiver can opt into scheduled sync per slot (off by default) but cannot edit times. Legacy grants and changes to the URL, slot, scope, scheduled sync switch or time policy require fresh pairing. **Clear slot** forgets the local grant and plan. Revoking on the source blocks further use and interrupts transfers before final commit, without deleting previous imports.
+- **Source-only schedules (UTC+8):** choose every 1–8760 whole hours from pairing, daily at HH:mm, or every 1–365 days starting at the next HH:mm. For clock times, optional ±2-minute randomization picks an allowed minute without shifting future dates. If none is allowed, the nominal time triggers a reservation. All hours are allowed by default. The optional daily window restricts both manual and scheduled starts. It may cross midnight and excludes the end time: at 02:00 with a 23:00–02:00 window, the next opening is 23:00 that evening. The source checks each start and does not interrupt ongoing transfers at closing time. Keep both system clocks accurate.
+- **Reservations:** outside the window, confirmed manual requests and due automatic runs wait for the next opening, combined into one reservation per slot. Waiting does not lock either instance or transfer data. Reservations survive a restart and work with recurring sync off. The receiver checks about every five seconds, runs serially after local maintenance and skips missed windows without replaying a backlog. Use **Cancel reservation** under **Receive works** or on the administrator maintenance screen at any time before execution. This cancels only the pending request, not future cycles. Clearing or successfully re-pairing a slot removes its old reservation. If the source is offline, busy or has revoked access, check the result before retrying or pairing again.
+- Update both ends for incremental transfers. The receiver skips known original identities and requests missing media only. Inputs and outputs are verified by SHA-256 and size, with a single transfer per digest and independent paths and permissions.
+- Before commit the receiver has three choices, each requiring confirmation. **Save verified works and stop** commits complete works and their associated codes, discarding incomplete files. **Discard this download** removes the current batch, including verified but uncommitted works, and checks for cancellation acknowledgment from the sender. **Force stop and clear this download** interrupts a stuck transfer and clears the uncommitted batch. **Force stop sending** on the sender keeps the source files. Previous imports and future schedules are unaffected. The next sync fetches missing content.
+- Only administrator works are selected by default. **Include works by access-code users** also transfers user works and their associated codes, keeping ownership separate. New codes are disabled without provider grants. Conflicting logins abort the merge. Repeat sync skips imported source IDs and does not mirror edits or deletions. This is independent of gallery visibility.
+- Both sides display a shared sync ID and pause submissions and dispatch. A disconnect before commit cancels the operation. If the final acknowledgment is lost, check both logs before retrying. The sender releases an abandoned lease about 30 seconds after the last valid heartbeat. Run `npm run check:maintenance` after building the server for regression checks.
 
 The application automatically checks historical input images at startup and after backup restoration, and deduplicates new uploads as well. Identical inputs share disk storage through hard links while retaining each task's image IDs, paths, permissions, order, and mask associations. Storage is released when the last reference is deleted. The data filesystem must support hard links; otherwise, separate files are preserved.
 

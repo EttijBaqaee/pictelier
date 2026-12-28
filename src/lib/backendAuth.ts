@@ -2,9 +2,20 @@ import { appFetch } from './appUrl'
 export type AuthRole = 'admin' | 'user'
 
 export interface MaintenanceStatus {
+  readyTasks?: number
+  saving?: boolean
+  syncId?: string
+  includeUsers?: boolean
+  jobId?: string
+  canStop?: boolean
+  stopping?: boolean
   active: boolean
   operation:
     | 'backup_export'
+    | 'backup_scan'
+    | 'backup_merge'
+    | 'instance_sync_send'
+    | 'instance_sync_receive'
     | 'backup_import'
     | 'usage_code_media_export'
     | 'remote_reset_usage_code'
@@ -12,7 +23,7 @@ export interface MaintenanceStatus {
     | 'remote_reset_tasks'
     | 'remote_reset_all'
     | null
-  phase: 'idle' | 'preparing' | 'running' | 'completed' | 'failed'
+  phase: 'idle' | 'preparing' | 'running' | 'completed' | 'failed' | 'cancelled'
   message: string
   progressPercent: number
   startedAt: string | null
@@ -65,6 +76,7 @@ export interface AuthStatus {
   cacheIdentity?: string | null
   role: AuthRole | null
   distributionEnabled: boolean
+  syncPrivacyNotice?: boolean
   submissionsPaused?: boolean
   adminConfigured: boolean
   maintenance: MaintenanceStatus
