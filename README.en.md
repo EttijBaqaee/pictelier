@@ -1,11 +1,11 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.26
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.27
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
 Pictelier (绘坊) is an AI creative workspace that stores generated images on your own server, built on [GPT Image Playground](https://github.com/XianYuDaXian/gpt_image_playground). Sign in to the same instance from your phone, computer, or another device to browse, download, and manage previous creations without relying on one browser’s history.
 
 - **Server-hosted gallery and access across devices:** generated images and task records stay on your server and are available when you sign in to the same instance from another device.
-- **Multiple providers:** connect Images, Responses, Completions, Google Gemini, Videos, Volcengine / BytePlus Seedream, Venice, WaveSpeed, and Kie endpoints. Configure models and optional capabilities according to each provider's documentation.
+- **Multiple providers:** connect Images, Responses, Completions, Google Gemini, Videos, Volcengine / BytePlus Seedream, Meta Muse, Venice, WaveSpeed, and Kie endpoints. Configure models and optional capabilities according to each provider's documentation.
 - **Creation and editing:** generate images, edit with references, masks, and transparent markup, preview static SVGs and animated GIFs, and download original formats. Available features depend on the selected endpoint and model.
 - **Tasks and assets:** retain task history, reuse prompts and input images, organize favorites and archives, perform batch actions, and back up data.
 - **Administration and usage codes:** manage upstream APIs, access, and quotas centrally. Provider API keys remain on the server.
@@ -13,11 +13,20 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-26) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-27) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-27"></a>
+
+## What changes in 0.3.66.27
+
+- **Meta Muse** now appears between ByteDance/BytePlus and Other protocols. [Set up separate image and video profiles](#meta-muse-setup) for text-to-image, image editing, text-to-video and image-to-video. Existing profiles do not need to change.
+- **Browser cache:** admins and access-code users can inspect cached media separately from the browser's site storage estimate. The app tries to recover individual broken items. When WebKit refuses Blob storage, small files can use raw bytes instead. Private sessions can still discard data when closed.
+- **Clearing local data** slows subsequent previews. Expand the control, type the displayed word and confirm again. This also removes local reference drafts and resets local preferences, not server tasks, media or credits.
+- **Upgrading from 0.3.66.26:** pause submissions, drain the queue and back up the data directory and configuration. Keep the mount, paths and `APP_SECRET`, recreate with the new image, check history and credits and manually resume submissions. There is no need to clear the browser cache.
 
 <a id="release-0-3-66-26"></a>
 
@@ -211,7 +220,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.26` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.27` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -220,7 +229,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.26 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.27 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -284,11 +293,21 @@ Choose a provider type, then its API:
 | xAI | Images (`/v1/images`), Videos (`/v1/videos`) |
 | Google | Gemini API (`/v1beta`) via `/v1beta/models/{model}:generateContent` |
 | ByteDance/BytePlus | Images (`/v1/images`); requests use the Ark / BytePlus `/api/v3/images/generations` protocol |
+| Meta Muse | Muse Images (`/v1/images`), Muse Videos (`/v1/videos`) |
 | Other protocols | Venice Images (`/image/*`), WaveSpeed (`/api/v3`), Kie AI Jobs (`/api/v1/jobs`) |
 
 OpenAI compatible defaults to Images and retains GPT image extensions. xAI shows separate image and video options. Aspect-ratio sizing includes 8K; confirm model support before using it.
 
 Set the request timeout per provider in the web UI. Recreating the container does not overwrite saved profiles.
+
+### Meta Muse setup
+
+Choose **Meta Muse** in API settings, enter the API key and save. The default base URL is `https://api.meta.ai/v1`. Create separate profiles and grant access separately for images and videos. Refer to uploaded images by position using `@Image1`, `@Image2`, etc.
+
+- **Muse Images** (`muse-image-2.0`): generate or edit 1–10 PNG, JPEG or WebP images per request, using auto or custom dimensions. Up to 10 reference images; repeated mentions count. No blank image or separate mask. Send Base64 by default or enable verified temporary public URLs.
+- **Muse Videos** (`muse-video-2.0`): generate from text or up to 20 reference images. Select 4–30 whole seconds at 720p, including ultrawide 21:9. Defaults to 10 seconds and 16:9. The server polls the saved job ID, resumes after a restart without resubmission, and downloads MP4 with authentication. Video/audio references and extensions are not supported yet.
+
+Provider and profile limits may be lower. Run `npm run check:muse` after building the server to test against a loopback fixture. See Meta's [image](https://dev.meta.ai/docs/muse-image.md) and [video](https://dev.meta.ai/docs/muse-video.md) guides.
 
 ### Google Gemini setup
 
@@ -325,7 +344,7 @@ Confirmed official model IDs include `gpt-image-2.6-sunburst` and `gpt-image-2.6
 
 For providers that require JSON image URLs, enable **Use public reference URLs** in a supported profile and enter the public origin, such as `https://example.com` or `http://public-ip:port`. Do not include a path. Choose **xAI → Images** for Grok image requests. Codex CLI mode remains mutually exclusive with public reference URLs.
 
-Completions sends references via `image_url`, Gemini uses `fileData.fileUri`, and Ark / BytePlus uses `image`. The upstream provider needs access to the temporary URLs.
+Completions sends references via `image_url`, Gemini uses `fileData.fileUri`, Ark / BytePlus uses `image`, and Muse Images uses `images[].image_url`. The upstream provider needs access to the temporary URLs.
 
 Standard Images profiles send `images[].image_url` and optional `mask.image_url`. Grok profiles send `image.url` for one reference or `images[].url` for multiple references in their selected order, without masks. Both use `/v1/images/edits`. Disabling public URLs restores file uploads for standard Images or Base64 images for Grok. Without references, text-to-image behavior is unchanged.
 

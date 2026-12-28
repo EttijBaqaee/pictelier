@@ -2,6 +2,7 @@ import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCode
 import ImageExtensionSettings from './ImageExtensionSettings'
 import RequestLimits from './RequestLimits'
 import StorageTools from './StorageTools'
+import BrowserCachePanel from './BrowserCachePanel'
 import { isLocalAnnouncementImage } from '../lib/announcementImageCache'
 import { appUrl } from '../lib/appUrl'
 import AppearanceControls, { AppearancePreferences } from './AppearanceControls'
@@ -50,7 +51,9 @@ import {
   type BackendAdminTaskCleanupCandidate,
 } from '../lib/backendSettings'
 import { isCompletedReminderUnread, markCompletedReminderSeen } from '../lib/announcement'
-import { defaultMaxReferenceImages, isMultiModelImageMode as isSpecialMultiModelMode, normalizeMaxReferenceImages } from '../lib/maxReferenceImages'
+import { defaultMaxReferenceImages, isMultiModelImageMode as isSpecialMultiModelMode, normalizeMaxReferenceImages, referenceImageLimit } from '../lib/maxReferenceImages'
+import { isMuseApi, isVideoApi } from '../../server/src/lib/providerModes'
+import { MUSE_BASE_URL, MUSE_MODELS } from '../../server/src/lib/museProtocol'
 import {
   fetchAdminBackupImportCandidates,
   deleteUsageCodeMediaExportFiles,
@@ -698,6 +701,7 @@ const [isMobileUnusedDetail, setIsMobileUnusedDetail] = useState(false)
 const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venice_images' || apiMode === 'wavespeed' || apiMode === 'kie'
 
   const getDefaultModelForMode = (apiMode: AppSettings['apiMode']) =>
+    isMuseApi(apiMode) ? MUSE_MODELS[apiMode] :
     apiMode === 'gemini' ? 'gemini-nano-banana-3' : apiMode === 'completions' ? '' : apiMode === 'ark_images'
       ? SEEDREAM_MODEL_PRESETS[0]
       : apiMode === 'videos'
@@ -728,6 +732,7 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
       DEFAULT_KIE_MODEL,
       DEFAULT_KIE_EDIT_MODEL,
       ...SEEDREAM_MODEL_PRESETS,
+      ...Object.values(MUSE_MODELS),
       'gemini-nano-banana-3',
       'grok-imagine-image-2.0',
       'grok-imagine-video',
@@ -735,6 +740,7 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
   }
 
   const getDefaultBaseUrlForMode = (apiMode: AppSettings['apiMode']) =>
+    isMuseApi(apiMode) ? MUSE_BASE_URL :
     apiMode === 'gemini' || apiMode === 'completions' || apiMode === 'ark_images'
       ? ''
       : apiMode === 'venice_images'
@@ -754,6 +760,7 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
       DEFAULT_VENICE_BASE_URL,
       DEFAULT_WAVESPEED_BASE_URL,
       DEFAULT_KIE_BASE_URL,
+      MUSE_BASE_URL,
     ]
       .map((item) => item.trim().replace(/\/+$/, ''))
       .filter(Boolean)
@@ -805,7 +812,7 @@ const getProviderDistributedRemaining = (
   profileId: string,
   apiMode: AppSettings['apiMode'],
 ) => usageCodes.reduce((sum, code) => {
-  const isVideoProvider = apiMode === 'videos'
+  const isVideoProvider = isVideoApi(apiMode)
   const remaining = isVideoProvider
     ? code.providerRemainingVideoCredits?.[profileId]
     : code.providerRemainingImageCredits?.[profileId]
@@ -1096,12 +1103,12 @@ const hasUnreadEndedReminders = useMemo(
     quotaType: 'image' | 'video',
   ) => {
     if (allowedProviderProfileIds == null) {
-      return profiles.filter((profile) => (quotaType === 'video' ? profile.apiMode === 'videos' : profile.apiMode !== 'videos'))
+      return profiles.filter((profile) => isVideoApi(profile.apiMode) === (quotaType === 'video'))
     }
     if (allowedProviderProfileIds.length > 0) {
       return profiles.filter((profile) =>
         allowedProviderProfileIds.includes(profile.id)
-        && (quotaType === 'video' ? profile.apiMode === 'videos' : profile.apiMode !== 'videos'),
+        && isVideoApi(profile.apiMode) === (quotaType === 'video'),
       )
     }
     return []
@@ -1114,7 +1121,7 @@ const hasUnreadEndedReminders = useMemo(
   }
 
   const getUsageCodeProviderStats = (code: BackendUsageCode, profile: BackendProviderProfile) => {
-    const isVideoProfile = profile.apiMode === 'videos'
+    const isVideoProfile = isVideoApi(profile.apiMode)
     const usedCount = isVideoProfile
       ? code.providerUsedVideoCredits?.[profile.id] ?? 0
       : code.providerUsedImageCredits?.[profile.id] ?? 0
@@ -1186,7 +1193,7 @@ const hasUnreadEndedReminders = useMemo(
       ? getProviderDistributedRemaining(profile.id, profile.apiMode)
       : null
     const userRemaining = options.showUserRemaining
-      ? userUsageCodes.reduce((sum, code) => sum + availableCredits(code, profile.id, profile.apiMode === 'videos'), 0)
+      ? userUsageCodes.reduce((sum, code) => sum + availableCredits(code, profile.id, isVideoApi(profile.apiMode)), 0)
       : null
     return (
       <div className="flex w-full min-w-0 items-center gap-2 pr-0.5">
@@ -1776,7 +1783,7 @@ const hasUnreadEndedReminders = useMemo(
       if (next.publicReferenceBaseUrl !== prev.publicReferenceBaseUrl || next.publicReferenceEnabled !== prev.publicReferenceEnabled) {
         next.publicReferenceVerification = ''
       }
-      if ((next.apiMode !== 'images' && next.apiMode !== 'completions' && next.apiMode !== 'ark_images' && next.apiMode !== 'gemini') || next.codexCli) {
+      if (!['images', 'completions', 'ark_images', 'gemini', 'muse_images'].includes(next.apiMode) || next.codexCli) {
         next.publicReferenceEnabled = false
         next.publicReferenceVerification = ''
       }
@@ -1789,7 +1796,7 @@ const hasUnreadEndedReminders = useMemo(
       && !(profileProviderType === 'xai' && profileDraft.apiMode === 'images')
     const savedModels = profileDraft.modelOptions ?? []
     const hasModel = (pattern: RegExp) => [profileDraft.model, ...savedModels].some(id => pattern.test(id))
-    const replaceInitialModel = apiMode === 'gemini' && !profileDraft.id
+    const replaceInitialModel = (apiMode === 'gemini' || isMuseApi(apiMode)) && !profileDraft.id
       && profileDraft.model === DEFAULT_IMAGES_MODEL && savedModels.length === 1
       && savedModels[0] === DEFAULT_IMAGES_MODEL
     const nextIsMulti = isMultiModelMode(apiMode)
@@ -1801,7 +1808,7 @@ const hasUnreadEndedReminders = useMemo(
         ? savedModels.find(savedModel => /seedream/i.test(savedModel))
         : undefined) ?? getDefaultModelForMode(apiMode)
     const defaultEdit = getDefaultEditModelForMode(apiMode)
-    const model = isBuiltinDefaultModel(profileDraft.model)
+    const model = isBuiltinDefaultModel(profileDraft.model) || (isMuseApi(apiMode) && apiMode !== profileDraft.apiMode)
       ? defaultGenerate
       : profileDraft.model
     const baseUrl = isBuiltinDefaultBaseUrl(profileDraft.baseUrl)
@@ -1824,16 +1831,17 @@ const hasUnreadEndedReminders = useMemo(
       : ''
     updateProfileDraft({
       apiMode,
-      codexCli: providerType === 'xai' || providerType === 'bytedance' || apiMode === 'gemini' || apiMode === 'completions' || apiMode === 'videos' || apiMode === 'wavespeed' || apiMode === 'kie'
+      codexCli: isMuseApi(apiMode) || providerType === 'xai' || providerType === 'bytedance' || apiMode === 'gemini' || apiMode === 'completions' || apiMode === 'videos' || apiMode === 'wavespeed' || apiMode === 'kie'
         ? false : profileDraft.codexCli,
       grokApiCompat: providerType === 'xai' || (providerType === 'other' && profileProviderType === 'other'
         && apiMode === 'venice_images' && profileDraft.grokApiCompat),
-      ...(apiMode === 'gemini' && profileDraft.apiMode !== 'gemini' ? { publicReferenceEnabled: false } : {}),
+      ...((apiMode === 'gemini' || isMuseApi(apiMode) || isMuseApi(profileDraft.apiMode)) && profileDraft.apiMode !== apiMode ? { publicReferenceEnabled: false } : {}),
       ...(enteringXaiImageApi ? { xaiImage2kEnabled: true } : {}),
       ...(apiMode !== profileDraft.apiMode || providerType !== profileProviderType ? { grokAddBlankReferenceForSingleImage: enteringXaiImageApi } : {}),
-      ...(apiMode === 'gemini' || apiMode === 'completions' ? { responseFormatB64Json: false } : {}),
+      ...(apiMode === 'gemini' || apiMode === 'completions' || isMuseApi(apiMode) ? { responseFormatB64Json: false } : {}),
       modelOptions: Array.from(new Set([
-        ...(replaceInitialModel ? [] : savedModels),
+        ...(isMuseApi(apiMode) ? [defaultGenerate] : []),
+        ...(replaceInitialModel ? [] : savedModels.filter(id => !isMuseApi(apiMode) || !Object.values<string>(MUSE_MODELS).includes(id))),
         ...(providerType === 'google' && !hasModel(/gemini/i) ? [defaultGenerate] : []),
         ...(providerType === 'openai' && apiMode === 'images' && !hasModel(/gpt/i)
           ? ['gpt-image-2'] : []),
@@ -2077,39 +2085,39 @@ const hasUnreadEndedReminders = useMemo(
         )),
       timeoutSeconds: Number(profileDraft.timeoutSeconds) || DEFAULT_SETTINGS.timeout,
       apiMode: profileApiMode,
-      codexCli: (profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'gemini' || profileApiMode === 'completions') ? false : profileDraft.codexCli,
+      codexCli: ['images', 'responses', 'venice_images'].includes(profileApiMode) && profileDraft.codexCli,
       referenceImageMode: profileDraft.referenceImageMode ?? 'original',
       imageExtensions: profileDraft.imageExtensions,
-      grokApiCompat: profileProviderType === 'xai' ? true : (profileApiMode === 'wavespeed' || profileApiMode === 'kie' || profileApiMode === 'ark_images' || profileApiMode === 'gemini' || profileApiMode === 'completions') ? false : profileDraft.grokApiCompat,
-      grokAddBlankReferenceForSingleImage: profileDraft.grokAddBlankReferenceForSingleImage === true,
+      grokApiCompat: profileProviderType === 'xai' || (profileApiMode === 'venice_images' && profileDraft.grokApiCompat),
+      grokAddBlankReferenceForSingleImage: !isMuseApi(profileApiMode) && profileDraft.grokAddBlankReferenceForSingleImage === true,
       xaiImage2kEnabled: (
         profileApiMode === 'wavespeed'
         || profileApiMode === 'kie'
         || ((profileApiMode === 'images' || profileApiMode === 'venice_images') && profileDraft.grokApiCompat)
       ) ? profileDraft.xaiImage2kEnabled : false,
-      responseFormatB64Json: (profileApiMode === 'gemini' || profileApiMode === 'completions' || profileApiMode === 'videos' || profileApiMode === 'wavespeed' || profileApiMode === 'kie') ? false : profileDraft.responseFormatB64Json,
+      responseFormatB64Json: ['images', 'responses', 'venice_images', 'ark_images'].includes(profileApiMode) && profileDraft.responseFormatB64Json,
       nsfwChecker: profileApiMode === 'kie' ? profileDraft.nsfwChecker !== false : true,
       enableSyncMode: profileApiMode === 'wavespeed' ? profileDraft.enableSyncMode === true : false,
       enableBase64Output: profileApiMode === 'wavespeed' ? profileDraft.enableBase64Output === true : false,
       proxyEnabled: profileDraft.proxyEnabled === true,
       proxyUrl: profileDraft.proxyEnabled === true ? (profileDraft.proxyUrl?.trim() || '') : (profileDraft.proxyUrl?.trim() || ''),
       autoAspectFromReference: profileDraft.autoAspectFromReference !== false,
-      videoMaxResolution: profileApiMode === 'videos' && profileProviderType === 'xai'
+      videoMaxResolution: profileApiMode === 'muse_videos' ? '720p' : profileApiMode === 'videos' && profileProviderType === 'xai'
         ? (() => {
             const videoResolutionOptions = normalizeVideoResolutionOptions(profileDraft.videoResolutionOptions ?? [profileDraft.videoMaxResolution ?? '480p'])
             return videoResolutionOptions[videoResolutionOptions.length - 1] ?? '480p'
           })()
         : '480p',
-      videoResolutionOptions: profileApiMode === 'videos' && profileProviderType === 'xai'
+      videoResolutionOptions: profileApiMode === 'muse_videos' ? ['720p'] : profileApiMode === 'videos' && profileProviderType === 'xai'
         ? normalizeVideoResolutionOptions(profileDraft.videoResolutionOptions ?? [profileDraft.videoMaxResolution ?? '480p'])
         : ['480p'],
-      videoMaxDuration: profileApiMode === 'videos' && profileProviderType === 'xai'
+      videoMaxDuration: profileApiMode === 'muse_videos' ? 10 : profileApiMode === 'videos' && profileProviderType === 'xai'
         ? (() => {
             const videoDurationOptions = normalizeVideoDurationOptions(profileDraft.videoDurationOptions ?? [profileDraft.videoMaxDuration ?? 6])
             return videoDurationOptions[videoDurationOptions.length - 1] ?? 6
           })()
         : 6,
-      videoDurationOptions: profileApiMode === 'videos' && profileProviderType === 'xai'
+      videoDurationOptions: profileApiMode === 'muse_videos' ? [10] : profileApiMode === 'videos' && profileProviderType === 'xai'
         ? normalizeVideoDurationOptions(profileDraft.videoDurationOptions ?? [profileDraft.videoMaxDuration ?? 6])
         : [6],
       maxReferenceImages: normalizeMaxReferenceImages(profileApiMode, profileDraft.maxReferenceImages),
@@ -2961,7 +2969,7 @@ const hasUnreadEndedReminders = useMemo(
                           {providerOptions
                             .filter((option) => code.allowedProviderProfileIds == null || code.allowedProviderProfileIds.includes(option.id))
                             .map((option) => {
-                              const isVideoProvider = option.apiMode === 'videos'
+                              const isVideoProvider = isVideoApi(option.apiMode)
                               const providerRemaining = availableCredits(code, option.id, isVideoProvider)
                               return (
                                 <div key={option.id} className="flex items-center justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
@@ -3150,23 +3158,8 @@ const hasUnreadEndedReminders = useMemo(
                     )}
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfirmDialog({
-                      title: t("清除浏览器缓存"),
-                      message: t("这会清空当前浏览器中的任务记录、图片缓存、视频缓存和输入草稿。\n\n不会删除服务器上的任务、图片、视频和使用码额度。"),
-                      confirmText: t("确认清除"),
-                      tone: 'warning',
-                      action: () => {
-                        void clearAllData()
-                      },
-                    })
-                  }
-                  className="w-full rounded-lg border border-orange-200/80 bg-orange-50/50 px-4 py-2 text-sm font-medium text-orange-600 transition hover:bg-orange-100/80 dark:border-orange-500/20 dark:bg-orange-500/10 dark:text-orange-300 dark:hover:bg-orange-500/20"
-                >
-                  {t("清除浏览器缓存")}</button>
               </div>
+              <BrowserCachePanel buttonLabel={t('清除浏览器缓存')} />
             </div>
           )}
 
@@ -3253,6 +3246,11 @@ const hasUnreadEndedReminders = useMemo(
                   optionLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
                   className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                 />
+                {isMuseApi(profileApiMode) && <span className="mt-1 block text-xs leading-5 text-gray-500 dark:text-gray-400">
+                  {profileApiMode === 'muse_videos'
+                    ? t('文生视频或图生视频 · 720p · 4–30 秒，默认 10 秒')
+                    : t('文生图或参考图编辑 · 每次 1–10 张 · PNG、JPEG、WebP')}
+                </span>}
               </label>
 
               <label className="block">
@@ -3527,20 +3525,20 @@ const hasUnreadEndedReminders = useMemo(
                     })}
                     type="number"
                     min={1}
-                    max={profileDraft.apiMode === 'ark_images' ? 10 : 16}
+                    max={referenceImageLimit(profileDraft.apiMode)}
                     className="h-10 w-24 rounded-xl border border-gray-200/70 bg-white/60 px-3 text-center text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                   />
                   <button
                     type="button"
                     onClick={() => updateProfileDraft({
-                      maxReferenceImages: Math.min(profileDraft.apiMode === 'ark_images' ? 10 : 16, normalizeMaxReferenceImages(profileDraft.apiMode, profileDraft.maxReferenceImages) + 1),
+                      maxReferenceImages: Math.min(referenceImageLimit(profileDraft.apiMode), normalizeMaxReferenceImages(profileDraft.apiMode, profileDraft.maxReferenceImages) + 1),
                     })}
                     className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-gray-200/70 bg-white/70 text-lg text-gray-700 transition hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                     aria-label={t("增加参考图上限")}
                   >
                     +
                   </button>
-                  <span className="text-xs text-gray-400 dark:text-gray-500">{t("张（1-16）")}</span>
+                  <span className="text-xs text-gray-400 dark:text-gray-500">{t('张（1-{0}）', referenceImageLimit(profileDraft.apiMode))}</span>
                 </div>
               </div>
 
@@ -3566,7 +3564,7 @@ const hasUnreadEndedReminders = useMemo(
                 />
               </div>
 
-              {profileDraft.apiMode !== 'videos' && (
+              {!isVideoApi(profileDraft.apiMode) && (
                 <div className="space-y-2 rounded-2xl border border-gray-200/70 bg-gray-50/60 p-3 dark:border-white/[0.08] dark:bg-white/[0.03]">
                   <label htmlFor="reference-image-mode" className="block text-sm font-medium">{t("参考图传输方案")}</label>
                   <select id="reference-image-mode" value={profileDraft.referenceImageMode ?? 'original'} onChange={event => updateProfileDraft({ referenceImageMode: event.target.value as 'original' | 'lossless' | 'pixel' })} className="w-full rounded-xl border border-gray-200/70 bg-white px-3 py-2 text-sm dark:border-white/[0.08] dark:bg-gray-900">
@@ -3580,7 +3578,7 @@ const hasUnreadEndedReminders = useMemo(
                 </div>
               )}
               {profileDraft.apiMode === 'images' && !profileDraft.codexCli && !profileDraft.grokApiCompat && <ImageExtensionSettings model={profileDraft.model} value={profileDraft.imageExtensions} onChange={imageExtensions => updateProfileDraft({ imageExtensions })} />}
-              {profileDraft.apiMode !== 'gemini' && <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
+              {!isMuseApi(profileDraft.apiMode) && profileDraft.apiMode !== 'gemini' && <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
                 <PreferenceRow
                   title={t("auto 从参考图取比例")}
                   description={t("开启后，尺寸选择 auto 且存在参考图时，按第一张参考图比例映射。关闭后，auto 固定使用 1:1。")}
@@ -3589,7 +3587,7 @@ const hasUnreadEndedReminders = useMemo(
                 />
               </div>}
 
-                            <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
+              <div className="divide-y divide-gray-100 rounded-2xl border border-gray-200/70 bg-gray-50/60 px-3 empty:hidden dark:divide-white/[0.08] dark:border-white/[0.08] dark:bg-white/[0.03]">
                 {profileDraft.apiMode === 'venice_images' && (
                   <PreferenceRow
                     title={t("Grok API 兼容")}
@@ -3666,11 +3664,13 @@ const hasUnreadEndedReminders = useMemo(
                     />}
                   </>
                 )}
-                {(profileDraft.apiMode === 'images' || profileDraft.apiMode === 'completions' || profileDraft.apiMode === 'gemini' || profileDraft.apiMode === 'ark_images') && (
+                {['images', 'completions', 'gemini', 'ark_images', 'muse_images'].includes(profileDraft.apiMode) && (
                   <>
                     <PreferenceRow
                       title={t("参考图使用公网 URL")}
-                      description={profileDraft.apiMode === 'gemini'
+                      description={profileDraft.apiMode === 'muse_images'
+                        ? t('通过 images[].image_url 发送临时链接，关闭时直接发送 Base64 图片。')
+                        : profileDraft.apiMode === 'gemini'
                         ? t('通过 fileData 提交公网参考图链接。需要上游支持直接读取 HTTPS 图片，关闭时使用 Base64 图片。')
                         : profileDraft.apiMode === 'completions'
                         ? t('向 /v1/chat/completions 的 image_url 消息块提交参考图临时链接，支持单图和多图。需上游支持抓取公网图片；若参考图未生效，请关闭并使用 Base64 图片。')
@@ -4702,6 +4702,7 @@ const hasUnreadEndedReminders = useMemo(
           {activeTab === 'data' && isAdmin && (
             <div className="space-y-3">
               <StorageTools />
+              <BrowserCachePanel buttonLabel={t('清空本地缓存')} />
               {shouldShowMaintenanceCard && backupState && (
                 <div className="rounded-2xl border border-blue-200/70 bg-blue-50/70 p-4 dark:border-blue-400/20 dark:bg-blue-500/10">
                   <div className="flex items-center justify-between gap-3">
@@ -5208,17 +5209,6 @@ const hasUnreadEndedReminders = useMemo(
                   {isClearingRemote || backupState?.active ? t("清理进行中...") : t("清空远端全部")}
                 </button>
               </div>
-              <button
-                onClick={() =>
-                  setConfirmDialog({
-                    title: t("清空所有数据"),
-                    message: t("确定要清空当前浏览器的所有任务记录和图片缓存吗？此操作不可恢复。"),
-                    action: () => clearAllData(),
-                  })
-                }
-                className="w-full rounded-xl border border-red-200/80 bg-red-50/50 px-4 py-2.5 text-sm text-red-500 transition hover:bg-red-100/80 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20"
-              >
-                {t("清空本地缓存")}</button>
               <div className="rounded-xl border border-gray-200/70 bg-white/40 px-4 py-3 text-xs leading-6 text-gray-500 dark:border-white/[0.08] dark:bg-white/[0.02] dark:text-gray-400">
                 {mediaStats
                   ? t("媒体统计：图片 {0} 张，视频 {1} 个，总大小 {2}", mediaStats.imageCount, mediaStats.videoCount, formatBytes(mediaStats.totalBytes))

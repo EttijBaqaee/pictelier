@@ -1,6 +1,6 @@
 # Pictelier：AI 脚本使用指南
 
-本文介绍 AI 如何通过 Playwright 操作绘坊网页，并在同一登录会话中查询任务、下载服务器上的生成图片。示例按 Pictelier 0.3.66.26 编写，只使用用户提供的**使用码**。
+本文介绍 AI 如何通过 Playwright 操作绘坊网页，并在同一登录会话中查询任务、下载服务器上的生成图片。示例按 Pictelier 0.3.66.27 编写，只使用用户提供的**使用码**。
 
 - **浏览已有任务**，直接运行下文的 `browse.mjs`。默认不会提交任务。
 - **生成一张图片并下载**，按顺序把“提交一次图片任务”“查询完成状态”“下载原图”的代码放进同一脚本的注释位置。
@@ -168,11 +168,14 @@ try {
 | xAI | `images`、`videos` | 图片节点结合 `grokApiCompat` 判断。 |
 | 谷歌 / Google | `gemini` | 支持文生图、单图和多图编辑，尺寸档位见下表。 |
 | 字节跳动 / BytePlus | `ark_images` | Seedream 最多 10 张参考图，受节点上限约束。5.0 Pro 可在扩展参数选择标准或快速生成。 |
+| Meta Muse | `muse_images`、`muse_videos` | 分开创建图片和视频节点。按上传顺序使用 `@Image1`、`@Image2` 引用。图片最多 10 张参考图，视频最多 20 张，同时受节点上限约束。 |
 | 其他协议 | `venice_images`、`wavespeed`、`kie` | 分别核对文生图、单图编辑和多图编辑能力，不能仅按参考图上限判断。 |
 
 “单参考图时附加空白图”在新建或切换到 xAI Images 时默认开启，OpenAI 兼容 Images / Responses / Completions、Gemini、火山方舟／BytePlus Seedream 默认关闭。已保存的开关优先。为兼容旧版仍使用 `grokAddBlankReferenceForSingleImage` 字段。由服务端按任务创建时的开关处理，脚本只上传真实参考图，不要自行补图；视频不适用。
 
-Gemini 和 Seedream 不接受独立遮罩、标注层。若用户需要，可先在参考图上画出标记，再通过提示词说明。网页上传本地文件后，由节点配置决定使用 Base64 或公网 URL。启用公网参考图时，上游必须能访问站点生成的临时链接。不要将外部网址字符串当作 `input` 文件，也不要把临时链接写入日志。
+Gemini、Seedream 和 Muse 不接受独立遮罩、标注层。若用户需要，可先在参考图上画出标记，再通过提示词说明。网页上传本地文件后，由节点配置决定使用 Base64 或公网 URL。启用公网参考图时，上游必须能访问站点生成的临时链接。不要将外部网址字符串当作 `input` 文件，也不要把临时链接写入日志。
+
+Muse Images 的 `params` 支持 `size`（`auto` 或 `宽x高`）、`n`（1–10）和 `output_format`（`png`、`jpeg`、`webp`）。多张图只提交一个绘坊任务，不要逐张重发。Muse Videos 使用 `taskType=video` 和 `videoParams`，例如 `{"aspect_ratio":"21:9","duration":10,"resolution":"720p"}`。时长为 4–30 整秒；画幅可选 `16:9`、`9:16`、`4:3`、`3:4`、`1:1`、`21:9`，即使有参考图也不要传 `auto`。查询绘坊任务即可，不要自行调用供应商的创建或下载接口。
 
 ### Gemini 尺寸与比例
 
@@ -202,7 +205,7 @@ if (!promptText?.trim()) {
   throw new Error('暂停：请用户明确本次提示词。');
 }
 const options = await readJson(await context.request.get(api('provider-options'), { timeout: 30_000 }));
-const imageOptions = options.items.filter((item) => item.apiMode !== 'videos');
+const imageOptions = options.items.filter((item) => !['videos', 'muse_videos'].includes(item.apiMode));
 // 多个配置时，配置名须来自用户选择，不能拿默认项填入。
 const requestedProvider = process.env.PICTELIER_PROVIDER_NAME;
 if (!requestedProvider && imageOptions.length > 1) {
@@ -230,7 +233,7 @@ if (await selector.count() === 1) {
   await selector.click();
   await page.locator('.select-menu-surface').getByText(providerName, { exact: true }).click();
 } else if (await selector.count() !== 0
-  || options.items.filter((item) => item.apiMode !== 'videos').length !== 1) {
+  || imageOptions.length !== 1) {
   throw new Error('暂停：端点选择器不明确，请检查当前页面。');
 }
 

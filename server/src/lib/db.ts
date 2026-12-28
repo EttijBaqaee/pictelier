@@ -1,4 +1,5 @@
 import { usageBalance } from './usageBalance.js'
+import { isVideoApi, type ProviderApiMode } from './providerModes.js'
 import { normalizeReferenceImageMode, type ReferenceImageMode } from './referenceImageMode.js'
 import { normalizeImageExtensions, type ImageExtensionsConfig } from "./imageCapabilities.js"
 import crypto from 'node:crypto'
@@ -19,7 +20,7 @@ export interface ProviderProfileRecord {
   apiKeyEncrypted: string
   model: string
   modelOptions: string[] | null
-  apiMode: 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
+  apiMode: ProviderApiMode
   timeoutSeconds: number
   codexCli: number
   referenceImageMode?: ReferenceImageMode
@@ -197,7 +198,7 @@ export interface UsageQuotaEventRecord {
   providerProfileId: string | null
   providerProfileName: string | null
   providerProfileTagColor: string | null
-  providerProfileApiMode: 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images' | null
+  providerProfileApiMode: ProviderApiMode | null
   createdAt: string
 }
 
@@ -1270,7 +1271,7 @@ export class AppDatabase {
     apiKeyEncrypted: string
     model: string
     modelOptions?: string[] | null
-    apiMode: 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
+    apiMode: ProviderApiMode
     timeoutSeconds: number
     codexCli?: boolean
     referenceImageMode?: ReferenceImageMode
@@ -1302,7 +1303,7 @@ export class AppDatabase {
     const now = new Date().toISOString()
     const current = this.getProviderProfile(input.id)
     const publicReferenceEnabled = (input.publicReferenceEnabled ?? Boolean(current?.publicReferenceEnabled))
-      && (input.apiMode === 'images' || input.apiMode === 'completions' || input.apiMode === 'ark_images' || input.apiMode === 'gemini') && !input.codexCli
+      && ['images', 'completions', 'ark_images', 'gemini', 'muse_images'].includes(input.apiMode) && !input.codexCli
     const videoResolutionOptions = normalizeVideoResolutionOptions(input.videoResolutionOptions ?? [input.videoMaxResolution ?? '480p'])
     const videoMaxResolution = videoResolutionOptions[videoResolutionOptions.length - 1] ?? '480p'
     const videoDurationOptions = normalizeVideoDurationOptions(input.videoDurationOptions ?? [input.videoMaxDuration ?? 6])
@@ -1845,10 +1846,10 @@ ${selectUsageCodeFields()}
 
   appendProviderQuotaOverrideForUsageCodes(input: {
     providerProfileId: string
-    apiMode: 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
+    apiMode: ProviderApiMode
   }) {
     const now = new Date().toISOString()
-    const isVideoMode = input.apiMode === 'videos'
+    const isVideoMode = isVideoApi(input.apiMode)
     const codes = this.listUsageCodesWithStats()
     const tx = this.sqlite.transaction(() => {
       for (const code of codes) {

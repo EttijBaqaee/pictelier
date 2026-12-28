@@ -18,6 +18,8 @@ const VIDEO_VOLUME_CURVE_POWER = 2
 
 interface VideoPlayerProps {
   src: string
+  onBlobReady?: (src: string) => void
+  onBlobError?: (src: string) => void
   poster?: string
   nativeControls?: boolean
   blurred?: boolean
@@ -40,7 +42,7 @@ function sliderValueToVolume(value: number) {
   return Math.min(1, Math.max(0, value)) ** VIDEO_VOLUME_CURVE_POWER
 }
 
-export default function VideoPlayer({ src, poster, nativeControls = false, blurred = false, cacheProgress = null }: VideoPlayerProps) {
+export default function VideoPlayer({ src, onBlobReady, onBlobError, poster, nativeControls = false, blurred = false, cacheProgress = null }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [activeSrc, setActiveSrc] = useState(src)
   const pendingSrcRef = useRef<string | null>(null)
@@ -659,6 +661,10 @@ export default function VideoPlayer({ src, poster, nativeControls = false, blurr
       <video
         ref={videoRef}
         src={activeSrc}
+        onLoadedData={() => { if (activeSrc.startsWith('blob:')) onBlobReady?.(activeSrc) }}
+        onError={event => {
+          if (activeSrc.startsWith('blob:') && event.currentTarget.error?.code !== 1) onBlobError?.(activeSrc)
+        }}
         poster={poster}
         playsInline
         controls={nativeControls}

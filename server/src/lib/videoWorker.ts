@@ -6,6 +6,8 @@ import type { AppDatabase, ProviderProfileRecord, TaskRecord, TaskImageRecord } 
 import { downloadVideoOutput, generateVideoPoster, hashFile, pollVideoGeneration, submitVideoGeneration, type VideoTaskParams } from './videoApi.js'
 import { normalizeProviderErrorMessage } from './providerImageExtract.js'
 import { isUncertain } from './requestPool.js'
+import { isVideoApi } from './providerModes.js'
+import { fetchMuseVideoContent, museSafetyId } from './museApi.js'
 
 interface VideoContext {
   db: AppDatabase
@@ -57,16 +59,20 @@ export async function processVideo(ctx: VideoContext, task: TaskRecord, profile?
     }
     if (!video) {
       if (submitted && !requestId) throw new Error('视频已提交但未取得上游 ID，未重新提交，请核对上游记录')
-      if (!profile || profile.apiMode !== 'videos') throw new Error('视频配置不可用')
+      if (!profile || !isVideoApi(profile.apiMode)) throw new Error('视频配置不可用')
       const provider = { ...profile, model: task.providerProfileModel?.trim() || profile.model }
       const apiKey = decryptText(provider.apiKeyEncrypted, config.appSecret)
+      const muse = provider.apiMode === 'muse_videos'
+      const params = JSON.parse(task.paramsJson) as VideoTaskParams
+      let createdAt = 0
       if (!requestId) {
         if (!emit({ status: 'submitted', step: 'submitted', percent: 10, message: '正在提交视频任务' })) return
-        const params = JSON.parse(task.paramsJson) as VideoTaskParams
         requestId = await submitVideoGeneration({ prompt: task.prompt, params, provider,
+          safetyIdentifier: muse ? museSafetyId(config.appSecret, task) : undefined,
           inputImages: files.filter(f => ['input','video_input'].includes(f.kind)).map(f => ({
             filePath: path.join(config.mediaDir, f.filePath), mimeType: f.mimeType,
           })) }, apiKey)
+        createdAt = Date.now()
         if (inactive()) return
         submitted = true
         db.updateTaskProgress({ id, status: 'processing', currentStep: 'processing', progressPercent: 15, upstreamRequestId: requestId })
@@ -74,20 +80,23 @@ export async function processVideo(ctx: VideoContext, task: TaskRecord, profile?
       const deadline = Date.now() + Math.max(30, provider.timeoutSeconds) * 1000
       while (!inactive()) {
         if (Date.now() >= deadline) throw new Error('视频生成超时')
-        const result = await pollVideoGeneration(provider, apiKey, requestId)
+        const result = await pollVideoGeneration(provider, apiKey, requestId, Date.now() - createdAt < 60_000)
         if (inactive()) return
-        if (result.status === 'failed') { rejected = true; throw new Error(result.error?.message || '视频生成失败') }
+        if (result.status === 'failed') { rejected = true; throw new Error(result.error?.message || result.error?.code || '视频生成失败') }
         if (result.status !== 'done') {
           const percent = Math.max(15, Math.min(95, Number(result.progress) || 15))
-          emit({ status: 'processing', step: 'processing', percent, message: `视频生成中 ${percent}%` })
-          await new Promise(resolve => setTimeout(resolve, 5000))
+          const message = muse && !result.progress ? (result.status === 'queued' ? '视频排队中' : '视频生成中') : `视频生成中 ${percent}%`
+          emit({ status: 'processing', step: 'processing', percent, message })
+          await new Promise(resolve => setTimeout(resolve, muse ? 10000 : 5000))
           continue
         }
-        if (result.video?.respect_moderation === false || !result.video?.url) throw new Error('视频未通过审核或未返回下载地址')
+        if (result.video?.respect_moderation === false || (!muse && !result.video?.url)) throw new Error('视频未通过审核或未返回下载地址')
         if (!emit({ status: 'downloading', step: 'downloading', percent: 96, message: '正在保存视频' })) return
         db.updateTaskProgress({ id, status: 'downloading', currentStep: 'downloading', progressPercent: 96,
           upstreamUsageJson: result.usage ? JSON.stringify(result.usage) : null })
-        const written = await downloadVideoOutput(path.join(config.outputsDir, id), result.video.url, result.video.duration, provider.timeoutSeconds)
+        const source = muse ? await fetchMuseVideoContent(provider, apiKey, requestId) : result.video!.url!
+        const written = await downloadVideoOutput(path.join(config.outputsDir, id), source,
+          result.video?.duration ?? (muse ? params.duration : undefined), provider.timeoutSeconds)
         if (inactive()) { await fs.rm(path.join(config.outputsDir, id, written.fileName), { force: true }); return }
         const old = files.find(f => f.kind === 'video_output')
         const videoId = old?.id ?? crypto.randomUUID()

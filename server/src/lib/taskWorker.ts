@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import { decryptText } from './crypto.js'
 import { createPublicBlankReferenceUrl, preparePublicReferenceImageUrl } from './publicReferenceImages.js'
+import { museSafetyId } from './museApi.js'
 import { applyBlankReferenceTaskSnapshot } from './grokBlankReference.js'
 import type { AppDatabase, ProviderProfileRecord, TaskImageRecord, TaskRecord } from './db.js'
 import { isResponsesCapableModel, executeImageTask, writeOutputImage, writeOutputImageThumbnail, type GeneratedImageResult } from './imageApi.js'
@@ -424,11 +425,13 @@ export class TaskWorker {
       runtimeProvider = applyBlankReferenceTaskSnapshot(runtimeProvider, params)
       const serial = ['kie', 'wavespeed', 'responses'].includes(provider.apiMode) ||
         (provider.apiMode === 'images' && isResponsesCapableModel(runtimeProvider.model))
+      // The dispatch counters represent billable images, not POST requests.
+      const perRequest = provider.apiMode === 'muse_images' ? requested : 1
       const generate = () => executeImageTask(
         this.db,
         {
           prompt: task.prompt,
-          params: { ...params, n: 1 },
+          params: { ...params, n: perRequest },
           provider: runtimeProvider,
           inputImages: inputImages.map((image) => ({
             filePath: path.join(this.config.mediaDir, image.filePath),
@@ -443,6 +446,7 @@ export class TaskWorker {
         },
         apiKey,
         {
+          safetyIdentifier: provider.apiMode === 'muse_images' ? museSafetyId(this.config.appSecret, task) : undefined,
           publicBlankReferenceUrl: () => createPublicBlankReferenceUrl(
             { appSecret: this.config.appSecret, referenceBasePath: this.config.referenceBasePath ?? '' }, runtimeProvider,
           ),
@@ -482,8 +486,8 @@ export class TaskWorker {
           },
         },
       )
-      const result = await this.pool.batches(providerId, requested, serial, () => this.isTaskInactive(taskId), async () => {
-        dispatch.started++
+      const result = await this.pool.batches(providerId, requested / perRequest, serial, () => this.isTaskInactive(taskId), async () => {
+        dispatch.started += perRequest
         // The previous serial Kie result is already committed. Do not recover
         // it again if the next POST is interrupted before returning its ID.
         if (provider.apiMode === 'kie') {
@@ -492,7 +496,7 @@ export class TaskWorker {
         } else recordDispatch.run(JSON.stringify(dispatch), taskId)
         const images = await generate().catch(error => {
           if (!isUncertain(error) && !(provider.apiMode === 'kie' && this.db.getTask(taskId)?.upstreamRequestId)) {
-            dispatch.rejected++
+            dispatch.rejected += perRequest
             recordDispatch.run(JSON.stringify(dispatch), taskId)
           }
           throw error
@@ -513,7 +517,7 @@ export class TaskWorker {
       })
       if (this.isTaskInactive(taskId)) return
       const actual = this.db.listTaskImages(taskId).filter(image => image.kind === 'output').length
-      const unknown = result.failures.filter(item => item.uncertain).length
+      const unknown = result.failures.filter(item => item.uncertain).length * perRequest
       if (actual > 0) {
         if (actual < requested) this.finishPartial(task, actual, requested, unknown)
         else this.finishImageTask(task, actual)

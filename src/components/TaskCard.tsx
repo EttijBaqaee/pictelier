@@ -12,6 +12,8 @@ import UsageCodeBadge from './UsageCodeBadge'
 import ProviderProfileTag from './ProviderProfileTag'
 
 function formatTaskEndpointLabel(apiMode?: TaskRecord['providerProfileApiMode'] | null) {
+  if (apiMode === 'muse_images') return 'Muse Images'
+  if (apiMode === 'muse_videos') return 'Muse Videos'
   if (apiMode === 'videos') return 'Videos'
   if (apiMode === 'responses') return 'Responses'
   if (apiMode === 'gemini') return 'Gemini'

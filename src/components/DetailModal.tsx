@@ -1,7 +1,7 @@
 import CachedImage from './CachedImage'
 import { t, getLocale, getLocaleTag } from '../lib/i18n'
 import { useCallback, useEffect, useState, useMemo, useRef, type SyntheticEvent } from 'react'
-import { useStore, cacheTaskVideoForPlayback, getCachedImage, getCachedVideoUrl, ensureTaskImageAvailable, ensureTaskVideoAvailable, reuseConfig, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey } from '../store'
+import { useStore, cacheTaskVideoForPlayback, confirmPlayableVideo, rejectBrokenVideo, getCachedImage, ensureTaskImageAvailable, ensureVideoCached, reuseConfig, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey } from '../store'
 import { useVideoLoadProgress } from '../hooks/useVideoLoadProgress'
 import ImageLoadingOverlay from './ImageLoadingOverlay'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
@@ -59,7 +59,8 @@ export default function DetailModal() {
 
   const [imageIndex, setImageIndex] = useState(0)
   const [imageSrcs, setImageSrcs] = useState<Record<string, string>>({})
-  const [videoSrcs, setVideoSrcs] = useState<Record<string, string>>({})
+  const [videoSource, setVideoSource] = useState<{ id: string; src: string } | null>(null)
+  const [repairVideoId, setRepairVideoId] = useState('')
   const [imageRatios, setImageRatios] = useState<Record<string, string>>({})
   const [imageSizes, setImageSizes] = useState<Record<string, string>>({})
   const [maskPreviewSrc, setMaskPreviewSrc] = useState('')
@@ -122,7 +123,6 @@ export default function DetailModal() {
   useEffect(() => {
     if (!task) {
       setImageSrcs({})
-      setVideoSrcs({})
       return
     }
 
@@ -135,9 +135,9 @@ export default function DetailModal() {
     ])]
     const initial: Record<string, string> = {}
     for (const id of ids) {
-      const posterUrl = task.outputVideos?.includes(id) ? task.videoPosterUrlsById?.[id] : undefined
-      if (posterUrl) {
-        initial[id] = posterUrl
+      if (task.outputVideos?.includes(id)) {
+        const posterUrl = task.videoPosterUrlsById?.[id]
+        if (posterUrl) initial[id] = posterUrl
         continue
       }
       const remoteUrl = task.imageUrlsById?.[id]
@@ -149,43 +149,14 @@ export default function DetailModal() {
       if (cached) initial[id] = cached
     }
     setImageSrcs(initial)
-    const nextVideoSrcs: Record<string, string> = {}
-    for (const videoId of task.outputVideos || []) {
-      const cached = getCachedVideoUrl(videoId)
-      if (cached) nextVideoSrcs[videoId] = cached
-    }
-    setVideoSrcs(nextVideoSrcs)
     for (const id of ids) {
-      if (initial[id]) continue
+      if (initial[id] || task.outputVideos?.includes(id)) continue
       ensureTaskImageAvailable(id).then((url) => {
         if (!cancelled && url) setImageSrcs((prev) => ({ ...prev, [id]: url }))
       })
     }
 
-    const cacheTimers: number[] = []
-    for (const videoId of task.outputVideos || []) {
-      const remoteUrl = task.mediaUrlsById?.[videoId] || task.imageUrlsById?.[videoId]
-      const expectedBytes = task.imageBytesById?.[videoId] ?? null
-      if (remoteUrl) {
-        if (!expectedBytes || expectedBytes > 24 * 1024 * 1024) continue
-        const delay = nextVideoSrcs[videoId] ? 0 : 800
-        const timer = window.setTimeout(() => {
-          void cacheTaskVideoForPlayback(videoId, remoteUrl, expectedBytes).then((url) => {
-            if (!cancelled && url) setVideoSrcs((prev) => ({ ...prev, [videoId]: url }))
-          })
-        }, delay)
-        cacheTimers.push(timer)
-      } else {
-        ensureTaskVideoAvailable(videoId).then((url) => {
-          if (!cancelled && url) setVideoSrcs((prev) => ({ ...prev, [videoId]: url }))
-        })
-      }
-    }
-
-    return () => {
-      cancelled = true
-      for (const timer of cacheTimers) window.clearTimeout(timer)
-    }
+    return () => { cancelled = true }
   }, [task])
 
   const outputImageCount = task?.outputImages?.length ?? 0
@@ -201,12 +172,26 @@ export default function DetailModal() {
   const currentOutputVideoRemoteSrc = currentOutputVideoId
     ? task?.mediaUrlsById?.[currentOutputVideoId] || task?.imageUrlsById?.[currentOutputVideoId] || ''
     : ''
-  const currentOutputVideoLocalSrc = currentOutputVideoId
-    ? videoSrcs[currentOutputVideoId] || ''
-    : ''
-  const currentOutputVideoSrc = currentOutputVideoId
-    ? (currentOutputVideoLocalSrc || currentOutputVideoRemoteSrc)
-    : ''
+  const videoBytes = task?.imageBytesById?.[currentOutputVideoId] ?? null
+  const currentOutputVideoSrc = videoSource?.id === currentOutputVideoId ? videoSource.src : ''
+  const videoFailed = videoSource?.id === currentOutputVideoId && !videoSource.src
+  const repairing = Boolean(currentOutputVideoId && repairVideoId === currentOutputVideoId)
+  useEffect(() => {
+    const id = currentOutputVideoId
+    setVideoSource(null)
+    if (!repairing) setRepairVideoId('')
+    if (!id) return
+    // Resolve the local source before mounting <video>. Otherwise preload and
+    // the cache fill both request the same file, even when it is already cached.
+    let cancelled = false
+    const source = currentOutputVideoRemoteSrc
+      ? cacheTaskVideoForPlayback(id, currentOutputVideoRemoteSrc, videoBytes, repairing)
+      : ensureVideoCached(id, videoBytes)
+    void source.catch(() => undefined).then(src => {
+      if (!cancelled) setVideoSource({ id, src: src ?? '' })
+    })
+    return () => { cancelled = true }
+  }, [currentOutputVideoId, currentOutputVideoRemoteSrc, videoBytes, repairing])
   const videoLoad = useVideoLoadProgress(currentOutputVideoId)
   const currentOutputVideoPoster = currentOutputVideoId
     ? imageSrcs[currentOutputVideoId] || task?.videoPosterUrlsById?.[currentOutputVideoId] || ''
@@ -420,12 +405,22 @@ export default function DetailModal() {
               {isVideoTask ? (
                 currentOutputVideoSrc ? (
                 <VideoPlayer
+                  key={currentOutputVideoId}
                   src={currentOutputVideoSrc}
+                  onBlobReady={src => confirmPlayableVideo(currentOutputVideoId, src)}
+                  onBlobError={src => {
+                    if (src !== currentOutputVideoSrc) return
+                    const cached = rejectBrokenVideo(currentOutputVideoId, src)
+                    if (cached && currentOutputVideoRemoteSrc && !repairing) setRepairVideoId(currentOutputVideoId)
+                    else setVideoSource({ id: currentOutputVideoId, src: '' })
+                  }}
                   poster={currentOutputVideoPoster || undefined}
                   nativeControls={false}
                   blurred={isTaskBlurred}
                   cacheProgress={videoLoad.progress}
                 />
+                ) : videoFailed ? (
+                  <p role="status" className="text-sm text-gray-500 dark:text-gray-400">{t('视频加载失败')}</p>
                 ) : (
                   <div className="relative h-full w-full">
                     {currentOutputVideoPoster ? (

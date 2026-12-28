@@ -1,5 +1,5 @@
 import { t } from './i18n'
-import { getCachedMediaBlob, putCachedMediaBlob } from './db'
+import { discardCachedPreview, getCachedMediaBlob, putCachedMediaBlob } from './db'
 import { getPrivateCacheEpoch, isPrivateCacheEpoch } from './browserPrivacy'
 export type ImageLoadStage = 'idle' | 'preparing' | 'downloading' | 'decoding' | 'done' | 'error'
 
@@ -146,34 +146,43 @@ interface PendingImageDownload {
   controller: AbortController
   listeners: Set<(progress: ImageLoadProgress) => void>
   progress?: ImageLoadProgress
+  fromCache?: boolean
+  saved?: boolean
 }
 const pendingImageDownloads = new Map<string, PendingImageDownload>()
 
-export async function fetchImageBlobWithProgress(
+export async function fetchMediaWithProgress(
   url: string,
   onProgress: (progress: ImageLoadProgress) => void,
   signal?: AbortSignal,
   expectedBytes: number | null = null,
-): Promise<Blob> {
+  mode: 'image' | 'repair' | 'video' = 'image',
+) {
   const epoch = getPrivateCacheEpoch()
-  const key = `${epoch}:${url}`
+  const key = `${epoch}:${mode === 'video' ? 'video' : 'image'}:${url}`
   let pending = pendingImageDownloads.get(key)
   if (!pending) {
     const entry: PendingImageDownload = {
       controller: new AbortController(), listeners: new Set(), promise: Promise.resolve(new Blob()),
     }
     entry.promise = (async () => {
-      const cached = await getCachedMediaBlob(url).catch(() => undefined)
+      if (mode === 'repair') await discardCachedPreview(url)
+      const cached = mode === 'image' ? await getCachedMediaBlob(url).catch(() => undefined) : undefined
       if (entry.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
       if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
-      if (cached) return cached
+      if (cached instanceof Blob && cached.size > 0 && cached.type.startsWith('image/')
+        && (!expectedBytes || expectedBytes === cached.size)) {
+        entry.fromCache = true
+        return cached
+      }
+      if (cached !== undefined) await discardCachedPreview(url)
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
       const blob = await downloadImageBlobWithProgress(url, (progress) => {
         entry.progress = progress
         for (const listener of entry.listeners) listener(progress)
       }, entry.controller.signal, expectedBytes)
       if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
-      // Cache failures (quota, private mode, etc.) must not prevent displaying an image.
-      if (blob.type.startsWith('image/')) await putCachedMediaBlob(url, blob).catch(() => undefined)
+      if (!blob.size) throw new Error(t('加载失败'))
       return blob
     })().finally(() => {
       if (pendingImageDownloads.get(key) === entry) pendingImageDownloads.delete(key)
@@ -182,7 +191,7 @@ export async function fetchImageBlobWithProgress(
     pending = entry
   }
   const entry = pending
-  return new Promise<Blob>((resolve, reject) => {
+  const blob = await new Promise<Blob>((resolve, reject) => {
     let settled = false
     const cleanup = () => {
       entry.listeners.delete(onProgress)
@@ -216,4 +225,16 @@ export async function fetchImageBlobWithProgress(
     })
     if (signal?.aborted) abort()
   })
+  return {
+    blob,
+    fromCache: Boolean(entry.fromCache),
+    // Persist only after the actual viewer has decoded the bytes. Concurrent
+    // viewers share a single download and at most one best-effort write.
+    saveDecodedImage() {
+      if (entry.fromCache || entry.saved || mode === 'video' || !blob.type.startsWith('image/')) return
+      if (!isPrivateCacheEpoch(epoch) || signal?.aborted || (expectedBytes && blob.size !== expectedBytes)) return
+      entry.saved = true
+      void putCachedMediaBlob(url, blob).catch(() => undefined)
+    },
+  }
 }

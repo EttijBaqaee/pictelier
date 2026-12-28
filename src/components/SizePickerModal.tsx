@@ -10,6 +10,8 @@ import {
   type SizeTier,
 } from '../lib/size'
 
+import { MUSE_MIN_PIXELS, museSizeError } from '../../server/src/lib/museProtocol'
+
 const TIERS: SizeTier[] = ['1K', '2K', '4K', '8K']
 const SIZE_LIMIT_TEXT = "尺寸会规整到通用范围：宽高为 16 的倍数，最大边长 7680px，宽高比不超过 3:1，总像素范围为 655360-58982400。上游模型可能再次调整实际分辨率。"
 const RATIOS = [
@@ -26,6 +28,7 @@ const RATIOS = [
 interface Props {
   currentSize: string
   geminiMode?: boolean
+  museMode?: boolean
   currentTier?: SizeTier
   onSelect: (size: string, tier?: SizeTier) => void
   onClose: () => void
@@ -60,8 +63,8 @@ function findPresetForSize(size: string, preferred?: SizeTier) {
   return null
 }
 
-export default function SizePickerModal({ currentSize, currentTier, geminiMode, onSelect, onClose }: Props) {
-  const currentPreset = findPresetForSize(currentSize, currentTier)
+export default function SizePickerModal({ currentSize, currentTier, geminiMode, museMode, onSelect, onClose }: Props) {
+  const currentPreset = museMode ? null : findPresetForSize(currentSize, currentTier)
   const currentParsedSize = parseSize(currentSize)
   const [mode, setMode] = useState<Mode>(() => {
     if (!currentSize || currentSize === 'auto') return 'auto'
@@ -93,11 +96,11 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
   const activeRatio = ratio === 'custom' ? customRatio : ratio
   const parsedCustomRatio = parseRatio(customRatio)
   const scaleBounds = useMemo(
-    () => calculateImageScaleBounds(tier, activeRatio),
-    [tier, activeRatio, getLocale()],
+    () => calculateImageScaleBounds(tier, activeRatio, museMode ? MUSE_MIN_PIXELS : undefined),
+    [tier, activeRatio, museMode, getLocale()],
   )
   const customRatioValid = ratio !== 'custom' || Boolean(parsedCustomRatio)
-  const customRatioClamped = Boolean(
+  const customRatioClamped = !museMode && Boolean(
     ratio === 'custom' &&
     parsedCustomRatio &&
     Math.max(parsedCustomRatio.width, parsedCustomRatio.height) / Math.min(parsedCustomRatio.width, parsedCustomRatio.height) > 3,
@@ -112,21 +115,23 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
     if (mode === 'auto') return 'auto'
     
     if (mode === 'ratio') {
-      const size = calculateImageSizeWithScale(tier, activeRatio, scalePercent)
-      return size ? normalizeImageSize(size) : ''
+      if (museMode && parsedCustomRatio && ratio === 'custom' && Math.max(parsedCustomRatio.width, parsedCustomRatio.height) > 4 * Math.min(parsedCustomRatio.width, parsedCustomRatio.height)) return ''
+      const size = calculateImageSizeWithScale(tier, activeRatio, scalePercent, museMode)
+      return size && !museMode ? normalizeImageSize(size) : size ?? ''
     }
     
     if (mode === 'resolution') {
-      const w = parseInt(customW, 10)
-      const h = parseInt(customH, 10)
-      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-        return normalizeImageSize(`${w}x${h}`)
+      const w = Number(customW)
+      const h = Number(customH)
+      if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) {
+        return museMode ? `${w}x${h}` : normalizeImageSize(`${w}x${h}`)
       }
       return ''
     }
     
     return ''
-  }, [mode, tier, activeRatio, scalePercent, customW, customH, getLocale()])
+  }, [mode, tier, activeRatio, ratio, scalePercent, customW, customH, museMode, getLocale()])
+  const sizeError = museMode ? museSizeError(previewSize) : null
 
   const isClamped = useMemo(() => {
     if (!previewSize || previewSize === 'auto') return false
@@ -166,7 +171,7 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
     : undefined
 
   const applySize = () => {
-    if (!previewSize) return
+    if (!previewSize || sizeError) return
     onSelect(previewSize, selectedTier)
     onClose()
   }
@@ -266,8 +271,8 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
               <div className="space-y-5 animate-fade-in">
                 <section>
                   <div className="mb-2 text-xs font-medium text-gray-400 dark:text-gray-500">{t("基准分辨率")}</div>
-                  <div className="grid grid-cols-4 gap-2">
-                    {TIERS.map((item) => (
+                  <div className={`grid gap-2 ${museMode ? 'grid-cols-2' : 'grid-cols-4'}`}>
+                    {TIERS.slice(0, museMode ? 2 : TIERS.length).map((item) => (
                       <button key={item} className={buttonClass(tier === item)} onClick={() => setTier(item)}>
                         {item}
                       </button>
@@ -374,7 +379,7 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
                     <svg className="mt-0.5 h-4 w-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
-                    <span>{t(SIZE_LIMIT_TEXT)}</span>
+                    <span>{t(museMode ? 'Muse 支持 1:4 至 4:1，像素范围为 262,144–4,608,000。' : SIZE_LIMIT_TEXT)}</span>
                   </p>
                 </div>
               </div>
@@ -383,6 +388,7 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
 
           <div className="rounded-2xl bg-gray-50 px-4 py-3 dark:bg-white/[0.03]">
             <div className="text-xs text-gray-400 dark:text-gray-500">{t("将使用")}</div>
+            {sizeError && <p role="alert" className="mt-1 text-xs text-amber-600 dark:text-amber-400">{t(sizeError)}</p>}
             <div className="mt-1 flex items-center gap-2">
               <span className="font-mono text-lg font-semibold text-gray-800 dark:text-gray-100">
                 {geminiPreview ? `${geminiPreview.imageSize} · ${geminiPreview.aspectRatio ?? t('自动比例')}` : previewSize || t("尺寸无效")}
@@ -420,7 +426,7 @@ export default function SizePickerModal({ currentSize, currentTier, geminiMode, 
             {t("取消")}</button>
           <button
             onClick={applySize}
-            disabled={!previewSize}
+            disabled={!previewSize || !!sizeError}
             className="flex-1 rounded-xl bg-blue-500 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t("确定")}</button>

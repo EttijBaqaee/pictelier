@@ -1,4 +1,7 @@
 import { normalizeReferenceImageMode } from '../lib/referenceImageMode.js'
+import { isMuseApi, isVideoApi } from '../lib/providerModes.js'
+import { MUSE_VIDEO_RATIOS, musePromptError } from '../lib/museProtocol.js'
+import { museReferenceError } from '../lib/museApi.js'
 import { imageExtensionError } from '../lib/imageCapabilities.js'
 import { validateMarkup } from '../lib/imageOutput.js'
 import { cleanupEmptyTaskMediaDirectories } from '../lib/mediaCleanup.js'
@@ -29,6 +32,12 @@ const taskParamsSchema = z.object({
   frame_count: z.number().int().min(2).max(64).optional(),
   frame_duration_ms: z.number().int().min(20).max(2000).optional(),
   svg: z.object({ model: z.string().trim().min(1).max(256), reasoning: z.object({ effort: z.enum(['none','minimal','low','medium','high','xhigh','max']).optional() }).optional() }).optional(),
+})
+
+const museVideoParamsSchema = z.object({
+  aspect_ratio: z.enum(MUSE_VIDEO_RATIOS).default('16:9'),
+  resolution: z.literal('720p').default('720p'),
+  duration: z.number().int().min(4).max(30).default(10),
 })
 
 const videoParamsSchema = z.object({
@@ -167,7 +176,8 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       let selectedUsageCodeId: string | null = null
       let taskType: 'image' | 'video' = 'image'
       let parsedParams = taskParamsSchema.parse({})
-      let parsedVideoParams = videoParamsSchema.parse({})
+      let videoParams: unknown = {}
+      let parsedVideoParams: z.infer<typeof videoParamsSchema> | z.infer<typeof museVideoParamsSchema> = videoParamsSchema.parse({})
       const pendingFiles: Awaited<ReturnType<Submission['stream']>>[] = []
       for await (const part of request.parts({ limits: {
         fileSize: app.config.uploadFileBytes, files: 32, fields: 16,
@@ -190,9 +200,9 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
           }
           if (part.fieldname === 'videoParams') {
             try {
-              parsedVideoParams = videoParamsSchema.parse(JSON.parse(String(part.value ?? '{}')))
+              videoParams = JSON.parse(String(part.value ?? '{}'))
             } catch {
-              parsedVideoParams = videoParamsSchema.parse({})
+              videoParams = null
             }
           }
           if (part.fieldname === 'providerProfileId') {
@@ -228,16 +238,20 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         reply.code(400)
         return { message: 'API 配置不存在' }
       }
-      if (taskType === 'video' && providerProfile.apiMode !== 'videos') {
+      if (taskType === 'video' && !isVideoApi(providerProfile.apiMode)) {
         reply.code(400)
         return { message: '请选择视频 API 配置' }
       }
-      if (taskType === 'image' && providerProfile.apiMode === 'videos') {
+      if (taskType === 'image' && isVideoApi(providerProfile.apiMode)) {
         reply.code(400)
         return { message: '请选择图片 API 配置' }
       }
-      if (taskType === 'video') {
-        parsedVideoParams = clampVideoParamsToProvider(parsedVideoParams, providerProfile)
+      if (providerProfile.apiMode === 'muse_videos') {
+        const parsed = museVideoParamsSchema.safeParse(videoParams)
+        if (!parsed.success) return reply.code(400).send({ message: 'Muse 视频仅支持 720p、4–30 秒整数时长及指定画幅' })
+        parsedVideoParams = parsed.data
+      } else if (taskType === 'video') {
+        parsedVideoParams = clampVideoParamsToProvider(videoParamsSchema.safeParse(videoParams).data ?? videoParamsSchema.parse({}), providerProfile)
       }
       if (auth.role === 'user') {
         const allowedProviderProfileIds = getAllowedProviderProfileIds(auth)
@@ -295,6 +309,11 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
         }
       }
 
+      if (isMuseApi(providerProfile.apiMode)) {
+        const error = musePromptError(prompt, inputImageCount, taskType === 'video')
+          ?? await museReferenceError(providerProfile, pendingFiles)
+        if (error) return reply.code(400).send({ message: error })
+      }
       const images = pendingFiles.map((file): Parameters<typeof app.db.addTaskImage>[0] => ({
         id: file.fileId, taskId, filePath: file.filePath, mimeType: file.mimetype, bytes: file.bytes, sha256: file.sha256,
         kind: ['mask', 'markup'].includes(file.fieldname) ? 'mask' : taskType === 'video' ? 'video_input' : 'input',

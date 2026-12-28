@@ -25,6 +25,10 @@ export function stripImageMentionMarkers(prompt: string) {
   return prompt.replace(/[\u2063\u2064]/g, '')
 }
 
+export function replaceImageMentionsForMuse(prompt: string): string {
+  return stripImageMentionMarkers(prompt).replace(/@图(\d+)/g, '@Image$1')
+}
+
 export function getPromptIndexFromVisibleIndex(prompt: string, visibleIndex: number): number {
   let visible = 0
   for (let i = 0; i < prompt.length; i += 1) {

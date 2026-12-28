@@ -2,16 +2,16 @@ import { t } from '../lib/i18n'
 import React, { useEffect, useState, useRef } from 'react'
 import { useStore, addImageFromUrl, ensureTaskImageAvailable } from '../store'
 import { copyBlobToClipboard, getClipboardFailureMessage } from '../lib/clipboard'
+import { fetchBackendProviderOptions } from '../lib/backendSettings'
+import { resolveEffectiveMaxReferenceImages } from '../lib/maxReferenceImages'
 
 export default function ImageContextMenu() {
   const [menuInfo, setMenuInfo] = useState<{ src: string; originalSrc: string; imageId: string | null; x: number; y: number } | null>(null)
   const showToast = useStore((s) => s.showToast)
-  const inputImages = useStore((s) => s.inputImages)
   const tasks = useStore((s) => s.tasks)
   const setDetailTaskId = useStore((s) => s.setDetailTaskId)
   const setLightboxImageId = useStore((s) => s.setLightboxImageId)
   const setMaskEditorImageId = useStore((s) => s.setMaskEditorImageId)
-  const settings = useStore((s) => s.settings)
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -133,13 +133,15 @@ export default function ImageContextMenu() {
   const handleEdit = async (e: React.MouseEvent) => {
     e.stopPropagation()
     setMenuInfo(null)
-    const maxImages = (settings.apiMode === 'venice_images' || settings.apiMode === 'wavespeed' || settings.apiMode === 'kie') ? 3 : 16
-    if (inputImages.length >= maxImages) {
-      showToast(t("参考图数量已达上限（{0} 张），无法继续添加", maxImages), 'error')
-      return
-    }
-
     try {
+      const options = await fetchBackendProviderOptions()
+      const state = useStore.getState()
+      const provider = options.find(option => option.id === state.settings.providerProfileId)
+      const maxImages = resolveEffectiveMaxReferenceImages(provider ?? state.settings)
+      if (state.inputImages.length + state.pendingInputImages >= maxImages) {
+        showToast(t("参考图数量已达上限（{0} 张），无法继续添加", maxImages), 'error')
+        return
+      }
       const imageSrc = await resolveOriginalImageSrc()
       await addImageFromUrl(imageSrc)
       setDetailTaskId(null)

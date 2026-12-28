@@ -12,6 +12,7 @@ const VIDEO_CACHE_NAME = 'gpt-image-playground-videos-v1'
 const THUMBNAIL_MAX_SIZE = 720
 const THUMBNAIL_QUALITY = 0.9
 const THUMBNAIL_VERSION = 1
+const CACHE_WAIT_MS = 5000
 
 export const CURRENT_THUMBNAIL_VERSION = THUMBNAIL_VERSION
 
@@ -20,7 +21,16 @@ function openDB(): Promise<IDBDatabase> {
   if (!identity) return Promise.reject(new Error('Not authenticated'))
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(`${PRIVATE_CACHE_NAMESPACE}-session-${identity}`, DB_VERSION)
+    let abandoned = false
+    const stop = () => {
+      abandoned = true
+      window.clearTimeout(timer)
+      reject(new Error('Cache database unavailable'))
+    }
+    const timer = window.setTimeout(stop, CACHE_WAIT_MS)
+    req.onblocked = stop
     req.onupgradeneeded = (e) => {
+      if (abandoned) { req.transaction?.abort(); return }
       const db = (e.target as IDBOpenDBRequest).result
       if (!db.objectStoreNames.contains(STORE_MEDIA)) {
         db.createObjectStore(STORE_MEDIA, { keyPath: 'url' })
@@ -35,30 +45,38 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_THUMBNAILS, { keyPath: 'id' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      window.clearTimeout(timer)
+      if (abandoned) { req.result.close(); return }
+      req.result.onversionchange = () => req.result.close()
+      resolve(req.result)
+    }
+    req.onerror = () => { window.clearTimeout(timer); reject(req.error) }
   })
 }
 
-function dbTransaction<T>(
+async function dbTransaction<T>(
   storeName: string,
   mode: IDBTransactionMode,
   fn: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
   const epoch = getPrivateCacheEpoch()
-  return openDB().then(
-    (db) =>
-      new Promise((resolve, reject) => {
-        if (!isPrivateCacheEpoch(epoch)) { db.close(); reject(new Error('Login changed')); return }
-        const tx = db.transaction(storeName, mode)
-        const store = tx.objectStore(storeName)
-        const req = fn(store)
-        let result: T
-        req.onsuccess = () => { result = req.result }
-        tx.oncomplete = () => { db.close(); resolve(result) }
-        tx.onabort = tx.onerror = () => { db.close(); reject(tx.error) }
-      }),
-  )
+  const db = await openDB()
+  try {
+    if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(storeName, mode)
+      const req = fn(tx.objectStore(storeName))
+      let result: T
+      const timer = window.setTimeout(() => {
+        try { tx.abort() } catch { /* already committed */ }
+        reject(new Error('Cache transaction timed out'))
+      }, CACHE_WAIT_MS)
+      req.onsuccess = () => { result = req.result }
+      tx.oncomplete = () => { window.clearTimeout(timer); resolve(result) }
+      tx.onabort = tx.onerror = () => { window.clearTimeout(timer); reject(tx.error ?? req.error) }
+    })
+  } finally { db.close() }
 }
 
 // ===== Tasks =====
@@ -90,8 +108,13 @@ export function getStoredImageThumbnail(id: string): Promise<StoredImageThumbnai
 }
 
 export async function getStoredFreshImageThumbnail(id: string): Promise<StoredImageThumbnail | undefined> {
-  const thumbnail = await getStoredImageThumbnail(id)
-  return thumbnail?.thumbnailVersion === THUMBNAIL_VERSION ? thumbnail : undefined
+  const epoch = getPrivateCacheEpoch()
+  const thumbnail = await getStoredImageThumbnail(id).catch(() => undefined)
+  if (!isPrivateCacheEpoch(epoch) || thumbnail?.thumbnailVersion !== THUMBNAIL_VERSION) return undefined
+  if (await isReadableImageData(thumbnail.thumbnailDataUrl)) return isPrivateCacheEpoch(epoch) ? thumbnail : undefined
+  // Only the derived thumbnail can be discarded; never remove the user's original.
+  if (isPrivateCacheEpoch(epoch)) await dbTransaction(STORE_THUMBNAILS, 'readwrite', s => s.delete(id)).catch(() => undefined)
+  return undefined
 }
 
 export function putImageThumbnail(thumbnail: StoredImageThumbnail): Promise<IDBValidKey> {
@@ -145,16 +168,75 @@ export function clearImages(): Promise<undefined> {
 
 // Original encoded bytes, scoped to the verified login session. No Canvas conversion.
 // As before, persistent cache capacity is managed by the browser's storage quota.
-interface CachedMedia { url: string; blob: Blob }
+type CachedMedia = { url: string; blob: Blob } | { url: string; bytes: ArrayBuffer; mime: string }
+let storeMediaAsBytes = false
 
 export async function getCachedMediaBlob(url: string): Promise<Blob | undefined> {
   const epoch = getPrivateCacheEpoch()
   const record = await dbTransaction<CachedMedia | undefined>(STORE_MEDIA, 'readonly', (store) => store.get(url))
-  return isPrivateCacheEpoch(epoch) ? record?.blob : undefined
+  if (!record || !isPrivateCacheEpoch(epoch)) return undefined
+  if ('blob' in record) return record.blob
+  if (record.bytes instanceof ArrayBuffer) return new Blob([record.bytes], { type: record.mime })
+  return undefined
 }
 
 export async function putCachedMediaBlob(url: string, blob: Blob): Promise<void> {
-  await dbTransaction(STORE_MEDIA, 'readwrite', (store) => store.put({ url, blob } satisfies CachedMedia))
+  const epoch = getPrivateCacheEpoch()
+  // WebKit's ephemeral sessions can store binary data but reject IndexedDB
+  // Blob records. Never retry a quota failure or copy a large file into RAM.
+  if (!storeMediaAsBytes) {
+    try {
+      await dbTransaction(STORE_MEDIA, 'readwrite', store => store.put({ url, blob } satisfies CachedMedia))
+      return
+    } catch (error) {
+      if (!(error instanceof DOMException) || !['UnknownError', 'DataCloneError'].includes(error.name)) throw error
+    }
+  }
+  if (!isPrivateCacheEpoch(epoch) || blob.size > 8 * 1024 * 1024) return
+  const bytes = await blob.arrayBuffer()
+  if (!isPrivateCacheEpoch(epoch)) return
+  await dbTransaction(STORE_MEDIA, 'readwrite', store => store.put({ url, bytes, mime: blob.type } satisfies CachedMedia))
+  storeMediaAsBytes = true
+}
+
+export async function discardCachedPreview(url: string) {
+  await dbTransaction(STORE_MEDIA, 'readwrite', store => store.delete(url)).catch(() => undefined)
+}
+
+// Only the three stores cleared by clearImages(). Blob.size does not decode the
+// image. Data URLs are ASCII: count their stored text, not decoded pixel memory.
+export async function measureImageCache(signal: AbortSignal) {
+  const epoch = getPrivateCacheEpoch()
+  const db = await openDB()
+  let total = 0
+  try {
+    for (const name of [STORE_MEDIA, STORE_IMAGES, STORE_THUMBNAILS]) {
+      let after: IDBValidKey | undefined
+      do {
+        signal.throwIfAborted()
+        if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
+        // Release the read lock between batches so browsing and clearing can continue.
+        after = await new Promise<IDBValidKey | undefined>((resolve, reject) => {
+          const tx = db.transaction(name, 'readonly')
+          const req = tx.objectStore(name).openCursor(after === undefined ? undefined : IDBKeyRange.lowerBound(after, true))
+          let last: IDBValidKey | undefined
+          let rows = 0
+          tx.oncomplete = () => resolve(last)
+          tx.onabort = () => reject(tx.error)
+          req.onsuccess = () => {
+            const cursor = req.result
+            if (!cursor) return
+            if (signal.aborted || !isPrivateCacheEpoch(epoch)) { tx.abort(); return }
+            const row = cursor.value
+            total += row.blob?.size ?? row.bytes?.byteLength ?? row.dataUrl?.length ?? row.thumbnailDataUrl?.length ?? 0
+            if (++rows === 32) last = cursor.primaryKey
+            else cursor.continue()
+          }
+        })
+      } while (after !== undefined)
+    }
+    return total
+  } finally { db.close() }
 }
 
 // ===== Image hashing & dedup =====
@@ -196,7 +278,7 @@ export async function storeImage(dataUrl: string, source: NonNullable<StoredImag
   if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
   const existing = await getImage(id)
   if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
-  if (!existing) {
+  if (!existing || existing.dataUrl !== dataUrl) {
     const now = Date.now()
     const thumbnail = await safeCreateImageThumbnail(dataUrl)
     if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
@@ -246,6 +328,11 @@ function loadImage(dataUrl: string): Promise<HTMLImageElement> {
     image.onerror = () => reject(new Error(t("图片加载失败")))
     image.src = dataUrl
   })
+}
+
+export async function isReadableImageData(value: string) {
+  if (typeof value !== 'string' || !value.startsWith('data:image/')) return false
+  return loadImage(value).then(image => image.naturalWidth > 0 && image.naturalHeight > 0, () => false)
 }
 
 async function createImageThumbnail(dataUrl: string): Promise<Omit<StoredImageThumbnail, 'id'>> {
@@ -309,14 +396,38 @@ async function openVideoCache() {
   return caches.open(`${PRIVATE_CACHE_NAMESPACE}-videos-${identity}`)
 }
 
-export async function getCachedVideoBlob(id: string): Promise<Blob | undefined> {
+export async function getCachedVideoBlob(id: string, expectedBytes?: number | null): Promise<Blob | undefined> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), CACHE_WAIT_MS)
+  try {
+    return await Promise.race([
+      readCachedVideo(id, expectedBytes, controller.signal),
+      new Promise<undefined>(resolve => controller.signal.addEventListener('abort', () => resolve(undefined), { once: true })),
+    ])
+  } finally { window.clearTimeout(timer) }
+}
+
+async function readCachedVideo(id: string, expectedBytes: number | null | undefined, signal: AbortSignal) {
   const epoch = getPrivateCacheEpoch()
-  const cache = await openVideoCache()
-  if (!cache || !isPrivateCacheEpoch(epoch)) return undefined
-  const response = await cache.match(getVideoCacheRequest(id))
-  if (!response?.ok || !isPrivateCacheEpoch(epoch)) return undefined
-  const blob = await response.blob()
-  return isPrivateCacheEpoch(epoch) ? blob : undefined
+  try {
+    const cache = await openVideoCache()
+    if (!cache || signal.aborted || !isPrivateCacheEpoch(epoch)) return undefined
+    const key = getVideoCacheRequest(id)
+    const response = await cache.match(key)
+    if (!response || signal.aborted || !isPrivateCacheEpoch(epoch)) return undefined
+    const blob = await response.blob()
+    if (signal.aborted || !isPrivateCacheEpoch(epoch)) return undefined
+    const length = response.headers.get('content-length')
+    if (!response.ok || !blob.size || (length !== null && Number(length) !== blob.size)
+      || (expectedBytes && blob.size !== expectedBytes)) {
+      await cache.delete(key)
+      return undefined
+    }
+    return blob
+  } catch {
+    // CacheStorage may be disabled or fail temporarily. Never clear the bucket.
+    return undefined
+  }
 }
 
 export async function putCachedVideoBlob(id: string, blob: Blob): Promise<void> {
@@ -333,6 +444,7 @@ export async function putCachedVideoBlob(id: string, blob: Blob): Promise<void> 
     new Response(blob, {
       headers: {
         'content-type': blob.type || 'video/mp4',
+        'content-length': String(blob.size),
         'cache-control': 'private, max-age=31536000',
       },
     }),
@@ -352,8 +464,53 @@ export async function clearCachedVideos(): Promise<void> {
   if (identity) await caches.delete(`${PRIVATE_CACHE_NAMESPACE}-videos-${identity}`)
 }
 
+export async function measureVideoCache(signal: AbortSignal) {
+  const epoch = getPrivateCacheEpoch()
+  const identity = getPrivateCacheIdentity()
+  if (!identity || typeof caches === 'undefined') return null
+  const name = `${PRIVATE_CACHE_NAMESPACE}-videos-${identity}`
+  if (!await caches.has(name)) return 0
+  if (!isPrivateCacheEpoch(epoch) || signal.aborted) return null
+  const cache = await caches.open(name)
+  let total = 0
+  for (const key of await cache.keys()) {
+    if (!isPrivateCacheEpoch(epoch) || signal.aborted) return null
+    const response = await cache.match(key)
+    if (!response) continue
+    const length = response.headers.get('content-length')
+    if (length !== null && /^\d+$/.test(length)) {
+      total += Number(length)
+      await response.body?.cancel()
+      continue
+    }
+    // Older entries have no length header. Stream one cached body at a time,
+    // without a fetch, a video decoder or buffering the complete video in RAM.
+    const reader = response.body?.getReader()
+    if (!reader) return null
+    try {
+      for (;;) {
+        if (!isPrivateCacheEpoch(epoch) || signal.aborted) return null
+        const { done, value } = await reader.read()
+        if (done) break
+        total += value.byteLength
+      }
+    } finally { await reader.cancel() }
+  }
+  return total
+}
+
+// Disabled storage APIs cannot be enumerated. Still clean the other backend;
+// blocked deletion of an accessible previous session remains a real error.
+async function listAvailable<T>(list: () => Promise<T[]>): Promise<T[]> {
+  try { return await list() } catch (error) {
+    if (error instanceof DOMException && error.name === 'SecurityError') return []
+    throw error
+  }
+}
+
 export async function clearOtherPrivateCaches(keepIdentity: string | null) {
-  const databases = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [{ name: DB_NAME }]
+  const databases = await listAvailable(async () => typeof indexedDB === 'undefined' ? []
+    : typeof indexedDB.databases === 'function' ? indexedDB.databases() : [{ name: DB_NAME }])
   await Promise.all(databases.filter(({ name }) => name && (name === DB_NAME || name.startsWith(`${PRIVATE_CACHE_NAMESPACE}-session-`))
     && name !== `${PRIVATE_CACHE_NAMESPACE}-session-${keepIdentity}`).map(({ name }) => new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(name!)
@@ -362,8 +519,8 @@ export async function clearOtherPrivateCaches(keepIdentity: string | null) {
       req.onerror = () => { window.clearTimeout(timer); reject(req.error) }
       req.onblocked = () => { window.clearTimeout(timer); reject(new Error('Close other Pictelier tabs to clear old private caches')) }
     })))
-  if (typeof caches !== 'undefined') {
-    const names = await caches.keys()
+  const names = await listAvailable(async () => typeof caches === 'undefined' ? [] : caches.keys())
+  if (names.length) {
     await Promise.all(names.filter((name) => (name === VIDEO_CACHE_NAME || name.startsWith(`${PRIVATE_CACHE_NAMESPACE}-videos-`))
       && name !== `${PRIVATE_CACHE_NAMESPACE}-videos-${keepIdentity}`).map((name) => caches.delete(name)))
   }

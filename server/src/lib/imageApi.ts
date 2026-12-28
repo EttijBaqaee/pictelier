@@ -1,4 +1,6 @@
 import { geminiImageConfig } from './geminiImageSize.js'
+import { callMuseImages } from './museApi.js'
+import { isVideoApi } from './providerModes.js'
 import { buildGeminiUrl, parseGeminiImages } from './geminiImageProtocol.js'
 import { outgoingReferenceMime, alignReferenceMask, assertReferenceModeSupported, readOutgoingReference, withOutgoingReferenceRequest } from './outgoingReferenceImages.js'
 import { imageExtensionError, imageExtensionFields, resolveImageCapabilities, type ImageRequestParams } from './imageCapabilities.js'
@@ -44,6 +46,7 @@ export interface TaskExecutionPayload {
 export type { GeneratedImageResult } from './providerImageExtract.js'
 
 export interface ExecuteImageTaskOptions {
+  safetyIdentifier?: string
   publicReferenceImageUrl?: (image: TaskImageInput, matchReferenceUrl?: string) => string | Promise<string>
   publicBlankReferenceUrl?: () => string
 
@@ -961,6 +964,7 @@ export async function executeImageTask(
   options: ExecuteImageTaskOptions = {},
 ) {
   void db
+  if (isVideoApi(payload.provider.apiMode)) throw new Error('请选择图片 API 配置')
   for (const image of payload.inputImages) await assertReferenceModeSupported(image, payload.provider.referenceImageMode)
   if (payload.maskImage && payload.provider.referenceImageMode && payload.provider.referenceImageMode !== 'original') await assertReferenceModeSupported(payload.maskImage, payload.provider.referenceImageMode === 'pixel' ? 'lossless' : payload.provider.referenceImageMode)
   const extensionError = imageExtensionError(payload.params, payload.provider, payload.inputImages.length, Boolean(payload.maskImage))
@@ -976,6 +980,7 @@ export async function executeImageTask(
     return callCompletionsApi(payload, apiKey, options)
   }
   if (payload.provider.apiMode === 'gemini') return callGeminiApi(payload, apiKey, options)
+  if (payload.provider.apiMode === 'muse_images') return callMuseImages(payload, apiKey, options)
   if (payload.provider.apiMode === 'ark_images') {
     return callArkImagesApi(payload, apiKey, options)
   }

@@ -223,14 +223,14 @@ function calculateBaseImageDimensions(tier: SizeTier, ratio: string) {
   }
 }
 
-export function calculateImageScaleBounds(tier: SizeTier, ratio: string) {
+export function calculateImageScaleBounds(tier: SizeTier, ratio: string, minPixels = MIN_PIXELS) {
   const base = calculateBaseImageDimensions(tier, ratio)
   if (!base) return null
 
   const basePixels = base.width * base.height
   const minPercent = Math.min(
     100,
-    Math.max(1, Math.ceil(Math.sqrt(MIN_PIXELS / basePixels) * 100)),
+    Math.max(1, Math.ceil(Math.sqrt(minPixels / basePixels) * 100)),
   )
 
   return {
@@ -239,12 +239,13 @@ export function calculateImageScaleBounds(tier: SizeTier, ratio: string) {
   }
 }
 
-export function calculateImageSizeWithScale(tier: SizeTier, ratio: string, scalePercent: number) {
+export function calculateImageSizeWithScale(tier: SizeTier, ratio: string, scalePercent: number, preserveDimensions = false) {
   const base = calculateBaseImageDimensions(tier, ratio)
   if (!base) return null
 
   const safePercent = Math.max(1, Math.min(100, scalePercent))
   const scaledWidth = base.width * safePercent / 100
   const scaledHeight = base.height * safePercent / 100
+  if (preserveDimensions) return `${Math.ceil(scaledWidth)}x${Math.ceil(scaledHeight)}`
   return normalizeImageDimensions(scaledWidth, scaledHeight, tier === '8K' ? EIGHT_K_SIZE_LIMITS : STANDARD_SIZE_LIMITS)
 }

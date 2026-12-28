@@ -2,6 +2,7 @@ import { t } from '../lib/i18n'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { AppSettings } from '../types'
+import { isVideoApi } from '../../server/src/lib/providerModes'
 
 const PROVIDER_TAG_STYLE_MAP = {
   rose: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/20',
@@ -48,7 +49,7 @@ export function formatProviderProfileTagText(input: {
     parts.push(t("默认"))
   }
   if (input.includeMode !== false && input.apiMode) {
-    parts.push(input.apiMode === 'videos' ? t("视频") : t("图片"))
+    parts.push(isVideoApi(input.apiMode) ? t("视频") : t("图片"))
   }
   parts.push(input.preferRemarkName && input.remarkName ? input.remarkName : input.name)
   return parts.join(' · ')

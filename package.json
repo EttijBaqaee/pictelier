@@ -2,7 +2,7 @@
   "name": "pictelier",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.3.66.26",
+  "version": "0.3.66.27",
   "type": "module",
   "scripts": {
     "sync-version": "node scripts/sync-version.mjs",
@@ -14,6 +14,7 @@
     "build:web": "npm run sync-version && tsc -b && vite build",
     "check:startup": "node scripts/regression/startup.mjs",
     "check:references": "node scripts/regression/references.mjs",
+    "check:muse": "node scripts/regression/muse.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"

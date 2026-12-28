@@ -1,4 +1,5 @@
 import { geminiImageConfig } from './geminiImageSize.js'
+import { museSizeError } from './museProtocol.js'
 import type { ReferenceImageMode } from './referenceImageMode.js'
 import { arkImageRequestError, isSeedream50Pro } from './arkImageProtocol.js'
 // Pure capability rules shared by the browser and server. No network or platform dependencies.
@@ -70,6 +71,13 @@ export function compatibleImageDraft(params: ImageRequestParams, caps: ImageMode
       if (!isSeedream50Pro(provider.model) && result.ark.quality === 'fast') delete result.ark.quality
     }
   } else if (provider) delete result.ark
+  if (provider?.apiMode === 'muse_images') {
+    result.quality = 'auto'
+    result.moderation = 'auto'
+    result.output_compression = null
+    result.n = Math.min(result.n, 10)
+    delete result.size_tier
+  }
   if (provider?.apiMode === 'gemini') {
     result.quality = 'auto'
     result.moderation = 'auto'
@@ -88,6 +96,12 @@ export function compatibleImageDraft(params: ImageRequestParams, caps: ImageMode
 }
 
 export function imageExtensionError(params: ImageRequestParams, provider: ImageCapabilityProvider, inputCount: number, hasAnnotation = false): string | null {
+  if (provider.apiMode === 'muse_images') {
+    if (hasAnnotation || params.annotation_mode) return 'Muse 不支持独立遮罩或标注层，请直接在参考图上标记'
+    if (!Number.isInteger(params.n) || params.n < 1 || params.n > 10) return 'Muse 每次可生成 1–10 张图片'
+    const error = museSizeError(params.size)
+    if (error) return error
+  }
   if (provider.apiMode === 'gemini') {
     if (hasAnnotation || params.annotation_mode) return 'Gemini 不支持独立遮罩或标注层，请在参考图上标记并在提示词中描述编辑要求'
     if (params.size.trim().toLowerCase() !== 'auto' && !geminiImageConfig(params)) return 'Gemini 图片尺寸无效'

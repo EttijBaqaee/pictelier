@@ -8,10 +8,15 @@ const imageLoadCacheById = new Map<string, ImageLoadCacheEntry>()
 const MAX_IMAGE_LOAD_CACHE_SIZE = 64
 const MAX_BLOB_BYTES = 64 * 1024 * 1024
 const sizes = new Map<string, number>()
+export function getBufferedImageBytes() {
+  let total = 0
+  for (const bytes of sizes.values()) total += bytes
+  return total
+}
+
 export function budgetImageUrl(url: string, bytes: number) {
   sizes.set(url, bytes)
-  let used = 0
-  for (const n of sizes.values()) used += n
+  let used = getBufferedImageBytes()
   for (const [src, size] of sizes) {
     if (used <= MAX_BLOB_BYTES) break
     for (const cache of [imageLoadCache, imageLoadCacheById]) {

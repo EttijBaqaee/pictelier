@@ -1,4 +1,7 @@
 import { compatibleImageDraft, resolveImageCapabilities, imageExtensionError } from '../server/src/lib/imageCapabilities'
+import { PROVIDER_MODES, isMuseApi } from '../server/src/lib/providerModes'
+import { musePromptError } from '../server/src/lib/museProtocol'
+import { replaceImageMentionsForMuse } from './lib/promptImageMentions'
 import { t } from './lib/i18n'
 import { appUrl } from './lib/appUrl'
 import { create } from 'zustand'
@@ -17,8 +20,10 @@ import {
   CURRENT_THUMBNAIL_VERSION,
   createAndStoreImageThumbnail,
   createAndStoreVideoThumbnail,
+  deleteCachedVideo,
   getCachedVideoBlob,
   getImage,
+  isReadableImageData,
   getStoredFreshImageThumbnail,
   deleteImage,
   clearImages,
@@ -44,7 +49,7 @@ import {
   isSameTaskListRequestKey,
   type TaskListRequestKey,
 } from './lib/taskListRequest'
-import { fetchImageBlobWithProgress } from './lib/imageLoadProgress'
+import { fetchMediaWithProgress } from './lib/imageLoadProgress'
 import { markVideoLoadDone, setVideoLoadProgress } from './lib/videoLoadState'
 import { clearVideoLoadState } from './lib/videoLoadState'
 import { clearLoadedImageCache } from './lib/imageLoadCache'
@@ -56,7 +61,7 @@ import { PRIVATE_OWNER_KEY, privateStateStorage, getPrivateCacheIdentity, getPri
 
 const imageCache = new Map<string, string>()
 let inputImageImportEpoch = 0
-const videoUrlCache = new Map<string, string>()
+const videoUrlCache = new Map<string, { url: string; blob: Blob; fromDisk: boolean; confirmed: boolean }>()
 const thumbnailCache = new Map<string, { dataUrl: string; width?: number; height?: number; thumbnailVersion?: number }>()
 const thumbnailSubscribers = new Map<string, Set<(thumbnail: { dataUrl: string; width?: number; height?: number }) => void>>()
 const thumbnailBackfillIds = new Set<string>()
@@ -154,34 +159,40 @@ function cacheImage(id: string, dataUrl: string) {
   }
 }
 
-export async function ensureImageCached(id: string): Promise<string | undefined> {
+export async function ensureImageCached(id: string, restoringDraft = false): Promise<string | undefined> {
   const epoch = getPrivateCacheEpoch()
   if (!getPrivateCacheIdentity()) return undefined
   if (imageCache.has(id)) return imageCache.get(id)
-  const rec = await getImage(id)
+  const rec = await getImage(id).catch(error => {
+    if (restoringDraft) throw error
+    return undefined
+  })
   if (!isPrivateCacheEpoch(epoch)) return undefined
-  if (rec) {
+  if (rec && await isReadableImageData(rec.dataUrl) && isPrivateCacheEpoch(epoch)) {
     cacheImage(id, rec.dataUrl)
     return rec.dataUrl
   }
+  if (rec && restoringDraft) throw new Error('Unreadable draft image')
   return undefined
 }
 
 function revokeCachedVideoUrl(id: string) {
-  const objectUrl = videoUrlCache.get(id)
-  if (!objectUrl) return
-  URL.revokeObjectURL(objectUrl)
+  const entry = videoUrlCache.get(id)
+  if (!entry) return
+  URL.revokeObjectURL(entry.url)
   videoUrlCache.delete(id)
 }
 
-function cacheVideoUrl(id: string, objectUrl: string) {
+function cacheVideoUrl(id: string, blob: Blob, fromDisk: boolean) {
+  const url = URL.createObjectURL(blob)
   revokeCachedVideoUrl(id)
-  videoUrlCache.set(id, objectUrl)
+  videoUrlCache.set(id, { url, blob, fromDisk, confirmed: false })
   while (videoUrlCache.size > MAX_VIDEO_CACHE_ENTRIES) {
     const oldestKey = videoUrlCache.keys().next().value
     if (oldestKey == null || oldestKey === id) break
     revokeCachedVideoUrl(oldestKey)
   }
+  return url
 }
 
 function toPlayableVideoBlob(blob: Blob) {
@@ -189,14 +200,12 @@ function toPlayableVideoBlob(blob: Blob) {
   return new Blob([blob], { type: 'video/mp4' })
 }
 
-async function maybeStoreVideoThumbnail(videoId: string, blob?: Blob) {
+async function maybeStoreVideoThumbnail(videoId: string, blob: Blob) {
   const epoch = getPrivateCacheEpoch()
   const thumbnail = await getStoredFreshImageThumbnail(videoId)
-  if (thumbnail?.thumbnailDataUrl) return
-  const sourceBlob = blob ?? await getCachedVideoBlob(videoId)
-  if (!sourceBlob || !isPrivateCacheEpoch(epoch)) return
+  if (thumbnail?.thumbnailDataUrl || !isPrivateCacheEpoch(epoch)) return
   try {
-    const generatedThumbnail = await createAndStoreVideoThumbnail(videoId, sourceBlob)
+    const generatedThumbnail = await createAndStoreVideoThumbnail(videoId, blob)
     if (!isPrivateCacheEpoch(epoch)) return
     cacheThumbnail(videoId, {
       dataUrl: generatedThumbnail.thumbnailDataUrl,
@@ -215,27 +224,41 @@ async function maybeStoreVideoThumbnail(videoId: string, blob?: Blob) {
 }
 
 export function getCachedVideoUrl(id: string): string | undefined {
-  const objectUrl = videoUrlCache.get(id)
-  if (objectUrl) {
+  const entry = videoUrlCache.get(id)
+  if (entry) {
     videoUrlCache.delete(id)
-    videoUrlCache.set(id, objectUrl)
+    videoUrlCache.set(id, entry)
   }
-  return objectUrl
+  return entry?.url
 }
 
-export async function ensureVideoCached(id: string): Promise<string | undefined> {
+export function confirmPlayableVideo(id: string, src: string) {
+  const entry = videoUrlCache.get(id)
+  if (!entry || src !== entry.url || entry.confirmed) return
+  entry.confirmed = true
+  if (!entry.fromDisk) void putCachedVideoBlob(id, entry.blob).catch(() => undefined)
+  void maybeStoreVideoThumbnail(id, entry.blob)
+}
+
+export function rejectBrokenVideo(id: string, src: string) {
+  const entry = videoUrlCache.get(id)
+  if (!entry || src !== entry.url) return false
+  revokeCachedVideoUrl(id)
+  if (entry.fromDisk || entry.confirmed) void deleteCachedVideo(id).catch(() => undefined)
+  // A broken freshly downloaded file (or unsupported codec) must not retry.
+  return entry.fromDisk
+}
+
+export async function ensureVideoCached(id: string, expectedBytes?: number | null): Promise<string | undefined> {
   const epoch = getPrivateCacheEpoch()
   if (!getPrivateCacheIdentity()) return undefined
   const cachedObjectUrl = getCachedVideoUrl(id)
   if (cachedObjectUrl) return cachedObjectUrl
 
-  const cachedBlob = await getCachedVideoBlob(id)
+  const cachedBlob = await getCachedVideoBlob(id, expectedBytes)
   if (!isPrivateCacheEpoch(epoch)) return undefined
   if (!cachedBlob) return undefined
-
-  const objectUrl = URL.createObjectURL(cachedBlob)
-  cacheVideoUrl(id, objectUrl)
-  return objectUrl
+  return getCachedVideoUrl(id) ?? cacheVideoUrl(id, cachedBlob, true)
 }
 
 export function primeImageCache(images: Array<{ id: string; dataUrl: string }>) {
@@ -518,7 +541,7 @@ export const useStore = create<AppState>()(
           ...st.settings,
           ...s,
           apiMode:
-            s.apiMode === 'images' || s.apiMode === 'responses' || s.apiMode === 'completions' || s.apiMode === 'gemini' || s.apiMode === 'videos' || s.apiMode === 'venice_images' || s.apiMode === 'wavespeed' || s.apiMode === 'kie' || s.apiMode === 'ark_images'
+            s.apiMode && PROVIDER_MODES.includes(s.apiMode)
               ? s.apiMode
               : st.settings.apiMode ?? DEFAULT_SETTINGS.apiMode,
           codexCli: s.codexCli ?? st.settings.codexCli ?? DEFAULT_SETTINGS.codexCli,
@@ -962,7 +985,16 @@ export async function restorePersistedInputDrafts() {
   // Never write a captured array back after awaiting storage. The user may
   // already have reordered, removed, replaced, or added images in the meantime.
   await Promise.all(pendingImages.map(async (pendingImage) => {
-    const dataUrl = await ensureImageCached(pendingImage.id)
+    let dataUrl: string | undefined
+    try {
+      dataUrl = await ensureImageCached(pendingImage.id, true)
+    } catch {
+      if (!isPrivateCacheEpoch(epoch) || !useStore.getState().inputImages.includes(pendingImage)) return
+      try { dataUrl = await ensureImageCached(pendingImage.id, true) } catch {
+        if (isPrivateCacheEpoch(epoch)) useStore.getState().showToast(t('参考图草稿暂时无法读取，已保留。请稍后刷新或重新选择图片。'), 'info')
+        return
+      }
+    }
     if (!isPrivateCacheEpoch(epoch)) return
     useStore.setState((state) => {
       if (!state.inputImages.includes(pendingImage)) return state
@@ -979,7 +1011,8 @@ export async function restorePersistedInputDrafts() {
     })
   }))
 
-  if (isPrivateCacheEpoch(epoch) && useStore.getState().maskDraft && !useStore.getState().maskDraft?.maskDataUrl) {
+  if (isPrivateCacheEpoch(epoch) && !useStore.getState().inputImages.some(image => !image.dataUrl)
+    && useStore.getState().maskDraft && !useStore.getState().maskDraft?.maskDataUrl) {
     useStore.getState().clearMaskDraft()
   }
 }
@@ -1191,7 +1224,7 @@ async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeI
     ...compatibleImageDraft(params, resolveImageCapabilities(settings), inputImages.length > 0, settings),
     annotation_mode: taskMode === 'image' && maskDraft?.kind === 'markup' ? 'markup' as const : undefined,
     size_tier: settings.apiMode === 'gemini' ? params.size_tier : undefined,
-    size: settings.apiMode === 'ark_images' ? (params.size.trim() || 'auto') : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size),
+    size: settings.apiMode === 'ark_images' || settings.apiMode === 'muse_images' ? (params.size.trim() || 'auto') : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size),
     ...(settings.codexCli ? { quality: DEFAULT_PARAMS.quality } : {}),
   }
   if (normalizedParams.size !== params.size || normalizedParams.quality !== params.quality) {
@@ -1209,15 +1242,20 @@ async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeI
       const prepared = maskDraft && img.id === maskDraft.targetImageId ? { dataUrl: img.dataUrl } : await prepareInputImageDataUrl(img.dataUrl)
       inputDataUrls.push(prepared.dataUrl)
     }
+    const requestPrompt = isMuseApi(settings.apiMode) ? replaceImageMentionsForMuse(prompt.trim())
+      : taskMode === 'video' ? replaceImageMentionsForVideoApi(prompt.trim(), orderedInputImages.length)
+      : replaceImageMentionsForApi(prompt.trim(), orderedInputImages.length)
+    if (isMuseApi(settings.apiMode)) {
+      const error = musePromptError(requestPrompt, orderedInputImages.length, taskMode === 'video')
+      if (error) { showToast(t(error), 'error'); return }
+    }
     const result = await createBackendTask({
-      prompt: taskMode === 'video'
-        ? replaceImageMentionsForVideoApi(prompt.trim(), orderedInputImages.length)
-        : replaceImageMentionsForApi(prompt.trim(), orderedInputImages.length),
+      prompt: requestPrompt,
       params: normalizedParams,
       taskType: taskMode,
       videoParams: taskMode === 'video'
         ? {
-            aspect_ratio: orderedInputImages.length > 0 ? 'auto' : videoAspectRatio,
+            aspect_ratio: orderedInputImages.length > 0 && settings.apiMode !== 'muse_videos' ? 'auto' : videoAspectRatio,
             resolution: videoResolution,
             duration: videoDuration,
           }
@@ -1701,9 +1739,10 @@ export async function ensureTaskImageThumbnailAvailable(
   const cached = await ensureImageThumbnailCached(imageId)
   if (cached) return cached
 
-  const response = await fetch(remoteUrl)
-  const blob = await response.blob()
-  const dataUrl = await blobToDataUrl(blob)
+  const original = await ensureImageCached(imageId)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
+  const dataUrl = original ?? await cacheTaskImageForEditing(imageId, remoteUrl)
+  if (!dataUrl) return undefined
   if (!isPrivateCacheEpoch(epoch)) return undefined
   const generatedThumbnail = await createAndStoreImageThumbnail(imageId, dataUrl)
   if (!isPrivateCacheEpoch(epoch)) return undefined
@@ -1758,14 +1797,17 @@ export async function cacheTaskImageForEditing(
   }
 
   if (!dataUrl) {
-    const res = await fetch(remoteUrl)
-    if (!res.ok) throw new Error(t("图片下载失败：HTTP {0}", res.status))
-    const blob = await res.blob()
-    if (!blob.type.startsWith('image/')) throw new Error(t("不是有效的图片"))
-    dataUrl = await blobToDataUrl(blob)
+    for (const mode of ['image', 'repair'] as const) {
+      if (!isPrivateCacheEpoch(epoch)) return undefined
+      const result = await fetchMediaWithProgress(remoteUrl, () => {}, undefined, null, mode)
+      if (!result.blob.type.startsWith('image/')) throw new Error(t("不是有效的图片"))
+      const candidate = await blobToDataUrl(result.blob)
+      if (await isReadableImageData(candidate)) { dataUrl = candidate; break }
+      if (!result.fromCache) throw new Error(t('图片解码失败'))
+    }
   }
 
-  if (!isPrivateCacheEpoch(epoch)) return undefined
+  if (!dataUrl || !isPrivateCacheEpoch(epoch)) return undefined
   cacheImage(imageId, dataUrl)
   await putImage({
     id: imageId,
@@ -1773,7 +1815,8 @@ export async function cacheTaskImageForEditing(
     createdAt: Date.now(),
     updatedAt: Date.now(),
     source: 'generated',
-  })
+  }).catch(() => undefined)
+  if (!isPrivateCacheEpoch(epoch)) return undefined
   scheduleThumbnailBackfill(imageId)
   return dataUrl
 }
@@ -1782,22 +1825,23 @@ export async function cacheTaskVideoForPlayback(
   videoId: string,
   remoteUrl: string,
   expectedBytes: number | null = null,
+  repair = false,
 ): Promise<string | undefined> {
   // Large or unknown files are already playable over HTTP Range. Avoid a
   // second full transfer, Blob copy and CacheStorage write in parallel.
   if (!expectedBytes || expectedBytes > 24 * 1024 * 1024) return remoteUrl
   const epoch = getPrivateCacheEpoch()
-  const cached = await ensureVideoCached(videoId)
-  if (cached) {
-    markVideoLoadDone(videoId, expectedBytes)
-    void maybeStoreVideoThumbnail(videoId)
-    return cached
-  }
-
   const loading = videoLoadPromises.get(videoId)
   if (loading) return loading
 
   const loadPromise = (async () => {
+    if (!isPrivateCacheEpoch(epoch)) return undefined
+    const cached = repair ? undefined : await ensureVideoCached(videoId, expectedBytes)
+    if (!isPrivateCacheEpoch(epoch)) return undefined
+    if (cached) {
+      markVideoLoadDone(videoId, expectedBytes)
+      return cached
+    }
     setVideoLoadProgress(videoId, {
       stage: 'downloading',
       loadedBytes: 0,
@@ -1805,20 +1849,18 @@ export async function cacheTaskVideoForPlayback(
       percent: expectedBytes ? 0 : null,
       expectedBytes,
     })
-    const blob = toPlayableVideoBlob(await fetchImageBlobWithProgress(
+    const result = await fetchMediaWithProgress(
       remoteUrl,
       (progress) => { if (isPrivateCacheEpoch(epoch)) setVideoLoadProgress(videoId, progress) },
       undefined,
       expectedBytes,
-    ))
+      'video',
+    )
     if (!isPrivateCacheEpoch(epoch)) return undefined
-    const objectUrl = URL.createObjectURL(blob)
-    cacheVideoUrl(videoId, objectUrl)
+    const blob = toPlayableVideoBlob(result.blob)
+    if (blob.size !== expectedBytes) throw new Error(t('加载失败'))
+    const objectUrl = cacheVideoUrl(videoId, blob, false)
     markVideoLoadDone(videoId, blob.size)
-    void putCachedVideoBlob(videoId, blob).catch(() => {
-      /* 持久缓存失败时仍可使用内存 blob 播放 */
-    })
-    void maybeStoreVideoThumbnail(videoId, blob)
     return objectUrl
   })().catch((error) => {
     if (!isPrivateCacheEpoch(epoch)) return undefined
@@ -1837,7 +1879,7 @@ export async function cacheTaskVideoForPlayback(
   try {
     return await loadPromise
   } finally {
-    videoLoadPromises.delete(videoId)
+    if (videoLoadPromises.get(videoId) === loadPromise) videoLoadPromises.delete(videoId)
   }
 }
 

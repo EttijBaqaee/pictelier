@@ -1,5 +1,6 @@
 import { t } from './i18n'
 import type { AppSettings } from '../types'
+import { isVideoApi } from '../../server/src/lib/providerModes'
 
 export interface ProviderUnusedUsageCodeSource {
   id: string
@@ -44,7 +45,7 @@ function isExplicitUnlimited(
   profileId: string,
   apiMode: AppSettings['apiMode'],
 ) {
-  const quotas = apiMode === 'videos' ? code.providerVideoQuotas : code.providerImageQuotas
+  const quotas = isVideoApi(apiMode) ? code.providerVideoQuotas : code.providerImageQuotas
   if (!quotas || !Object.prototype.hasOwnProperty.call(quotas, profileId)) return false
   return quotas[profileId] == null
 }
@@ -54,7 +55,7 @@ function readRemaining(
   profileId: string,
   apiMode: AppSettings['apiMode'],
 ) {
-  return apiMode === 'videos'
+  return isVideoApi(apiMode)
     ? code.providerRemainingVideoCredits?.[profileId]
     : code.providerRemainingImageCredits?.[profileId]
 }
@@ -64,7 +65,7 @@ function readUsed(
   profileId: string,
   apiMode: AppSettings['apiMode'],
 ) {
-  return apiMode === 'videos'
+  return isVideoApi(apiMode)
     ? code.providerUsedVideoCredits?.[profileId]
     : code.providerUsedImageCredits?.[profileId]
 }

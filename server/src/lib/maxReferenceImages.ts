@@ -1,7 +1,14 @@
-/** 参考图硬上限，前后端统一 */
+import type { ProviderApiMode } from './providerModes.js'
+export type { ProviderApiMode } from './providerModes.js'
+
+/** 普通端点的参考图上限 */
 export const MAX_REFERENCE_IMAGES_HARD_LIMIT = 16
 
-export type ProviderApiMode = 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
+export function referenceImageLimit(mode?: ProviderApiMode | null) {
+  if (mode === 'muse_videos') return 20
+  if (mode === 'ark_images' || mode === 'muse_images') return 10
+  return MAX_REFERENCE_IMAGES_HARD_LIMIT
+}
 
 export function isMultiModelImageMode(apiMode: ProviderApiMode | null | undefined): boolean {
   return apiMode === 'venice_images' || apiMode === 'wavespeed' || apiMode === 'kie'
@@ -9,8 +16,7 @@ export function isMultiModelImageMode(apiMode: ProviderApiMode | null | undefine
 
 /** 按端点类型返回默认参考图上限 */
 export function defaultMaxReferenceImages(apiMode: ProviderApiMode | null | undefined): number {
-  if (apiMode === 'ark_images') return 10
-  return isMultiModelImageMode(apiMode) ? 3 : MAX_REFERENCE_IMAGES_HARD_LIMIT
+  return isMultiModelImageMode(apiMode) ? 3 : referenceImageLimit(apiMode)
 }
 
 /** 规范化管理员配置的参考图上限 */
@@ -23,7 +29,7 @@ export function normalizeMaxReferenceImages(
   const numberValue = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(numberValue)) return fallback
   const intValue = Math.floor(numberValue)
-  return Math.min(apiMode === 'ark_images' ? 10 : MAX_REFERENCE_IMAGES_HARD_LIMIT, Math.max(1, intValue))
+  return Math.min(referenceImageLimit(apiMode), Math.max(1, intValue))
 }
 
 function isEnabledFlag(value: boolean | number | null | undefined): boolean {

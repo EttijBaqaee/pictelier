@@ -3,6 +3,8 @@ import MarkupEditorModal from './MarkupEditorModal'
 import AdvancedImageParameters from './AdvancedImageParameters'
 import { isSeedream50Pro } from '../../server/src/lib/arkImageProtocol'
 import { compatibleImageDraft, resolveImageCapabilities } from '../../server/src/lib/imageCapabilities'
+import { isVideoApi } from '../../server/src/lib/providerModes'
+import { MUSE_VIDEO_DURATIONS, MUSE_VIDEO_RATIOS } from '../../server/src/lib/museProtocol'
 import { t, getLocale } from '../lib/i18n'
 import { readPromptEditor, promptEditorBoundaryOffset, insertPromptPlainText } from '../lib/promptEditorDom'
 import { Fragment, useRef, useEffect, useCallback, useState, useMemo } from 'react'
@@ -269,7 +271,6 @@ function renderPromptEditor(el: HTMLDivElement, prompt: string, inputImages: Inp
 /** API 支持的最大参考图数量 */
 const API_MAX_IMAGES = 16
 /** 图片生成支持的最大输出张数 */
-const API_MAX_OUTPUT_COUNT = 16
 type MobileParamSheet = 'quality' | 'format' | 'moderation' | 'count' | 'videoResolution' | 'videoDuration'
 
 function getProviderLabel(apiMode: BackendProviderOption['apiMode']) {
@@ -304,7 +305,7 @@ function isMultiModelImageMode(apiMode?: BackendProviderOption['apiMode'] | null
 /** OpenAI images/responses 才支持遮罩；其余协议走高级编辑 */
 function supportsMaskEditing(option: BackendProviderOption | null | undefined) {
   if (!option) return true
-  if (option.apiMode === 'venice_images' || option.apiMode === 'wavespeed' || option.apiMode === 'kie' || option.apiMode === 'videos') {
+  if (option.apiMode === 'venice_images' || option.apiMode === 'wavespeed' || option.apiMode === 'kie' || isVideoApi(option.apiMode)) {
     return false
   }
   if (option.grokApiCompat) return false
@@ -581,7 +582,7 @@ export default function InputBar() {
   const keyboardVisible = useKeyboardVisible()
 
   const modeProviderOptions = useMemo(
-    () => providerOptions.filter((option) => taskMode === 'video' ? option.apiMode === 'videos' : option.apiMode !== 'videos'),
+    () => providerOptions.filter((option) => isVideoApi(option.apiMode) === (taskMode === 'video')),
     [providerOptions, taskMode, getLocale()],
   )
   const hasConfiguredProvider = modeProviderOptions.length > 0
@@ -595,9 +596,12 @@ export default function InputBar() {
   const activeProviderOption = modeProviderOptions.find((option) => option.id === activeProviderProfileId) ?? null
   const geminiMode = settings.apiMode === 'gemini'
   const arkMode = settings.apiMode === 'ark_images'
+  const museImage = settings.apiMode === 'muse_images'
+  const museVideo = activeProviderOption?.apiMode === 'muse_videos'
+  const API_MAX_OUTPUT_COUNT = museImage ? 10 : 16
   const geminiSize = geminiMode ? geminiImageConfig(params) : undefined
   const sizeLabel = geminiSize ? `${geminiSize.imageSize} · ${geminiSize.aspectRatio ?? t('自动比例')}`
-    : arkMode ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)
+    : arkMode || museImage ? params.size : (normalizeImageSize(params.size) || DEFAULT_PARAMS.size)
   const qualityDisabled = settings.codexCli || arkMode
   const compressionSupported = !arkMode && ['jpeg', 'webp'].includes(params.output_format)
   const imageCaps = resolveImageCapabilities(settings)
@@ -625,7 +629,7 @@ export default function InputBar() {
       ? userUsageCodes.filter(code => availableCredits(code, activeProviderProfileId, taskMode === 'video') > 0)
       : []
   ), [activeProviderProfileId, authStatus?.role, taskMode, userUsageCodes, getLocale()])
-  const canShowVideoAdvancedControls = Boolean(
+  const canShowVideoAdvancedControls = museVideo || Boolean(
     taskMode === 'video'
     && activeProviderOption?.grokApiCompat
     && (authStatus?.role === 'admin' || currentUsageCodesForProvider.length > 0)
@@ -634,10 +638,10 @@ export default function InputBar() {
       || normalizeVideoDurationOptions(activeProviderOption.videoDurationOptions ?? [activeProviderOption.videoMaxDuration ?? 6]).length > 1
     ),
   )
-  const allowedVideoResolutions: Array<VideoTaskParams['resolution']> = activeProviderOption?.grokApiCompat
+  const allowedVideoResolutions: Array<VideoTaskParams['resolution']> = museVideo ? ['720p'] : activeProviderOption?.grokApiCompat
     ? normalizeVideoResolutionOptions(activeProviderOption.videoResolutionOptions ?? [activeProviderOption.videoMaxResolution ?? '480p'])
     : ['480p']
-  const allowedVideoDurations: Array<VideoTaskParams['duration']> = activeProviderOption?.grokApiCompat
+  const allowedVideoDurations: Array<VideoTaskParams['duration']> = museVideo ? MUSE_VIDEO_DURATIONS : activeProviderOption?.grokApiCompat
     ? normalizeVideoDurationOptions(activeProviderOption.videoDurationOptions ?? [activeProviderOption.videoMaxDuration ?? 6])
     : [6]
   const allowedVideoDurationLabels = allowedVideoDurations.map(String)
@@ -823,7 +827,7 @@ export default function InputBar() {
     )
   }
   const atImageLimit = inputImages.length >= API_MAX_IMAGES
-  const hasVideoReferenceImage = taskMode === 'video' && inputImages.length > 0
+  const hasVideoReferenceImage = taskMode === 'video' && inputImages.length > 0 && !museVideo
   const maskTargetImage = maskDraft
     ? inputImages.find((img) => img.id === maskDraft.targetImageId) ?? null
     : null
@@ -859,20 +863,24 @@ export default function InputBar() {
   usePreventBackgroundScroll(showParamsModal || Boolean(mobileParamSheet))
 
   useEffect(() => {
-    if (hasVideoReferenceImage && videoAspectRatio !== 'auto') {
+    if (museVideo && !MUSE_VIDEO_RATIOS.some(ratio => ratio === videoAspectRatio)) {
+      setVideoAspectRatio('16:9')
+    } else if ((hasVideoReferenceImage || (!museVideo && videoAspectRatio === '21:9' && taskMode === 'video')) && videoAspectRatio !== 'auto') {
       setVideoAspectRatio('auto')
     }
-  }, [hasVideoReferenceImage, setVideoAspectRatio, videoAspectRatio])
+  }, [hasVideoReferenceImage, museVideo, taskMode, setVideoAspectRatio, videoAspectRatio])
 
   useEffect(() => {
     if (taskMode !== 'video') return
     if (!allowedVideoResolutions.includes(videoResolution)) {
       setVideoResolution(allowedVideoResolutions[allowedVideoResolutions.length - 1])
     }
-    if (!allowedVideoDurations.includes(videoDuration)) {
+    if (museVideo && videoResolution !== '720p' && videoDuration === 6) {
+      setVideoDuration(10)
+    } else if (!allowedVideoDurations.includes(videoDuration)) {
       setVideoDuration(allowedVideoDurations[allowedVideoDurations.length - 1])
     }
-  }, [allowedVideoDurations, allowedVideoResolutions, setVideoDuration, setVideoResolution, taskMode, videoDuration, videoResolution])
+  }, [allowedVideoDurations, allowedVideoResolutions, setVideoDuration, setVideoResolution, taskMode, videoDuration, videoResolution, museVideo])
 
   useEffect(() => {
     if (!selectedInputImageId) return
@@ -1024,10 +1032,10 @@ export default function InputBar() {
     const nextValue = Number(nInput)
     const normalizedValue =
       nInput.trim() === '' ? DEFAULT_PARAMS.n : Number.isNaN(nextValue) ? params.n : nextValue
-    const clampedValue = Math.min(API_MAX_OUTPUT_COUNT, Math.max(1, normalizedValue))
+    const clampedValue = Math.min(API_MAX_OUTPUT_COUNT, Math.max(1, Math.trunc(normalizedValue)))
     setNInput(String(clampedValue))
     setParams({ n: clampedValue })
-  }, [nInput, params.n, setParams, nLimitHint])
+  }, [nInput, params.n, setParams, nLimitHint, API_MAX_OUTPUT_COUNT])
 
   const handleNInputChange = useCallback((value: string) => {
     setNInput(value)
@@ -1037,7 +1045,7 @@ export default function InputBar() {
     } else {
       nLimitHint.hide()
     }
-  }, [nLimitHint])
+  }, [nLimitHint, API_MAX_OUTPUT_COUNT])
 
   const handleFiles = async (files: FileList | File[]) => {
     if (useStore.getState().isSubmittingTask) return
@@ -1699,8 +1707,9 @@ export default function InputBar() {
   }
 
   const renderParams = (cols: string) => (
-    <div className={`grid ${cols} gap-2 text-xs flex-1`}>
+    <div className={`grid ${museImage ? 'grid-cols-2' : cols} gap-2 text-xs flex-1`}>
       {!geminiMode && <>
+      {!museImage && (
       <label
         className="relative flex flex-col gap-0.5"
         onMouseEnter={qualityHint.show}
@@ -1733,6 +1742,7 @@ export default function InputBar() {
           text={arkMode ? t("Seedream 请在扩展参数中设置生成速度") : t("Codex CLI 不支持质量参数")}
         />
       </label>
+      )}
       <label className="flex flex-col gap-0.5">
         <span className="text-gray-400 dark:text-gray-500 ml-1">{t("格式")}</span>
         <Select
@@ -1748,6 +1758,7 @@ export default function InputBar() {
           className={selectClass}
         />
       </label>
+      {!museImage && <>
       <label
         className="relative flex flex-col gap-0.5"
         onMouseEnter={compressionHint.show}
@@ -1808,6 +1819,7 @@ export default function InputBar() {
         />
       </label>
       </>}
+      </>}
       <label className="flex flex-col gap-0.5">
         <span className="text-gray-400 dark:text-gray-500 ml-1">{t("数量")}</span>
         <input
@@ -1845,7 +1857,7 @@ export default function InputBar() {
           </button>
           {(canShowVideoResolutionControl || canShowVideoDurationControl) && (
             <>
-              {canShowVideoResolutionControl && (
+              {museVideo ? <span className={mobileChipClass}>720p</span> : canShowVideoResolutionControl && (
               <button type="button" onClick={() => setMobileParamSheet('videoResolution')} className={mobileChipClass}>
                 <span className="text-gray-400 dark:text-gray-500">{t("分辨率")}</span>
                 <span>{videoResolution}</span>
@@ -1872,7 +1884,7 @@ export default function InputBar() {
         <span className="text-gray-400 dark:text-gray-500">{t("尺寸")}</span>
         <span>{sizeLabel}</span>
       </button>
-      {!geminiMode && <button type="button" onClick={() => !qualityDisabled && setMobileParamSheet('quality')} className={`${mobileChipClass} ${qualityDisabled ? 'opacity-50' : ''}`}>
+      {!geminiMode && !museImage && <button type="button" onClick={() => !qualityDisabled && setMobileParamSheet('quality')} className={`${mobileChipClass} ${qualityDisabled ? 'opacity-50' : ''}`}>
         <span className="text-gray-400 dark:text-gray-500">{t("质量")}</span>
         <span>{qualityDisabled ? 'auto' : params.quality}</span>
       </button>}
@@ -1885,7 +1897,7 @@ export default function InputBar() {
         <span className="text-gray-400 dark:text-gray-500">{t("张数")}</span>
         <span>{params.n}</span>
       </button>
-      {!geminiMode && <button type="button" onClick={() => !moderationIgnored && setMobileParamSheet('moderation')} className={`${mobileChipClass} ${moderationIgnored ? 'opacity-50' : ''}`}>
+      {!geminiMode && !museImage && <button type="button" onClick={() => !moderationIgnored && setMobileParamSheet('moderation')} className={`${mobileChipClass} ${moderationIgnored ? 'opacity-50' : ''}`}>
         <span className="text-gray-400 dark:text-gray-500">{t("审核")}</span>
         <span>{moderationIgnored ? 'auto' : params.moderation}</span>
       </button>}
@@ -1915,13 +1927,17 @@ export default function InputBar() {
           <div className="absolute inset-0 bg-black/20 backdrop-blur-sm animate-overlay-in" />
           <div className="absolute bottom-0 left-0 right-0 rounded-t-2xl bg-white dark:bg-gray-900 border-t border-gray-200/50 dark:border-white/[0.08] p-5 pb-safe animate-slide-up" onClick={(e) => e.stopPropagation()}>
             <div className="mb-3 text-sm font-medium text-gray-700 dark:text-gray-200">{title}</div>
-            <CompactSegmentedSlider
+            {museVideo && !isResolution ? <div className="grid max-h-[50dvh] grid-cols-5 gap-2 overflow-y-auto">
+              {labels.map(label => <button key={label} type="button" aria-pressed={label === value}
+                className={`rounded-xl py-2 text-sm ${label === value ? 'bg-blue-500 text-white' : 'bg-gray-100 dark:bg-white/10 dark:text-gray-100'}`}
+                onClick={() => { onChange(label); setMobileParamSheet(null) }}>{label}s</button>)}
+            </div> : <CompactSegmentedSlider
               label={title}
               value={value}
               labels={labels}
               suffix={suffix}
               onChange={onChange}
-            />
+            />}
           </div>
         </div>
       )
@@ -2082,6 +2098,7 @@ export default function InputBar() {
         <SizePickerModal
           currentSize={params.size}
           geminiMode={geminiMode}
+          museMode={museImage}
           currentTier={params.size_tier}
           onSelect={(size, size_tier) => setParams({ size, size_tier })}
           onClose={() => setShowSizePicker(false)}
@@ -2092,6 +2109,7 @@ export default function InputBar() {
         <VideoAspectModal
           currentAspect={hasVideoReferenceImage ? 'auto' : videoAspectRatio}
           hasReferenceImage={hasVideoReferenceImage}
+          museMode={museVideo}
           onSelect={setVideoAspectRatio}
           onClose={() => setShowVideoAspectPicker(false)}
         />
@@ -2416,7 +2434,7 @@ export default function InputBar() {
                       <span className="text-gray-400 dark:text-gray-500">{t("比例")}</span>
                       <span>{hasVideoReferenceImage ? 'auto' : videoAspectRatio}</span>
                     </button>
-                    {canShowVideoResolutionControl && (
+                    {museVideo ? <span className="text-sm text-gray-500 dark:text-gray-400">720p</span> : canShowVideoResolutionControl && (
                       <CompactSegmentedSlider
                         label={t("分辨率")}
                         value={videoResolution}
@@ -2424,7 +2442,15 @@ export default function InputBar() {
                         onChange={(value) => setVideoResolution(value as VideoTaskParams['resolution'])}
                       />
                     )}
-                    {canShowVideoDurationControl && (
+                    {museVideo ? (
+                      <label className="flex h-10 shrink-0 items-center gap-2 rounded-xl border border-gray-200/70 bg-white/70 px-2.5 text-sm shadow-sm dark:border-white/10 dark:bg-white/5">
+                        <span className="text-gray-400 dark:text-gray-500">{t('时长')}</span>
+                        <select aria-label={t('视频时长')} className="cursor-pointer bg-transparent text-gray-700 outline-none dark:text-gray-200 dark:[color-scheme:dark]"
+                          value={videoDuration} onChange={e => setVideoDuration(Number(e.target.value))}>
+                          {MUSE_VIDEO_DURATIONS.map(seconds => <option key={seconds} value={seconds}>{seconds}s</option>)}
+                        </select>
+                      </label>
+                    ) : canShowVideoDurationControl && (
                       <CompactSegmentedSlider
                         label={t("时长")}
                         value={String(videoDuration)}

@@ -1,5 +1,6 @@
 import { t } from '../lib/i18n'
 import type { VideoTaskParams } from '../types'
+import { MUSE_VIDEO_RATIOS } from '../../server/src/lib/museProtocol'
 
 const ASPECTS: Array<{ label: string; value: VideoTaskParams['aspect_ratio'] }> = [
   { label: 'auto', value: 'auto' },
@@ -15,11 +16,13 @@ const ASPECTS: Array<{ label: string; value: VideoTaskParams['aspect_ratio'] }> 
 interface Props {
   currentAspect: VideoTaskParams['aspect_ratio']
   hasReferenceImage: boolean
+  museMode?: boolean
   onSelect: (aspect: VideoTaskParams['aspect_ratio']) => void
   onClose: () => void
 }
 
-export default function VideoAspectModal({ currentAspect, hasReferenceImage, onSelect, onClose }: Props) {
+export default function VideoAspectModal({ currentAspect, hasReferenceImage, museMode, onSelect, onClose }: Props) {
+  const aspects = museMode ? MUSE_VIDEO_RATIOS.map(value => ({ label: value, value })) : ASPECTS
   const buttonClass = (active: boolean, disabled: boolean) => `rounded-xl border px-3 py-2 text-sm font-medium transition ${
     disabled
       ? 'cursor-not-allowed border-gray-200/60 bg-gray-100/70 text-gray-400 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-gray-600'
@@ -62,7 +65,7 @@ export default function VideoAspectModal({ currentAspect, hasReferenceImage, onS
           <div>
             <span className="mb-2 block text-xs text-gray-500 dark:text-gray-400">{t("视频比例")}</span>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {ASPECTS.map((aspect) => {
+              {aspects.map((aspect) => {
                 const disabled = hasReferenceImage && aspect.value !== 'auto'
                 return (
                   <button

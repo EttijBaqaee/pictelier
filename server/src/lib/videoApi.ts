@@ -1,4 +1,5 @@
 import { fetchWithProviderProxy } from './upstreamFetch.js'
+import { pollMuseVideo, submitMuseVideo } from './museApi.js'
 import fs from 'node:fs/promises'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
@@ -9,12 +10,13 @@ import type { ProviderProfileRecord } from './db.js'
 import { resolveEffectiveMaxReferenceImages } from './maxReferenceImages.js'
 
 export interface VideoTaskParams {
-  aspect_ratio?: 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3'
+  aspect_ratio?: 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9'
   resolution: '480p' | '720p' | '1080p'
-  duration: 6 | 10 | 15
+  duration: number
 }
 
 export interface VideoGenerationPayload {
+  safetyIdentifier?: string
   prompt: string
   params: VideoTaskParams
   provider: ProviderProfileRecord
@@ -25,7 +27,7 @@ export interface VideoPollResult {
   status: string
   progress: number
   model?: string | null
-  error?: { message?: string }
+  error?: { message?: string; code?: string }
   usage?: unknown
   video?: {
     url?: string | null
@@ -76,6 +78,7 @@ export async function submitVideoGeneration(payload: VideoGenerationPayload, api
   if (payload.inputImages.length > maxImages) {
     throw new Error(`当前配置最多支持 ${maxImages} 张参考图`)
   }
+  if (payload.provider.apiMode === 'muse_videos') return submitMuseVideo(payload, apiKey)
   const inputImageDataUrls = await Promise.all(
     payload.inputImages.map((image) => fileToDataUrl(image.filePath, image.mimeType)),
   )
@@ -117,7 +120,8 @@ export async function submitVideoGeneration(payload: VideoGenerationPayload, api
   return result.request_id
 }
 
-export async function pollVideoGeneration(provider: ProviderProfileRecord, apiKey: string, requestId: string) {
+export async function pollVideoGeneration(provider: ProviderProfileRecord, apiKey: string, requestId: string, newlySubmitted = false) {
+  if (provider.apiMode === 'muse_videos') return pollMuseVideo(provider, apiKey, requestId, newlySubmitted)
   const response = await fetchWithTimeout(
     buildApiUrl(provider.baseUrl, `videos/${encodeURIComponent(requestId)}`),
     {
@@ -137,14 +141,19 @@ export async function hashFile(file: string) {
   return digest.digest('hex')
 }
 
-export async function downloadVideoOutput(outputDir: string, videoUrl: string, duration?: number | null, timeoutSeconds = 300) {
-  const response = await fetchWithProviderProxy({ timeoutSeconds }, videoUrl, { headers: { 'Cache-Control': 'no-store' } })
+export async function downloadVideoOutput(outputDir: string, source: string | Response, duration?: number | null, timeoutSeconds = 300) {
+  const response = typeof source === 'string'
+    ? await fetchWithProviderProxy({ timeoutSeconds }, source, { headers: { 'Cache-Control': 'no-store' } })
+    : source
   if (!response.ok) throw new Error(await readErrorMessage(response))
   if (!response.body) throw new Error('视频下载响应为空')
   const filename = 'output-1.mp4'
   await fs.mkdir(outputDir, { recursive: true })
   const temp = path.join(outputDir, `${filename}.${crypto.randomUUID()}.part`)
   const hash = crypto.createHash('sha256')
+  // Muse promises a direct MP4 response. Validate the first box even if a
+  // gateway returns a generic binary content type or splits the header.
+  const header = typeof source === 'string' ? null : Buffer.alloc(12)
   let bytes = 0
   try {
     const body = response.body
@@ -154,6 +163,10 @@ export async function downloadVideoOutput(outputDir: string, videoUrl: string, d
         for (;;) {
           const { value, done } = await reader.read()
           if (done) break
+          if (header && bytes < header.length) {
+            header.set(value.subarray(0, header.length - bytes), bytes)
+            if (bytes + value.length >= header.length && header.toString('ascii', 4, 8) !== 'ftyp') throw new Error('Muse 视频不是 MP4 文件')
+          }
           bytes += value.length
           hash.update(value)
           yield value
@@ -161,7 +174,7 @@ export async function downloadVideoOutput(outputDir: string, videoUrl: string, d
       } finally { await reader.cancel().catch(() => {}) }
     }, createWriteStream(temp, { flags: 'wx' }), { signal: AbortSignal.timeout(timeoutSeconds * 1000) })
     const length = Number(response.headers.get('content-length'))
-    if (!bytes || (!response.headers.has('content-encoding') && length > 0 && length !== bytes)) throw new Error('视频下载不完整')
+    if (!bytes || (header && bytes < header.length) || (!response.headers.has('content-encoding') && length > 0 && length !== bytes)) throw new Error('视频下载不完整')
     await fs.rename(temp, path.join(outputDir, filename))
   } finally { await fs.rm(temp, { force: true }) }
   return {

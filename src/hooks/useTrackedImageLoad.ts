@@ -14,7 +14,7 @@ import {
 import {
   createInitialImageLoadProgress,
   decodeImageUrl,
-  fetchImageBlobWithProgress,
+  fetchMediaWithProgress,
   isInstantImageSrc,
   type ImageLoadProgress,
 } from '../lib/imageLoadProgress'
@@ -168,44 +168,37 @@ export function useTrackedImageLoad(
       })
 
       try {
-        const blob = await fetchImageBlobWithProgress(
-          src,
-          (update) => {
+        for (const mode of ['image', 'repair'] as const) {
+          const result = await fetchMediaWithProgress(src, update => {
             if (!cancelled) setProgress(update)
-          },
-          abortController.signal,
-          expectedBytes,
-        )
-        if (cancelled) return
-
-        const objectUrl = URL.createObjectURL(blob)
-        try {
-          await decodeImageUrl(objectUrl)
-        } catch (error) {
-          URL.revokeObjectURL(objectUrl)
-          throw error
-        }
-        if (cancelled) {
-          URL.revokeObjectURL(objectUrl)
+          }, abortController.signal, expectedBytes, mode)
+          if (cancelled || !isPrivateCacheEpoch(epoch)) return
+          const objectUrl = URL.createObjectURL(result.blob)
+          try {
+            await decodeImageUrl(objectUrl)
+          } catch (error) {
+            URL.revokeObjectURL(objectUrl)
+            if (cancelled || !isPrivateCacheEpoch(epoch)) return
+            if (mode === 'image' && result.fromCache) continue
+            throw error
+          }
+          if (cancelled || !isPrivateCacheEpoch(epoch)) { URL.revokeObjectURL(objectUrl); return }
+          result.saveDecodedImage()
+          finish(objectUrl, true, result.blob.size)
           return
         }
-        finish(objectUrl, true, blob.size)
-      } catch {
-        if (cancelled || abortController.signal.aborted) return
-        try {
-          await decodeImageUrl(src)
-          if (!cancelled) finish(src, false)
-        } catch {
-          if (!cancelled) {
-            setProgress({
-              stage: 'error',
-              loadedBytes: 0,
-              totalBytes: expectedBytes,
-              percent: null,
-              expectedBytes,
-            })
-          }
+      } catch (error) {
+        if (cancelled || abortController.signal.aborted || !isPrivateCacheEpoch(epoch)) return
+        // A cross-origin image can be displayable without CORS. Never re-fetch
+        // a failed same-origin download via <img> or loop on a corrupt response.
+        if (error instanceof TypeError && new URL(src, location.href).origin !== location.origin) {
+          try {
+            await decodeImageUrl(src)
+            if (!cancelled) finish(src, false)
+            return
+          } catch { /* surface the original load failure */ }
         }
+        if (!cancelled) setProgress({ stage: 'error', loadedBytes: 0, totalBytes: expectedBytes, percent: null, expectedBytes })
       }
     }
 

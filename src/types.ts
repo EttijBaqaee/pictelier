@@ -2,7 +2,7 @@ import type { ReferenceImageMode } from '../server/src/lib/referenceImageMode'
 import type { ImageExtensionsConfig, ImageRequestParams } from "../server/src/lib/imageCapabilities"
 // ===== 设置 =====
 
-export type ApiMode = 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images'
+export type ApiMode = import('../server/src/lib/providerModes').ProviderApiMode
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type VideoResolutionOption = '480p' | '720p' | '1080p'
 export type VideoDurationOption = 6 | 10 | 15
@@ -123,9 +123,9 @@ export const DEFAULT_PARAMS: TaskParams = {
 }
 
 export interface VideoTaskParams {
-  aspect_ratio: 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3'
+  aspect_ratio: 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9'
   resolution: VideoResolutionOption
-  duration: VideoDurationOption
+  duration: number
 }
 
 export const DEFAULT_VIDEO_PARAMS: VideoTaskParams = {

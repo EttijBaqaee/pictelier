@@ -185,6 +185,8 @@ export function resolveProviderModelLabel(
 }
 
 export function getProviderLabel(apiMode: ProviderProfileRecord['apiMode'] | null | undefined) {
+  if (apiMode === 'muse_images') return 'Muse Images'
+  if (apiMode === 'muse_videos') return 'Muse Videos'
   if (apiMode === 'ark_images') return 'Ark / BytePlus'
   if (apiMode === 'wavespeed') return 'WaveSpeed'
   if (apiMode === 'kie') return 'Kie'

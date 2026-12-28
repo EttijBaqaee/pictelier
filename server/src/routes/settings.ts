@@ -1,4 +1,5 @@
 import { usageBalance } from '../lib/usageBalance.js'
+import { isVideoApi, PROVIDER_MODES, type ProviderApiMode } from '../lib/providerModes.js'
 import { registerOperations } from './operations.js'
 import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCodeName.js'
 import { REFERENCE_IMAGE_MODES, normalizeReferenceImageMode } from '../lib/referenceImageMode.js'
@@ -85,7 +86,7 @@ interface UsageCodeEventItem {
   providerProfileId: string | null
   providerProfileName: string | null
   providerProfileTagColor: string | null
-  providerProfileApiMode?: 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images' | null
+  providerProfileApiMode?: ProviderApiMode | null
 }
 
 const videoDurationOptionSchema = z.union([z.literal(6), z.literal(10), z.literal(15)])
@@ -108,7 +109,7 @@ function validatePublicReferenceProfile(app: Parameters<FastifyPluginAsync>[0], 
   payload.publicReferenceEnabled ??= Boolean(current?.publicReferenceEnabled)
   payload.publicReferenceBaseUrl ??= current?.publicReferenceBaseUrl ?? ''
   payload.publicReferenceVerification ??= current?.publicReferenceVerification ?? ''
-  if ((payload.apiMode !== 'images' && payload.apiMode !== 'completions' && payload.apiMode !== 'ark_images' && payload.apiMode !== 'gemini') || payload.codexCli) payload.publicReferenceEnabled = false
+  if (!['images', 'completions', 'ark_images', 'gemini', 'muse_images'].includes(payload.apiMode) || payload.codexCli) payload.publicReferenceEnabled = false
   assertPublicReferenceSettings(app.config, payload)
   if (payload.publicReferenceEnabled) payload.publicReferenceBaseUrl = normalizePublicReferenceBaseUrl(payload.publicReferenceBaseUrl || '')
 }
@@ -153,7 +154,7 @@ const providerProfileSchema = z.object({
   proxyEnabled: z.boolean().default(false),
   proxyUrl: z.string().trim().max(500).optional().nullable().default(''),
   autoAspectFromReference: z.boolean().default(true),
-  apiMode: z.enum(['images', 'responses', 'completions', 'gemini', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']),
+  apiMode: z.enum(PROVIDER_MODES),
   timeoutSeconds: z.coerce.number().int().positive().max(1800),
   codexCli: z.boolean().default(false),
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
@@ -169,7 +170,7 @@ const providerProfileSchema = z.object({
   videoResolutionOptions: videoResolutionOptionsSchema.default(['480p']),
   videoMaxDuration: videoDurationOptionSchema.default(6),
   videoDurationOptions: videoDurationOptionsSchema.default([6]),
-  maxReferenceImages: z.coerce.number().int().min(1).max(16).optional(),
+  maxReferenceImages: z.coerce.number().int().min(1).max(20).optional(),
   isDefault: z.boolean().default(false),
 }).refine((value) => !(value.codexCli && value.grokApiCompat), {
   message: 'Codex CLI 模式与 Grok API 兼容不能同时启用',
@@ -180,7 +181,7 @@ const runtimeSettingsSchemaBase = z.object({
   baseUrl: z.string().url(),
   apiKey: z.string().min(1),
   model: z.string().trim().min(1),
-  apiMode: z.enum(['images', 'responses', 'completions', 'gemini', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']),
+  apiMode: z.enum(PROVIDER_MODES),
   timeoutSeconds: z.coerce.number().int().positive().max(1800),
   codexCli: z.boolean().default(false),
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
@@ -206,7 +207,7 @@ const runtimeSettingsSchemaBase = z.object({
   videoResolutionOptions: videoResolutionOptionsSchema.default(['480p']),
   videoMaxDuration: videoDurationOptionSchema.default(6),
   videoDurationOptions: videoDurationOptionsSchema.default([6]),
-  maxReferenceImages: z.coerce.number().int().min(1).max(16).optional(),
+  maxReferenceImages: z.coerce.number().int().min(1).max(20).optional(),
   clearInputAfterSubmit: z.boolean().default(false),
   persistInputOnRestart: z.boolean().default(true),
   reuseTaskApiProfileTemporarily: z.boolean().default(false),
@@ -310,7 +311,7 @@ const fullBackupProviderProfileSchema = z.object({
   apiKey: z.string(),
   model: z.string().min(1),
   modelOptions: z.array(z.string().min(1)).nullable().optional(),
-  apiMode: z.enum(['images', 'responses', 'completions', 'gemini', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']),
+  apiMode: z.enum(PROVIDER_MODES),
   timeoutSeconds: z.number().int().positive(),
   codexCli: z.boolean(),
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
@@ -336,7 +337,7 @@ const fullBackupProviderProfileSchema = z.object({
   videoResolutionOptions: videoResolutionOptionsSchema.default(['480p']),
   videoMaxDuration: videoDurationOptionSchema,
   videoDurationOptions: videoDurationOptionsSchema.default([6]),
-  maxReferenceImages: z.coerce.number().int().min(1).max(16).optional(),
+  maxReferenceImages: z.coerce.number().int().min(1).max(20).optional(),
   isDefault: z.boolean(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
@@ -665,8 +666,8 @@ const usageCodeMediaExportDownloadCompleteSchema = z.object({
   fileName: z.string().min(1),
 })
 
-function formatQuotaEventLabel(event: { eventType: string; reason?: string | null; providerProfileApiMode?: 'images' | 'responses' | 'completions' | 'gemini' | 'videos' | 'venice_images' | 'wavespeed' | 'kie' | 'ark_images' | null }) {
-  const isVideoProvider = event.providerProfileApiMode === 'videos'
+function formatQuotaEventLabel(event: { eventType: string; reason?: string | null; providerProfileApiMode?: ProviderApiMode | null }) {
+  const isVideoProvider = isVideoApi(event.providerProfileApiMode)
   if (event.reason === 'admin_adjust_total') {
     if (event.eventType === 'video_admin_increase' || event.eventType === 'video_admin_decrease') {
       return '管理员调整视频额度'
@@ -837,11 +838,11 @@ function buildUsageCodeEventSummary(items: UsageCodeEventItem[]) {
     if (item.eventCategory === 'backup') summary.backupCount += 1
     if (item.eventCategory === 'api_access_change') summary.apiAccessChangeCount += 1
     if (item.eventCategory === 'quota_increase') {
-      if (item.providerProfileApiMode === 'videos') summary.videoQuotaIncreasedCredits += Math.max(0, item.credits ?? 0)
+      if (isVideoApi(item.providerProfileApiMode)) summary.videoQuotaIncreasedCredits += Math.max(0, item.credits ?? 0)
       else summary.imageQuotaIncreasedCredits += Math.max(0, item.credits ?? 0)
     }
     if (item.eventCategory === 'quota_decrease') {
-      if (item.providerProfileApiMode === 'videos') summary.videoQuotaDecreasedCredits += Math.max(0, item.credits ?? 0)
+      if (isVideoApi(item.providerProfileApiMode)) summary.videoQuotaDecreasedCredits += Math.max(0, item.credits ?? 0)
       else summary.imageQuotaDecreasedCredits += Math.max(0, item.credits ?? 0)
     }
     if (item.eventCategory === 'export') summary.exportCount += 1
@@ -4142,7 +4143,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     const body = z.object({
       apiKey: z.string().optional(),
       baseUrl: z.string().optional(),
-      apiMode: z.enum(['images', 'responses', 'completions', 'gemini', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']).optional(),
+      apiMode: z.enum(PROVIDER_MODES).optional(),
       timeoutSeconds: z.coerce.number().int().positive().max(1800).optional(),
       proxyEnabled: z.boolean().optional(),
       proxyUrl: z.string().trim().max(500).optional().nullable(),
