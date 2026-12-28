@@ -30,6 +30,9 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Maintenance:** submissions and dispatch pause while active work finishes. Backup and access-code media export no longer truncate queries at 100,000 and 5,000 tasks respectively.
 - **Upgrading from 0.3.66.27:** pause submissions, drain the queue, stop the app and back up the full data directory and configuration. Keep the same mount, paths and `APP_SECRET`. Recreate with the [new image](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.28), verify history, profiles and credits, then resume submissions.
 
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.27)</summary>
+
 <a id="release-0-3-66-27"></a>
 
 ## What changes in 0.3.66.27
@@ -54,9 +57,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Dependencies and network:** Node.js 26.15.1, Fastify 5, Vite 8, TypeScript 7 and Tailwind CSS 4. Fonts, icons, styles and scripts ship locally; external announcement images require a click. Server-side GitHub update checks and configured provider requests remain enabled. Startup requires no dependency downloads. Source builds require package sources or caches.
 - **Smaller runtime:** the signature-verified, hash-pinned FFmpeg 9.1 build extracts posters from common MP4/WebM videos including H.264, HEVC, VP9 and AV1. It is not a general transcoder. Unsupported formats still retain the original video. Build options, license and source URL are under `/opt/ffmpeg/share/licenses`.
 - **Regression checks:** after building the server, run `npm run check:references` and `npm run check:startup`. Both use temporary directories and loopback listeners, not real model keys.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.25)</summary>
 
 <a id="release-0-3-66-25"></a>
 
