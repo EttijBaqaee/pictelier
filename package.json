@@ -21,7 +21,6 @@
   },
   "dependencies": {
     "fabric": "^7.4.0",
-    "fflate": "^0.8.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.1"
