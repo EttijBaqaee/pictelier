@@ -302,6 +302,17 @@ export function serializeTaskRecord(
     : null
   const params = JSON.parse(task.paramsJson) as Record<string, unknown>
   delete params.grok_add_blank_reference_for_single_image
+  let settlement: { saved: number; requested: number; refund: number; pending: number } | undefined
+  if (task.currentStep === 'partial' || task.currentStep === 'interrupted') {
+    try {
+      const entry = JSON.parse(task.upstreamUsageJson ?? '{}')?.settlement
+      if (entry && [entry.saved, entry.requested, entry.refund, entry.pending].every(v => Number.isSafeInteger(v) && v >= 0)
+        && entry.requested === Number(params.n) && entry.requested > 0
+        && entry.saved + entry.refund + entry.pending <= entry.requested) {
+        settlement = { saved: entry.saved, requested: entry.requested, refund: entry.refund, pending: entry.pending }
+      }
+    } catch { /* Older interrupted tasks do not have a settlement record. */ }
+  }
   const geminiOutputs = options.providerProfile?.apiMode === 'gemini' && outputImages.length
     ? Object.fromEntries(outputImages.map(image => [image.id, {
         ...(image.width && image.height ? { size: `${image.width}x${image.height}` } : {}),
@@ -344,6 +355,7 @@ export function serializeTaskRecord(
     videoMetadataById: buildVideoMetadataMap(outputVideos),
     status: toUiStatus(task.status),
     serverStatus: task.status,
+    settlement,
     currentStep: task.currentStep,
     progressPercent: task.progressPercent,
     error: getTaskErrorForViewer(task, options.adminView),

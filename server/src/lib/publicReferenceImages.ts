@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { requireAdmin } from './auth.js'
 import { fetchWithProviderProxy } from './upstreamFetch.js'
 import type { ProviderProfileRecord } from './db.js'
-import { getGrokBlankReferencePng } from './grokBlankReference.js'
+import { getBlankReferencePng } from './grokBlankReference.js'
 
 type Config = { appSecret: string; referenceBasePath: string }
 type PublicReferenceSettings = {
@@ -261,7 +261,7 @@ export const publicReferenceRoutes: FastifyPluginAsync = async app => {
       if (!providerId || !validReferenceSignature(app.config, url, relativePath, providerId)) return reply.code(401).send({ message: '参考图链接无效或已过期' })
       const provider = app.db.getProviderProfile(providerId)
       if (!provider?.publicReferenceEnabled || !isPublicReferenceVerified(app.config, provider)) return reply.code(401).send({ message: '参考图链接无效或已过期' })
-      return reply.header('X-Content-Type-Options', 'nosniff').type('image/png').send(await getGrokBlankReferencePng())
+      return reply.header('X-Content-Type-Options', 'nosniff').type('image/png').send(await getBlankReferencePng())
     }
     if (variantRoutePattern.test(relativePath)) {
       const url = new URL(request.url, 'http://local')

@@ -9,7 +9,7 @@ import type { AppDatabase } from './lib/db.js'
 import { initializeStartupDatabase } from './startupDatabase.js'
 import { encryptText } from './lib/crypto.js'
 import { TaskEventBus } from './lib/eventBus.js'
-import { getBackupJobState, getMaintenanceMessage } from './lib/maintenance.js'
+import { getBackupJobState, getMaintenanceMessage, storageLock } from './lib/maintenance.js'
 import { TaskWorker } from './lib/taskWorker.js'
 import { publicReferenceRoutes } from './lib/publicReferenceImages.js'
 import { recoverKieNetworkFailedTasks } from './lib/kieFailedTaskRecover.js'
@@ -40,6 +40,23 @@ const app = Fastify({
 // Importing appConfig completes both credential checks first. Database checks
 // must finish before media maintenance, task workers, routes, or recovery start.
 app.decorate('config', appConfig)
+// Browser resources stay local. The server still checks for application
+// updates and contacts the providers explicitly configured by the operator.
+app.addHook('onSend', async (_request, reply, payload) => {
+  if (String(reply.getHeader('content-type') ?? '').startsWith('text/html')) {
+    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'")
+    reply.header('X-DNS-Prefetch-Control', 'off')
+    reply.header('Referrer-Policy', 'no-referrer')
+  }
+  return payload
+})
+if (process.env.PICTELIER_DATA_PREFLIGHT_FAILED === '1') {
+  const { pauseForStartupFailure } = await import('./startupConfiguration.js')
+  await pauseForStartupFailure([{
+    zh: '数据目录或 SQLite 文件未通过读写及文件类型检查，未打开数据库。',
+    en: 'Data directory or SQLite file access/type checks failed. No database was opened.',
+  }], appConfig, 'database_open')
+}
 app.decorate('db', await initializeStartupDatabase(appConfig))
 
 for (const dir of [
@@ -119,7 +136,7 @@ app.addHook('preHandler', async (request, reply) => {
   const isMaintenanceExempt = request.url.startsWith(`${appConfig.apiBasePath}/api/auth/admin/login`)
     || request.url.startsWith(`${appConfig.apiBasePath}/api/auth/logout`)
 
-  if (maintenance.active && !isReadOnlyMethod && !isMaintenanceExempt) {
+  if ((maintenance.active || storageLock.active) && !isReadOnlyMethod && !isMaintenanceExempt) {
     reply.code(503)
     return reply.send({ message: getMaintenanceMessage() })
   }
@@ -285,7 +302,9 @@ for (const task of app.db.listActiveTasks()) {
 }
 
 // 启动后自动重拉 Kie 网络失败任务（兼容已落库 taskId / 结果 URL 的历史失败单）
+storageLock.recoveries++
 void recoverKieNetworkFailedTasks({
+  pool: app.taskWorker.pool,
   db: app.db,
   taskEvents: app.taskEvents,
   appSecret: appConfig.appSecret,
@@ -304,7 +323,7 @@ void recoverKieNetworkFailedTasks({
   }, 'Kie 网络失败任务恢复完成')
 }).catch((error) => {
   app.log.error({ err: error }, 'Kie 网络失败任务恢复异常')
-})
+}).finally(() => { storageLock.recoveries-- })
 
 app.setErrorHandler((error, _request, reply) => {
   app.log.error(error)

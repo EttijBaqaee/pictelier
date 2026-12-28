@@ -483,33 +483,12 @@ async function runSingleWaveSpeed(
   return materializeWaveSpeedOutputs(outputs, payload.params.output_format)
 }
 
-async function runConcurrentSingles(
-  total: number,
-  runner: () => Promise<GeneratedImageResult[]>,
-  options: ExecuteImageTaskOptions,
-) {
-  let completed = 0
-  const images: GeneratedImageResult[] = []
-  // WaveSpeed 套餐并发有限，串行更稳
-  for (let index = 0; index < total; index += 1) {
-    const batch = await runner()
-    completed += 1
-    await options.onImagesReady?.(batch, { completed, total })
-    options.onImageComplete?.(completed, total)
-    images.push(...batch)
-  }
-  return images
-}
-
 export async function executeWaveSpeedImageTask(
   payload: TaskExecutionPayload,
   apiKey: string,
   options: ExecuteImageTaskOptions = {},
 ) {
-  if (payload.params.n <= 1) {
-    return runSingleWaveSpeed(payload, apiKey)
-  }
-  return runConcurrentSingles(payload.params.n, () => runSingleWaveSpeed(payload, apiKey), options)
+  return runSingleWaveSpeed(payload, apiKey)
 }
 
 export type WaveSpeedBalanceResult = {

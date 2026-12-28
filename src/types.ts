@@ -199,6 +199,7 @@ export interface TaskRecord {
   runningTaskCount?: number
   pendingTaskCount?: number
   currentStep?: string
+  settlement?: { saved: number; requested: number; refund: number; pending: number }
   progressPercent?: number
   error: string | null
   ownerUsageCodeId?: string | null
@@ -262,4 +263,3 @@ export interface StoredImageThumbnail {
   height?: number
   thumbnailVersion?: number
 }
-

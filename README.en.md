@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.25
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.26
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,30 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-25) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-26) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-26"></a>
+
+## What changes in 0.3.66.26
+
+- **Recovery and credits:** reuse an existing video or poll its recorded upstream ID after restart. Never resubmit an interrupted video without an ID. Keep successful images, refund confirmed shortfalls and flag uncertain charges. Open details to prepare a draft for just the missing images. Verify the original charge, provider and access code before submitting. Clear failed tasks skips records with images or videos.
+- **Scheduling and search:** keep the global task cap and set request limits per task (default 2) and per provider profile (default 4, with overrides). Polling occupies a slot. Text search builds a temporary index in batches and refreshes changed records. Later pages notify you of new items instead of inserting them.
+- **Transfers:** stream attachments and video files, use browser downloads for large archives and budget 64 MiB for cached image objects. Reusing an optional `Idempotency-Key` with the same owner and payload returns the existing task. A changed payload gets 409. Receipts expire with their tasks.
+- **Operations:** on the LAN, use Data management to pause submissions and drain active work. Pausing survives restarts; resume manually. Check disk and per-code logical usage; preview orphan cleanup, old full backups, non-favorite tasks before a date for one owner, or thumbnail repair. Up to 200 entries per batch, five-minute confirmation, rechecked before execution. Nothing is deleted automatically. Hard links can reduce space reclaimed.
+- **Upgrade from 0.3.66.25:** stop submissions externally on the old version and drain the queue. Back up the data directory and configuration. Keep the same mount, paths, port and `APP_SECRET`; change only the image. Offline installations use `pictelier:0.3.66.26` with `pull_policy: never`. Verify health, history, quotas and media before reopening. To roll back restore the matching snapshot; never run two writers on the same directory.
+- **Blank image for a single reference:** on by default when adding or switching to xAI Images; off by default for OpenAI-compatible Images, Responses, Chat Completions, Gemini and Volcengine Ark / BytePlus Seedream. Existing preferences and queued snapshots are retained. With exactly one reference, the server appends a 64×64 white PNG to the request only. The first image still owns the mask. No new gallery entry or extra output request is created. Public URL modes use temporary signed links. Check multi-image support first.
+- **Retries:** the draft excludes uncertain requests and never submits automatically. Kie creation requests are not retried on disconnect; existing IDs can still be recovered. Videos over 24 MiB or with unknown size play directly without an extra copy.
+- **Startup diagnostics:** refresh the temporary HTTP 503 page to check database, WAL/SHM, directories, visible `.env`, sizes, modification times, access and disk space. No secrets or file contents are shown. A container may have environment variables without an `.env` file. Check container logs for rejected mounts.
+- **Dependencies and network:** Node.js 26.15.1, Fastify 5, Vite 8, TypeScript 7 and Tailwind CSS 4. Fonts, icons, styles and scripts ship locally; external announcement images require a click. Server-side GitHub update checks and configured provider requests remain enabled. Startup requires no dependency downloads. Source builds require package sources or caches.
+- **Smaller runtime:** the signature-verified, hash-pinned FFmpeg 9.1 build extracts posters from common MP4/WebM videos including H.264, HEVC, VP9 and AV1. It is not a general transcoder. Unsupported formats still retain the original video. Build options, license and source URL are under `/opt/ffmpeg/share/licenses`.
+- **Regression checks:** after building the server, run `npm run check:references` and `npm run check:startup`. Both use temporary directories and loopback listeners, not real model keys.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.25)</summary>
 
 <a id="release-0-3-66-25"></a>
 
@@ -29,9 +48,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Access codes and credits**. Legacy codes can use their shared budget again. Image and video balances now match how credits are deducted. Listing and clearing failed tasks covers all signed-in codes.
 - **Provider access**. Individual selections now update correctly after choosing Allow all. This option covers existing profiles only. New profiles start with no access and zero credits.
 - **Access and privacy**. Malformed cookies no longer interrupt page access. Only administrators see provider URLs in task details.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.24)</summary>
 
 <a id="release-0-3-66-24"></a>
 
@@ -195,7 +211,7 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.25` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.26` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
 For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
 
@@ -204,7 +220,7 @@ For offline installation, load the release archive with `docker load -i <archive
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.25 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.26 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.

@@ -2,7 +2,8 @@ import { normalizeReferenceImageMode } from '../lib/referenceImageMode.js'
 import { imageExtensionError } from '../lib/imageCapabilities.js'
 import { validateMarkup } from '../lib/imageOutput.js'
 import { cleanupEmptyTaskMediaDirectories } from '../lib/mediaCleanup.js'
-import { deduplicateInputImageFile } from '../lib/inputImageStorage.js'
+import { Submission, paused } from '../lib/submissions.js'
+import { storageLock } from '../lib/maintenance.js'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import crypto from 'node:crypto'
@@ -12,14 +13,8 @@ import { buildAuthStatus, canAccessTask, getAllowedProviderProfileIds, requireAu
 import { serializeTaskRecord, loadSerializedTask, resolveProviderModelLabel, getMultiModelImageCapabilityError, getReferenceImageLimitError } from '../lib/taskDto.js'
 import type { TaskListEventRecord } from '../lib/eventBus.js'
 import { recoverKieNetworkFailedTasks } from '../lib/kieFailedTaskRecover.js'
-import { decryptText } from '../lib/crypto.js'
-import { shouldAddGrokBlankReference } from '../lib/grokBlankReference.js'
-import { searchableFromRow, matchesSearchTags } from '../lib/taskSearchText.js'
-import type { TaskImageRecord, TaskSearchRow, ProviderProfileRecord } from '../lib/db.js'
-
-const ADMIN_TASK_LIST_LIMIT = 2000
-const USER_TASK_LIST_LIMIT = 500
-
+import { GallerySearch } from '../lib/gallerySearch.js'
+import { shouldAddBlankReference } from '../lib/grokBlankReference.js'
 const taskParamsSchema = z.object({
   size: z.string().default('auto'),
   size_tier: z.enum(['1K', '2K', '4K', '8K']).optional(),
@@ -96,48 +91,12 @@ function formatSseEvent(event: string, data: unknown) {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 }
 
-function buildStoredPath(kind: 'uploads' | 'masks', taskId: string, filename: string) {
-  return path.join(kind, taskId, filename)
-}
-
 function resolveAbsoluteMediaPath(app: Parameters<FastifyPluginAsync>[0], relativePath: string) {
   return path.join(app.config.mediaDir, relativePath)
 }
 
-function toSearchableTask(
-  row: TaskSearchRow,
-  images: TaskImageRecord[],
-  provider: Pick<ProviderProfileRecord, 'name' | 'remarkName'> | null,
-  appSecret: string,
-  role: 'admin' | 'user',
-) {
-  let ownerUsageCodeCode: string | null = null
-  if (row.ownerKind === 'usage_code' && row.ownerUsageCodeCodeEncrypted) {
-    try {
-      ownerUsageCodeCode = decryptText(row.ownerUsageCodeCodeEncrypted, appSecret)
-    } catch {
-      ownerUsageCodeCode = null
-    }
-  }
-  return searchableFromRow(
-    {
-      prompt: row.prompt,
-      paramsJson: row.paramsJson,
-      taskType: row.taskType,
-      status: row.status,
-      currentStep: row.currentStep,
-      providerProfileId: row.providerProfileId,
-      providerProfileModel: row.providerProfileModel,
-      ownerKind: row.ownerKind,
-      ownerLabel: row.ownerLabel,
-      ownerUsageCodeCode,
-    },
-    images,
-    provider,
-    role,
-  )
-}
 export const taskRoutes: FastifyPluginAsync = async (app) => {
+  const search = new GallerySearch(app.db, app.config.appSecret)
   // Process-local: a restart releases the lock and invalidates old tokens.
   // Covers every session, including gaps between batches. Abandoned idle leases expire.
   let failedCleanup: { token: string; sessionId: string; running: boolean; expiresAt: number } | null = null
@@ -197,236 +156,193 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
   app.post('/api/tasks', { bodyLimit: app.config.uploadTotalBytes + 2 * 1024 * 1024 }, async (request, reply) => {
     const auth = await requireAuth(app, request, reply)
 
-    const taskId = crypto.randomUUID()
-    let prompt = ''
-    let providerProfileId = ''
-    let selectedUsageCodeId: string | null = null
-    let taskType: 'image' | 'video' = 'image'
-    let parsedParams = taskParamsSchema.parse({})
-    let parsedVideoParams = videoParamsSchema.parse({})
-    const pendingFiles: Array<{
-      fieldname: string
-      filename: string
-      mimetype: string
-      buffer: Buffer
-    }> = []
-
-    let uploadedBytes = 0
-    for await (const part of request.parts({ limits: {
-      fileSize: app.config.uploadFileBytes, files: 32, fields: 16,
-      parts: 48, fieldSize: 1024 * 1024, fieldNameSize: 100,
-    } })) {
-      if (part.type === 'field') {
-        if (part.valueTruncated || part.fieldnameTruncated) throw Object.assign(new Error('上传字段超出限制'), { statusCode: 413 })
-        if (part.fieldname === 'prompt') {
-          prompt = String(part.value ?? '').trim()
-        }
-        if (part.fieldname === 'params') {
-          try {
-            parsedParams = taskParamsSchema.parse(JSON.parse(String(part.value ?? '{}')))
-          } catch {
-            throw Object.assign(new Error('图片参数无效'), { statusCode: 400 })
-          }
-        }
-        if (part.fieldname === 'taskType') {
-          taskType = String(part.value ?? '').trim() === 'video' ? 'video' : 'image'
-        }
-        if (part.fieldname === 'videoParams') {
-          try {
-            parsedVideoParams = videoParamsSchema.parse(JSON.parse(String(part.value ?? '{}')))
-          } catch {
-            parsedVideoParams = videoParamsSchema.parse({})
-          }
-        }
-        if (part.fieldname === 'providerProfileId') {
-          const value = String(part.value ?? '').trim()
-          if (value) providerProfileId = value
-        }
-        if (part.fieldname === 'usageCodeId') {
-          const value = String(part.value ?? '').trim()
-          if (value) selectedUsageCodeId = value
-        }
-        continue
-      }
-
-      const chunks: Buffer[] = []
-      for await (const chunk of part.file) {
-        uploadedBytes += chunk.length
-        if (uploadedBytes > app.config.uploadTotalBytes) {
-          throw Object.assign(new Error('附件总大小超出限制'), { statusCode: 413 })
-        }
-        chunks.push(chunk)
-      }
-      if (part.file.truncated) throw Object.assign(new Error('单个附件超出限制'), { statusCode: 413 })
-      pendingFiles.push({
-        fieldname: part.fieldname,
-        filename: part.filename,
-        mimetype: part.mimetype || 'application/octet-stream',
-        buffer: Buffer.concat(chunks),
-      })
-    }
-
-    if (!prompt) {
-      reply.code(400)
-      return { message: '提示词不能为空' }
-    }
-
-    if (!providerProfileId) {
-      const defaultProfile = app.db.getDefaultProviderProfile()
-      if (!defaultProfile) {
-        reply.code(400)
-        return { message: '后端尚未配置默认 provider profile' }
-      }
-      providerProfileId = defaultProfile.id
-    }
-
-    const providerProfile = app.db.getProviderProfile(providerProfileId)
-    if (!providerProfile) {
-      reply.code(400)
-      return { message: 'API 配置不存在' }
-    }
-    if (taskType === 'video' && providerProfile.apiMode !== 'videos') {
-      reply.code(400)
-      return { message: '请选择视频 API 配置' }
-    }
-    if (taskType === 'image' && providerProfile.apiMode === 'videos') {
-      reply.code(400)
-      return { message: '请选择图片 API 配置' }
-    }
-    if (taskType === 'video') {
-      parsedVideoParams = clampVideoParamsToProvider(parsedVideoParams, providerProfile)
-    }
-    if (auth.role === 'user') {
-      const allowedProviderProfileIds = getAllowedProviderProfileIds(auth)
-      if (allowedProviderProfileIds && !allowedProviderProfileIds.includes(providerProfile.id)) {
-        reply.code(403)
-        return { message: '当前使用码无权调用该 API 配置' }
-      }
-    }
-
-    let reservedImageCredits = 0
-    if (auth.role === 'user') {
-      selectedUsageCodeId = selectedUsageCodeId || auth.usageCodeIds[0] || null
-      if (!selectedUsageCodeId || !auth.usageCodeIds.includes(selectedUsageCodeId)) {
-        reply.code(403)
-        return { message: '使用码不可用' }
-      }
-      const selectedUsageCode = auth.usageCodes.find((code) => code.id === selectedUsageCodeId)
-      if (selectedUsageCode?.allowedProviderProfileIds != null && !selectedUsageCode.allowedProviderProfileIds.includes(providerProfile.id)) {
-        reply.code(403)
-        return { message: '当前使用码无权调用该 API 配置' }
-      }
-      reservedImageCredits = taskType === 'video' ? 1 : parsedParams.n
-    }
-
-    const inputImageCount = pendingFiles.filter((file) => file.fieldname !== 'mask' && file.fieldname !== 'markup').length
-    if (taskType === 'image') {
-      const capabilityError = getMultiModelImageCapabilityError(providerProfile, inputImageCount)
-      if (capabilityError) {
-        reply.code(400)
-        return { message: capabilityError }
-      }
-    } else {
-      const limitError = getReferenceImageLimitError(providerProfile, inputImageCount)
-      if (limitError) {
-        reply.code(400)
-        return { message: limitError }
-      }
-    }
-    const providerProfileModel = resolveProviderModelLabel(providerProfile, {
-      taskType,
-      inputImageCount,
-    })
-    const addBlankGrokReference = shouldAddGrokBlankReference(providerProfile, taskType, inputImageCount)
-    const annotations = pendingFiles.filter(file => file.fieldname === 'mask' || file.fieldname === 'markup')
-    if (annotations.length > 1 || (taskType === 'video' && annotations.length)) return reply.code(400).send({ message: '每个图片任务只能使用一个遮罩或标注层' })
-    if (taskType === 'image') {
-      const markup = annotations[0]?.fieldname === 'markup'
-      if (markup !== (parsedParams.annotation_mode === 'markup')) return reply.code(400).send({ message: '标注附件与编辑模式不一致' })
-      const error = imageExtensionError(parsedParams, { ...providerProfile, model: providerProfileModel }, inputImageCount, annotations.length > 0)
-      if (error) return reply.code(400).send({ message: error })
-      if (markup) {
-        try { await validateMarkup(annotations[0].buffer, pendingFiles.find(file => file.fieldname !== 'markup' && file.fieldname !== 'mask')!.buffer) }
-        catch (error) { return reply.code(400).send({ message: error instanceof Error ? error.message : '标注层无效' }) }
-      }
-    }
-
-    const images: Array<Parameters<typeof app.db.addTaskImage>[0]> = []
-    const createdFiles: string[] = []
-    let event: ReturnType<typeof app.db.appendTaskEvent>
+    const key = request.headers['idempotency-key']
+    if (key !== undefined && (typeof key !== 'string' || !/^[\w.:-]{8,128}$/.test(key))) return reply.code(400).send({ message: '提交标识格式无效' })
+    if (paused(app) && !key) return reply.code(503).send({ message: '服务器维护中，暂不接收新任务' })
+    const submission = new Submission(app)
+    const taskId = submission.id
     try {
-      for (const file of pendingFiles) {
-        const fileId = crypto.randomUUID()
-        const kind = (file.fieldname === 'mask' || file.fieldname === 'markup') ? 'masks' : 'uploads'
-        // Original filenames never participate in storage paths.
-        const extension = ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif', 'image/avif': '.avif' } as Record<string, string>)[file.mimetype] ?? '.bin'
-        const relativePath = buildStoredPath(kind, taskId, fileId + extension)
-        const absolutePath = resolveAbsoluteMediaPath(app, relativePath)
-        await fs.mkdir(path.dirname(absolutePath), { recursive: true })
-        const handle = await fs.open(absolutePath, 'wx')
-        createdFiles.push(absolutePath)
-        try {
-          await handle.writeFile(file.buffer)
-        } finally {
-          await handle.close()
+      let prompt = ''
+      let providerProfileId = ''
+      let selectedUsageCodeId: string | null = null
+      let taskType: 'image' | 'video' = 'image'
+      let parsedParams = taskParamsSchema.parse({})
+      let parsedVideoParams = videoParamsSchema.parse({})
+      const pendingFiles: Awaited<ReturnType<Submission['stream']>>[] = []
+      for await (const part of request.parts({ limits: {
+        fileSize: app.config.uploadFileBytes, files: 32, fields: 16,
+        parts: 48, fieldSize: 1024 * 1024, fieldNameSize: 100,
+      } })) {
+        if (part.type === 'field') {
+          if (part.valueTruncated || part.fieldnameTruncated) throw Object.assign(new Error('上传字段超出限制'), { statusCode: 413 })
+          if (part.fieldname === 'prompt') {
+            prompt = String(part.value ?? '').trim()
+          }
+          if (part.fieldname === 'params') {
+            try {
+              parsedParams = taskParamsSchema.parse(JSON.parse(String(part.value ?? '{}')))
+            } catch {
+              throw Object.assign(new Error('图片参数无效'), { statusCode: 400 })
+            }
+          }
+          if (part.fieldname === 'taskType') {
+            taskType = String(part.value ?? '').trim() === 'video' ? 'video' : 'image'
+          }
+          if (part.fieldname === 'videoParams') {
+            try {
+              parsedVideoParams = videoParamsSchema.parse(JSON.parse(String(part.value ?? '{}')))
+            } catch {
+              parsedVideoParams = videoParamsSchema.parse({})
+            }
+          }
+          if (part.fieldname === 'providerProfileId') {
+            const value = String(part.value ?? '').trim()
+            if (value) providerProfileId = value
+          }
+          if (part.fieldname === 'usageCodeId') {
+            const value = String(part.value ?? '').trim()
+            if (value) selectedUsageCodeId = value
+          }
+          continue
         }
-        const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex')
-        if (kind === 'uploads') {
-          await deduplicateInputImageFile(app.db, app.config.mediaDir, relativePath, { sha256, bytes: file.buffer.byteLength }).catch((error) => {
-            app.log.warn({ err: error, taskId }, '输入图文件去重未完成，保留独立文件')
-          })
-        }
-        images.push({
-          id: fileId, taskId,
-          kind: (file.fieldname === 'mask' || file.fieldname === 'markup') ? 'mask' : taskType === 'video' ? 'video_input' : 'input',
-          filePath: relativePath, mimeType: file.mimetype,
-          bytes: file.buffer.byteLength,
-          sha256,
-        })
-      }
-      ;({ event } = app.db.createTaskWithAttachments({
-        id: taskId, prompt, taskType,
-        paramsJson: JSON.stringify(taskType === 'video' ? parsedVideoParams : {
-          ...parsedParams,
-          size_tier: providerProfile.apiMode === 'gemini' ? parsedParams.size_tier : undefined,
-          reference_image_mode: normalizeReferenceImageMode(providerProfile.referenceImageMode),
-          ...(addBlankGrokReference ? { grok_add_blank_reference_for_single_image: true } : {}),
-        }),
-        providerProfileId: providerProfile.id, providerProfileModel,
-        ownerUsageCodeId: auth.role === 'user' ? selectedUsageCodeId : null,
-        ownerKind: auth.role === 'user' ? 'usage_code' : 'admin', reservedImageCredits,
-      }, images, taskType === 'video'
-        ? '视频任务已创建，等待执行'
-        : images.some((image) => image.kind === 'mask') ? '任务已创建，等待带遮罩处理' : '任务已创建，等待执行'))
-    } catch (error) {
-      const cleanupResults = await Promise.allSettled(createdFiles.map((file) => fs.unlink(file)))
-      for (const result of cleanupResults) {
-        if (result.status === 'rejected') app.log.error({ err: result.reason, taskId }, '清理失败任务附件异常')
-      }
-      for (const kind of ['uploads', 'masks']) {
-        await fs.rmdir(path.join(app.config.mediaDir, kind, taskId)).catch(() => {})
-      }
-      if (error && typeof error === 'object' && 'statusCode' in error && error.statusCode === 403) {
-        reply.code(403)
-        const message = error instanceof Error ? error.message : '使用码额度不足'
-        return { message: message.includes('当前端点') ? `${providerProfile.name} 额度不足。${message}` : message }
-      }
-      throw error
-    }
-    if (event) {
-      app.taskEvents.emit(taskId, event)
-    }
-    app.taskWorker.enqueue(taskId)
 
-    reply.code(201)
-    return {
-      task: loadSerializedTask(app.db, taskId, {
-        appSecret: app.config.appSecret,
-        adminView: auth.role === 'admin',
-      }),
-      event,
-      auth: buildAuthStatus(app, await requireAuth(app, request, reply)),
-    }
+        pendingFiles.push(await submission.stream(part))
+      }
+
+      if (!prompt) {
+        reply.code(400)
+        return { message: '提示词不能为空' }
+      }
+
+      if (!providerProfileId) {
+        const defaultProfile = app.db.getDefaultProviderProfile()
+        if (!defaultProfile) {
+          reply.code(400)
+          return { message: '后端尚未配置默认 provider profile' }
+        }
+        providerProfileId = defaultProfile.id
+      }
+
+      const providerProfile = app.db.getProviderProfile(providerProfileId)
+      if (!providerProfile) {
+        reply.code(400)
+        return { message: 'API 配置不存在' }
+      }
+      if (taskType === 'video' && providerProfile.apiMode !== 'videos') {
+        reply.code(400)
+        return { message: '请选择视频 API 配置' }
+      }
+      if (taskType === 'image' && providerProfile.apiMode === 'videos') {
+        reply.code(400)
+        return { message: '请选择图片 API 配置' }
+      }
+      if (taskType === 'video') {
+        parsedVideoParams = clampVideoParamsToProvider(parsedVideoParams, providerProfile)
+      }
+      if (auth.role === 'user') {
+        const allowedProviderProfileIds = getAllowedProviderProfileIds(auth)
+        if (allowedProviderProfileIds && !allowedProviderProfileIds.includes(providerProfile.id)) {
+          reply.code(403)
+          return { message: '当前使用码无权调用该 API 配置' }
+        }
+      }
+
+      let reservedImageCredits = 0
+      if (auth.role === 'user') {
+        selectedUsageCodeId = selectedUsageCodeId || auth.usageCodeIds[0] || null
+        if (!selectedUsageCodeId || !auth.usageCodeIds.includes(selectedUsageCodeId)) {
+          reply.code(403)
+          return { message: '使用码不可用' }
+        }
+        const selectedUsageCode = auth.usageCodes.find((code) => code.id === selectedUsageCodeId)
+        if (selectedUsageCode?.allowedProviderProfileIds != null && !selectedUsageCode.allowedProviderProfileIds.includes(providerProfile.id)) {
+          reply.code(403)
+          return { message: '当前使用码无权调用该 API 配置' }
+        }
+        reservedImageCredits = taskType === 'video' ? 1 : parsedParams.n
+      }
+
+      const inputImageCount = pendingFiles.filter((file) => file.fieldname !== 'mask' && file.fieldname !== 'markup').length
+      if (taskType === 'image') {
+        const capabilityError = getMultiModelImageCapabilityError(providerProfile, inputImageCount)
+        if (capabilityError) {
+          reply.code(400)
+          return { message: capabilityError }
+        }
+      } else {
+        const limitError = getReferenceImageLimitError(providerProfile, inputImageCount)
+        if (limitError) {
+          reply.code(400)
+          return { message: limitError }
+        }
+      }
+      const providerProfileModel = resolveProviderModelLabel(providerProfile, {
+        taskType,
+        inputImageCount,
+      })
+      const addBlankReference = shouldAddBlankReference(providerProfile, taskType, inputImageCount)
+      const annotations = pendingFiles.filter(file => file.fieldname === 'mask' || file.fieldname === 'markup')
+      if (annotations.length > 1 || (taskType === 'video' && annotations.length)) return reply.code(400).send({ message: '每个图片任务只能使用一个遮罩或标注层' })
+      if (taskType === 'image') {
+        const markup = annotations[0]?.fieldname === 'markup'
+        if (markup !== (parsedParams.annotation_mode === 'markup')) return reply.code(400).send({ message: '标注附件与编辑模式不一致' })
+        const error = imageExtensionError(parsedParams, { ...providerProfile, model: providerProfileModel }, inputImageCount, annotations.length > 0)
+        if (error) return reply.code(400).send({ message: error })
+        if (markup) {
+          if (annotations[0].bytes > 50 * 1024 * 1024 || !inputImageCount) return reply.code(400).send({ message: '标注层需要原图且不能超过 50 MB' })
+          try { await validateMarkup(await fs.readFile(annotations[0].absolutePath), pendingFiles.find(file => file.fieldname !== 'markup' && file.fieldname !== 'mask')!.absolutePath) }
+          catch (error) { return reply.code(400).send({ message: error instanceof Error ? error.message : '标注层无效' }) }
+        }
+      }
+
+      const images = pendingFiles.map((file): Parameters<typeof app.db.addTaskImage>[0] => ({
+        id: file.fileId, taskId, filePath: file.filePath, mimeType: file.mimetype, bytes: file.bytes, sha256: file.sha256,
+        kind: ['mask', 'markup'].includes(file.fieldname) ? 'mask' : taskType === 'video' ? 'video_input' : 'input',
+      }))
+      let event: ReturnType<typeof app.db.appendTaskEvent> = null
+      let resolvedId: string
+      try {
+        const owner = auth.role === 'admin' ? 'admin' : `code:${selectedUsageCodeId}`
+        resolvedId = submission.commit(owner, key, [taskType, prompt, providerProfileId, parsedParams, parsedVideoParams,
+          pendingFiles.map(f => [f.fieldname, f.mimetype, f.sha256])], () => {
+          ;({ event } = app.db.createTaskWithAttachments({
+            id: taskId, prompt, taskType,
+            paramsJson: JSON.stringify(taskType === 'video' ? parsedVideoParams : {
+              ...parsedParams,
+              size_tier: providerProfile.apiMode === 'gemini' ? parsedParams.size_tier : undefined,
+              reference_image_mode: normalizeReferenceImageMode(providerProfile.referenceImageMode),
+              ...(addBlankReference ? { grok_add_blank_reference_for_single_image: true } : {}),
+            }),
+            providerProfileId: providerProfile.id, providerProfileModel,
+            ownerUsageCodeId: auth.role === 'user' ? selectedUsageCodeId : null,
+            ownerKind: auth.role === 'user' ? 'usage_code' : 'admin', reservedImageCredits,
+          }, images, taskType === 'video'
+            ? '视频任务已创建，等待执行'
+            : images.some((image) => image.kind === 'mask') ? '任务已创建，等待带遮罩处理' : '任务已创建，等待执行'))
+        })
+      } catch (error) {
+        if (error && typeof error === 'object' && 'statusCode' in error && error.statusCode === 403) {
+          reply.code(403)
+          const message = error instanceof Error ? error.message : '使用码额度不足'
+          return { message: message.includes('当前端点') ? `${providerProfile.name} 额度不足。${message}` : message }
+        }
+        throw error
+      }
+      if (resolvedId === taskId) {
+        if (event) app.taskEvents.emit(taskId, event)
+        app.taskWorker.enqueue(taskId)
+      }
+      reply.code(resolvedId === taskId ? 201 : 200)
+      return {
+        replayed: resolvedId !== taskId,
+        task: loadSerializedTask(app.db, resolvedId, {
+          appSecret: app.config.appSecret,
+          adminView: auth.role === 'admin',
+        }),
+        event,
+        auth: buildAuthStatus(app, await requireAuth(app, request, reply)),
+      }
+    } finally { await submission.close() }
   })
 
   app.get('/api/tasks', async (request, reply) => {
@@ -451,52 +367,11 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     let total = 0
     let items: ReturnType<typeof serializeTaskList> = []
     if (hasTextSearch) {
-      // Search the full archive in bounded batches instead of silently excluding
-      // older records. Yield between batches so other users can still browse.
-      const batchSize = 250
-      const scanTotal = app.db.countTaskPage(baseInput)
+      const ids = await search.ids(baseInput, auth.role, query.query ?? '', searchTags, query.searchTagMode,
+        () => request.raw.aborted || reply.raw.destroyed)
+      total = ids.length
       const start = (query.page - 1) * query.pageSize
-      const pageIds: string[] = []
-      const providerMap = new Map<string, ProviderProfileRecord | null>()
-      for (let offset = 0; offset < scanTotal; offset += batchSize) {
-        const rawTasks = app.db.listTaskPageLight({ ...baseInput, limit: batchSize, offset })
-        if (!rawTasks.length) break
-        const taskIds = rawTasks.map((task) => task.id)
-        const images = app.db.listTaskImagesForTasks(taskIds)
-        const imagesByTaskId = new Map<string, typeof images>()
-        for (const image of images) {
-          const current = imagesByTaskId.get(image.taskId) ?? []
-          current.push(image)
-          imagesByTaskId.set(image.taskId, current)
-        }
-        const providerIds = Array.from(new Set(
-          rawTasks.map((task) => task.providerProfileId).filter((value): value is string => Boolean(value)),
-        ))
-        for (const providerId of providerIds) {
-          if (!providerMap.has(providerId)) providerMap.set(providerId, app.db.getProviderProfile(providerId) ?? null)
-        }
-        const searchableTasks = rawTasks.map((row) => toSearchableTask(
-          row,
-          imagesByTaskId.get(row.id) ?? [],
-          row.providerProfileId ? providerMap.get(row.providerProfileId) ?? null : null,
-          app.config.appSecret,
-          auth.role,
-        ))
-        const filteredIds = rawTasks
-          .filter((_, index) => matchesSearchTags(
-            searchableTasks[index],
-            query.query ?? '',
-            searchTags,
-            query.searchTagMode,
-            auth.role,
-          ))
-          .map((row) => row.id)
-        for (const id of filteredIds) {
-          if (total >= start && pageIds.length < query.pageSize) pageIds.push(id)
-          total++
-        }
-        await new Promise<void>((resolve) => setImmediate(resolve))
-      }
+      const pageIds = ids.slice(start, start + query.pageSize)
       if (pageIds.length > 0) {
         const fullRows = app.db.listTaskPageByIds(pageIds)
         const rowById = new Map(fullRows.map((task) => [task.id, task] as const))
@@ -576,20 +451,6 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       Connection: 'keep-alive',
     })
 
-    const buildTaskList = () => {
-      const tasks = app.db.listTaskPage({
-        ownerUsageCodeIds: auth.role === 'user' ? auth.usageCodeIds : undefined,
-        includeUsageCodeTasksForAdmin: true,
-        status: 'all',
-        taskType: 'all',
-        favorite: false,
-        archived: false,
-        limit: auth.role === 'admin' ? ADMIN_TASK_LIST_LIMIT : USER_TASK_LIST_LIMIT,
-        offset: 0,
-      })
-      return serializeTaskList(tasks, auth.role === 'admin')
-    }
-
     reply.raw.write(formatSseEvent('snapshot', { connectedAt: new Date().toISOString() }))
 
     const heartbeat = setInterval(() => {
@@ -629,12 +490,10 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
   app.get('/api/tasks/failed', async (request, reply) => {
     const auth = await requireAuth(app, request, reply)
     const query = z.object({ showUsageCodeTasksForAdmin: z.enum(['1', 'true']).optional() }).parse(request.query)
-    return {
-      taskIds: app.db.listFailedTaskIds({
-        ownerUsageCodeIds: auth.role === 'user' ? auth.usageCodeIds : undefined,
-        includeUsageCodeTasksForAdmin: auth.role === 'user' || Boolean(query.showUsageCodeTasksForAdmin),
-      }),
-    }
+    return app.db.listFailedTaskIds({
+      ownerUsageCodeIds: auth.role === 'user' ? auth.usageCodeIds : undefined,
+      includeUsageCodeTasksForAdmin: auth.role === 'user' || Boolean(query.showUsageCodeTasksForAdmin),
+    })
   })
 
   app.post('/api/tasks/failed/clear/start', async (request, reply) => {
@@ -678,6 +537,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
           if (!task || task.status !== 'failed' || !canAccessTask(auth, task)) return null
           if (auth.role === 'admin' && !body.showUsageCodeTasksForAdmin && task.ownerKind === 'usage_code') return null
           const attachments = app.db.listTaskImages(taskId)
+          if (attachments.some(image => image.kind === 'output' || image.kind === 'video_output')) return null
           app.db.refundTaskQuota(taskId, 'task_deleted')
           if (auth.role === 'user' && task.ownerUsageCodeId) {
             app.db.insertUsageCodeActivityLog({
@@ -736,7 +596,8 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     app.taskWorker.cancel(params.taskId)
     // Deleting an in-flight request does not undo the upstream charge.
     // Refund only tasks that have not been submitted or have already failed/canceled.
-    if (task.status === 'queued' || task.status === 'failed' || task.status === 'canceled') {
+    if ((task.status === 'queued' || task.status === 'failed' || task.status === 'canceled')
+      && !images.some(image => image.kind === 'output' || image.kind === 'video_output')) {
       app.db.refundTaskQuota(params.taskId, 'task_deleted')
     }
     app.db.deleteTask(params.taskId)
@@ -746,6 +607,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     })
     for (const image of images) {
       try {
+        if (app.db.getTaskImageByFilePath(image.filePath.replace(/\\/g, '/'))) continue
         await fs.rm(resolveAbsoluteMediaPath(app, image.filePath), { force: true })
       } catch {
         /* ignore */
@@ -813,7 +675,9 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     }).default({})
     const body = bodySchema.parse(request.body ?? {})
 
+    storageLock.recoveries++
     const result = await recoverKieNetworkFailedTasks({
+      pool: app.taskWorker.pool,
       db: app.db,
       taskEvents: app.taskEvents,
       appSecret: app.config.appSecret,
@@ -823,7 +687,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
       limit: body.limit,
       taskIds: body.taskIds,
       upstreamTaskIdByLocalId: body.upstreamTaskIdByLocalId,
-    })
+    }).finally(() => { storageLock.recoveries-- })
     return result
   })
 

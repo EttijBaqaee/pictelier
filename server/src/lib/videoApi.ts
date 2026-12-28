@@ -1,5 +1,7 @@
 import { fetchWithProviderProxy } from './upstreamFetch.js'
 import fs from 'node:fs/promises'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -129,18 +131,44 @@ export async function pollVideoGeneration(provider: ProviderProfileRecord, apiKe
   return response.json() as Promise<VideoPollResult>
 }
 
+export async function hashFile(file: string) {
+  const digest = crypto.createHash('sha256')
+  for await (const chunk of createReadStream(file)) digest.update(chunk)
+  return digest.digest('hex')
+}
+
 export async function downloadVideoOutput(outputDir: string, videoUrl: string, duration?: number | null, timeoutSeconds = 300) {
   const response = await fetchWithProviderProxy({ timeoutSeconds }, videoUrl, { headers: { 'Cache-Control': 'no-store' } })
   if (!response.ok) throw new Error(await readErrorMessage(response))
-  const buffer = Buffer.from(await response.arrayBuffer())
+  if (!response.body) throw new Error('视频下载响应为空')
   const filename = 'output-1.mp4'
   await fs.mkdir(outputDir, { recursive: true })
-  await fs.writeFile(path.join(outputDir, filename), buffer)
+  const temp = path.join(outputDir, `${filename}.${crypto.randomUUID()}.part`)
+  const hash = crypto.createHash('sha256')
+  let bytes = 0
+  try {
+    const body = response.body
+    await pipeline(async function* () {
+      const reader = body.getReader()
+      try {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          bytes += value.length
+          hash.update(value)
+          yield value
+        }
+      } finally { await reader.cancel().catch(() => {}) }
+    }, createWriteStream(temp, { flags: 'wx' }), { signal: AbortSignal.timeout(timeoutSeconds * 1000) })
+    const length = Number(response.headers.get('content-length'))
+    if (!bytes || (!response.headers.has('content-encoding') && length > 0 && length !== bytes)) throw new Error('视频下载不完整')
+    await fs.rename(temp, path.join(outputDir, filename))
+  } finally { await fs.rm(temp, { force: true }) }
   return {
     fileName: filename,
-    bytes: buffer.byteLength,
+    bytes,
     mimeType: 'video/mp4',
-    sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
+    sha256: hash.digest('hex'),
     metadataJson: JSON.stringify({ duration: duration ?? null }),
   }
 }
@@ -148,7 +176,7 @@ export async function downloadVideoOutput(outputDir: string, videoUrl: string, d
 function runFfmpeg(args: string[]) {
   return new Promise<void>((resolve, reject) => {
     const ffmpegPath = process.env.FFMPEG_PATH?.trim() || 'ffmpeg'
-    const child = spawn(ffmpegPath, args, { windowsHide: true })
+    const child = spawn(ffmpegPath, args, { windowsHide: true, timeout: 60_000 })
     let stderr = ''
     child.stderr.on('data', (chunk) => {
       stderr += String(chunk)

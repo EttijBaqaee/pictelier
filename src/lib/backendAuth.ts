@@ -65,6 +65,7 @@ export interface AuthStatus {
   cacheIdentity?: string | null
   role: AuthRole | null
   distributionEnabled: boolean
+  submissionsPaused?: boolean
   adminConfigured: boolean
   maintenance: MaintenanceStatus
   user: AuthUsageCode | null

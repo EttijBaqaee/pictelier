@@ -31,9 +31,11 @@ export interface BackupJobState {
   error: string | null
 }
 
+export const storageLock = { active: false, recoveries: 0 }
+
 export interface ManagementOperationLog {
   id: string
-  operation: Exclude<MaintenanceOperation, null>
+  operation: Exclude<MaintenanceOperation, null> | 'storage' | 'drain'
   status: 'completed' | 'failed'
   title: string
   detail: string

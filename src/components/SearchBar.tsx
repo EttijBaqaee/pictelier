@@ -40,16 +40,17 @@ export default function SearchBar() {
     setClearingFailed(true)
     const includeUsageCodes = authStatus?.role === 'admin' && showUsageCodeTasksForAdmin
     try {
-      const taskIds = await fetchFailedBackendTaskIds(includeUsageCodes)
+      const { taskIds, protectedCount = 0 } = await fetchFailedBackendTaskIds(includeUsageCodes)
+      const protectedNotice = protectedCount ? t('已排除 {0} 条含有作品的失败记录。', protectedCount) : ''
       if (!taskIds.length) {
-        showToast(t("没有可清除的失败任务"), 'info')
+        showToast(t("没有可清除的失败任务") + ' ' + protectedNotice, 'info')
         return
       }
       const scope = authStatus?.role === 'admin'
         ? includeUsageCodes ? t("管理员、历史及全部使用码任务") : t("管理员及历史任务（不含使用码）")
         : t("当前已登录使用码的任务")
       setConfirmDialog({
-        title: t("清除失败任务"),
+        title: [t("清除失败任务"), protectedNotice].filter(Boolean).join(' · '),
         warning: includeUsageCodes ? t("管理员请注意：已开启“显示使用码图片”，本次清理将包含所有使用码用户的失败任务。若只想清理管理员及历史任务，请取消并关闭该选项。") : undefined,
         message: t("将永久删除 {0} 条失败任务。范围：{1}，包含所有分页、收藏和归档，不受搜索及其他筛选影响。\n只删除确认时仍为失败状态的任务，已取消、生成中和已完成的任务均保留。关联文件仅在没有其他任务引用时清理。此操作无法撤销。", taskIds.length, scope),
         confirmText: t("确认清除"),

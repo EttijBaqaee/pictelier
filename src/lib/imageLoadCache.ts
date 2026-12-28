@@ -6,6 +6,22 @@ type ImageLoadCacheEntry = {
 const imageLoadCache = new Map<string, ImageLoadCacheEntry>()
 const imageLoadCacheById = new Map<string, ImageLoadCacheEntry>()
 const MAX_IMAGE_LOAD_CACHE_SIZE = 64
+const MAX_BLOB_BYTES = 64 * 1024 * 1024
+const sizes = new Map<string, number>()
+export function budgetImageUrl(url: string, bytes: number) {
+  sizes.set(url, bytes)
+  let used = 0
+  for (const n of sizes.values()) used += n
+  for (const [src, size] of sizes) {
+    if (used <= MAX_BLOB_BYTES) break
+    for (const cache of [imageLoadCache, imageLoadCacheById]) {
+      for (const [key, item] of cache) if (item.displaySrc === src) cache.delete(key)
+    }
+    used -= size
+    sizes.delete(src)
+    releaseUnreferencedObjectUrl({ displaySrc: src, ownsObjectUrl: true })
+  }
+}
 const displayedObjectUrls = new Map<string, number>()
 
 export function retainLoadedImageObjectUrl(src: string) {
@@ -26,6 +42,7 @@ export function clearLoadedImageCache() {
     .filter((entry) => entry.ownsObjectUrl).map((entry) => entry.displaySrc).concat([...displayedObjectUrls.keys()]))
   imageLoadCache.clear()
   imageLoadCacheById.clear()
+  sizes.clear()
   displayedObjectUrls.clear()
   for (const url of urls) URL.revokeObjectURL(url)
 }
@@ -35,10 +52,16 @@ function releaseUnreferencedObjectUrl(entry: ImageLoadCacheEntry | undefined) {
   // A URL may be shared by its source URL and image ID, including two viewers.
   if ([...imageLoadCache.values(), ...imageLoadCacheById.values()]
     .some((current) => current.displaySrc === entry.displaySrc)) return
+  sizes.delete(entry.displaySrc)
   URL.revokeObjectURL(entry.displaySrc)
 }
 
-function touchCacheEntry<T>(cache: Map<string, T>, key: string, entry: T) {
+function touchCacheEntry(cache: Map<string, ImageLoadCacheEntry>, key: string, entry: ImageLoadCacheEntry) {
+  const bytes = sizes.get(entry.displaySrc)
+  if (bytes !== undefined) {
+    sizes.delete(entry.displaySrc)
+    sizes.set(entry.displaySrc, bytes)
+  }
   cache.delete(key)
   cache.set(key, entry)
 }

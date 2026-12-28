@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { normalizeDevProxyConfig } from './src/lib/devProxy.ts'
@@ -25,7 +26,7 @@ export default defineConfig(({ command }) => {
 
   return {
     root,
-    plugins: [react(), {
+    plugins: [react(), tailwindcss(), {
       name: 'pictelier-agent-guide',
       transformIndexHtml: command === 'serve' ? () => [{
         tag: 'link',

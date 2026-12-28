@@ -1,10 +1,16 @@
 # Pictelier：AI 脚本使用指南
 
-本文介绍 AI 如何通过 Playwright 操作绘坊网页，并在同一登录会话中查询任务、下载服务器上的生成图片。示例按 Pictelier 0.3.66.25 编写，只使用用户提供的**使用码**。
+本文介绍 AI 如何通过 Playwright 操作绘坊网页，并在同一登录会话中查询任务、下载服务器上的生成图片。示例按 Pictelier 0.3.66.26 编写，只使用用户提供的**使用码**。
 
 - **浏览已有任务**，直接运行下文的 `browse.mjs`。默认不会提交任务。
 - **生成一张图片并下载**，按顺序把“提交一次图片任务”“查询完成状态”“下载原图”的代码放进同一脚本的注释位置。
 - **恢复下载**，只插入查询和下载片段，并从 `PICTELIER_TASK_ID` 读取已有任务 ID。不要再次运行提交片段。
+
+## 防重复提交与恢复
+
+连接断开后先查任务，不能把断线当作上游失败。若使用同源表单 API，可为每次有意提交生成独立的 `Idempotency-Key`（8–128 个字母、数字、下划线、点、冒号或连字符）。仅在重试同一内容时复用同一标识，HTTP 200 表示复用，201 表示新建，409 表示冲突。暂停接单时不要循环提交。删除任务后原收据不再保留。
+
+`currentStep=partial` 表示只完成一部分。读取 `settlement.saved/requested/refund/pending` 核对数量；保留成功文件，费用未知或任务中断时先咨询用户。不要自动重发、自动补图或将部分成功作为失败清除。
 
 ## 获取本站指南
 
@@ -159,10 +165,12 @@ try {
 | 服务商类型 | `apiMode` | 脚本注意事项 |
 | --- | --- | --- |
 | OpenAI 兼容接口 | `images`、`responses`、`completions` | Completions 对应 `/v1/chat/completions`。文生图和参考图编辑都会传递 `size`，包括 `auto`。 |
-| xAI | `images`、`videos` | 图片节点结合 `grokApiCompat` 判断。若已启用单图补空白图，交给后端处理，脚本只上传用户指定的参考图。 |
+| xAI | `images`、`videos` | 图片节点结合 `grokApiCompat` 判断。 |
 | 谷歌 / Google | `gemini` | 支持文生图、单图和多图编辑，尺寸档位见下表。 |
 | 字节跳动 / BytePlus | `ark_images` | Seedream 最多 10 张参考图，受节点上限约束。5.0 Pro 可在扩展参数选择标准或快速生成。 |
 | 其他协议 | `venice_images`、`wavespeed`、`kie` | 分别核对文生图、单图编辑和多图编辑能力，不能仅按参考图上限判断。 |
+
+“单参考图时附加空白图”在新建或切换到 xAI Images 时默认开启，OpenAI 兼容 Images / Responses / Completions、Gemini、火山方舟／BytePlus Seedream 默认关闭。已保存的开关优先。为兼容旧版仍使用 `grokAddBlankReferenceForSingleImage` 字段。由服务端按任务创建时的开关处理，脚本只上传真实参考图，不要自行补图；视频不适用。
 
 Gemini 和 Seedream 不接受独立遮罩、标注层。若用户需要，可先在参考图上画出标记，再通过提示词说明。网页上传本地文件后，由节点配置决定使用 Base64 或公网 URL。启用公网参考图时，上游必须能访问站点生成的临时链接。不要将外部网址字符串当作 `input` 文件，也不要把临时链接写入日志。
 

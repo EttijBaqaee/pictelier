@@ -9,6 +9,15 @@ function isDirectImageSource(value: string) {
   return value.startsWith('data:') || value.startsWith('blob:')
 }
 
+export function isLocalAnnouncementImage(value: string) {
+  if (!value) return false
+  if (/^data:image\/(png|jpeg|gif|webp|avif);base64,/i.test(value)) return true
+  try {
+    const url = new URL(value, document.baseURI)
+    return ['http:', 'https:', 'blob:'].includes(url.protocol) && url.origin === location.origin
+  } catch { return false }
+}
+
 function rememberResolvedSource(originalUrl: string, resolvedUrl: string) {
   resolvedImageSrcCache.set(originalUrl, resolvedUrl)
   if (resolvedUrl.startsWith('blob:')) {
@@ -29,7 +38,7 @@ async function warmImageElement(url: string) {
 
 export async function getAnnouncementImageSource(url: string) {
   const normalizedUrl = url.trim()
-  if (!normalizedUrl) return ''
+  if (!isLocalAnnouncementImage(normalizedUrl)) return ''
   const cached = resolvedImageSrcCache.get(normalizedUrl)
   if (cached) return cached
   const loading = loadingImageSrcCache.get(normalizedUrl)
@@ -41,7 +50,7 @@ export async function getAnnouncementImageSource(url: string) {
     }
 
     try {
-      const response = await fetch(normalizedUrl, { cache: 'force-cache' })
+      const response = await fetch(normalizedUrl, { cache: 'force-cache', mode: 'same-origin', redirect: 'error' })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const blob = await response.blob()
       const objectUrl = URL.createObjectURL(blob)
@@ -69,7 +78,7 @@ export function preloadAnnouncementImages(urls: string[]) {
 }
 
 export function useAnnouncementImageSources(urls: string[]) {
-  const normalizedUrls = urls.map((item) => item.trim()).filter(Boolean)
+  const normalizedUrls = urls.map((item) => item.trim()).filter(isLocalAnnouncementImage)
   const [sources, setSources] = useState<Record<string, string>>(() =>
     Object.fromEntries(normalizedUrls.map((url) => [url, resolvedImageSrcCache.get(url) ?? url])),
   )

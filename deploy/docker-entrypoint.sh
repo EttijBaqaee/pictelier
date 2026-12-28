@@ -47,7 +47,9 @@ node --input-type=commonjs -e '
     fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
     for (const name of ["app.db", "app.db-wal", "app.db-shm"]) {
       const file = path.join(dir, name);
-      if (fs.existsSync(file)) fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK);
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw Object.assign(new Error(), { code: "NOT_REGULAR_FILE" });
+      if (stat) fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK);
     }
     probe = fs.mkdtempSync(path.join(dir, ".pictelier-write-check-"));
     fs.writeFileSync(path.join(probe, "check"), "");
@@ -57,6 +59,10 @@ node --input-type=commonjs -e '
   } finally {
     if (probe) fs.rmSync(probe, { recursive: true, force: true });
   }
-' || exit 1
+' || {
+  # Only the standard non-root server may start its read-only error listener.
+  [ "$#" = 2 ] && [ "$1" = node ] && [ "$2" = /app/server/dist/index.js ] || exit 1
+  export PICTELIER_DATA_PREFLIGHT_FAILED=1
+}
 
 exec "$@"

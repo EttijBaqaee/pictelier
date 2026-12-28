@@ -1,4 +1,11 @@
-FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS web-build
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS node-tools
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils libstdc++6 libatomic1 \
+  && rm -rf /var/lib/apt/lists/*
+COPY deploy/install-build-node.sh /tmp/install-build-node.sh
+RUN sh /tmp/install-build-node.sh
+ENV npm_config_audit=false npm_config_fund=false
+
+FROM node-tools AS web-build
 
 WORKDIR /app
 ENV VITE_DEFAULT_API_URL=__VITE_DEFAULT_API_URL_PLACEHOLDER__
@@ -10,7 +17,7 @@ COPY . .
 RUN npm run build:web
 
 
-FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS server-deps-base
+FROM node-tools AS server-deps-base
 
 # Native SQLite dependencies can compile locally if prebuilt downloads fail.
 RUN apt-get update \
@@ -48,16 +55,12 @@ RUN apt-get update \
   && groupadd --gid 1000 node \
   && useradd --uid 1000 --gid node --shell /bin/sh --create-home node
 
-FROM runtime-base AS runtime-library-index
-RUN find /usr/lib -type f -exec sha256sum {} + > /tmp/runtime-libraries.sha256
-
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS media-runtime
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg \
+  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils gcc make libc6-dev pkg-config libdav1d-dev \
   && rm -rf /var/lib/apt/lists/*
-COPY deploy/collect-ffmpeg-runtime.sh /tmp/collect-ffmpeg-runtime.sh
-COPY --from=runtime-library-index /tmp/runtime-libraries.sha256 /tmp/runtime-libraries.sha256
-RUN sh /tmp/collect-ffmpeg-runtime.sh /opt/ffmpeg /tmp/runtime-libraries.sha256
+COPY deploy/build-poster-runtime.sh /tmp/build-poster-runtime.sh
+RUN sh /tmp/build-poster-runtime.sh
 
 
 FROM runtime-base AS production
@@ -82,7 +85,7 @@ COPY --from=server-build /app/server/dist /app/server/dist
 COPY --from=server-build /app/server/package.json /app/server/package.json
 COPY --from=web-build /app/dist /app/dist
 COPY LICENSE NOTICE /app/
-LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.25" org.opencontainers.image.licenses="AGPL-3.0-only"
+LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.26" org.opencontainers.image.licenses="AGPL-3.0-only"
 
 RUN mkdir -p /app/data && chown node:node /app/data \
   && node -e "new(require('/app/server/node_modules/better-sqlite3'))(':memory:').exec('SELECT 1'); require('/app/server/node_modules/sharp')" \
@@ -95,4 +98,3 @@ EXPOSE 8787
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "/app/server/dist/index.js"]
-

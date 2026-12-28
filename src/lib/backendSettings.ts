@@ -148,11 +148,16 @@ export interface BackendProviderOption {
 export interface BackendDistributionSettings {
   enabled: boolean
   maxConcurrentTasks: number
+  maxRequestsPerTask?: number
+  maxRequestsPerProvider?: number
+  providerRequestLimits?: Record<string, number>
 }
 
 export interface BackendManagementOperationLog {
   id: string
   operation:
+    | 'storage'
+    | 'drain'
     | 'backup_export'
     | 'backup_import'
     | 'remote_reset_usage_code'

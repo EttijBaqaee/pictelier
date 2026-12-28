@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.25
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.26
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
@@ -13,11 +13,30 @@
 
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-25) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-26) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
 - **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
+
+<a id="release-0-3-66-26"></a>
+
+## 0.3.66.26 更新说明
+
+- **恢复与结算**：重启时视频优先校验已保存文件、补封面，或用原任务 ID 查询。已提交但没有可核对 ID 的视频不会再次发单。多图按成功落盘数结算，明确失败的差额退回，结果不明的请求标为待核对。详情可把缺少的数量回填到输入框；请核对计费、使用码和节点再提交。清除失败任务跳过有原图或视频的记录。
+- **并发与图库**：分发设置保留全局任务数，增加单任务并发（默认 2）和共享节点并发（默认 4，可单独覆盖）。节点上限按配置 ID 区分，异步轮询也占用名额。首次文字检索按批构建临时索引，后续仅更新变化记录。非首页新任务显示提示，不插入当前页。
+- **传输与提交**：流式接收附件、保存视频；大分包交给浏览器下载，图片对象缓存增加 64 MiB 预算。提交支持 `Idempotency-Key`，同一所有者用同一标识重试相同内容时返回原任务；不同内容返回 409。收据随任务删除，旧客户端不传标识仍可使用。
+- **维护与存储**：局域网管理员在“数据管理”中暂停接单，等待上传、队列、生成、下载和维护作业完成后再升级。暂停跨重启保留，升级后手动恢复。可以查看磁盘、分项及各码用量；先预览再确认清理无关联文件、过期的管理员整包备份、日期前指定所有者的非收藏记录，或补缩略图。每批最多 200 项，预览有效 5 分钟，确认时复查；不自动删除。共享文件按引用计逻辑大小，实际释放取决于硬链接和文件系统。
+- **从 0.3.66.25 升级**：旧版尚无暂停开关，请先停止新提交、等队列清空，备份整个数据目录和原环境配置。沿用原 `APP_SECRET`、挂载、端口及路径，只替换镜像版本，启动自动迁移。离线包采用本地标签 `pictelier:0.3.66.26` 和 `pull_policy: never`。先核对健康、历史、额度、收藏和媒体，再开放访问。回退请配套恢复升级前快照，切勿双实例共写同一目录。
+- **单参考图时附加空白图**：在 API 配置中按节点设置。新建或切换到 xAI Images 时默认开启；OpenAI 兼容 Images、Responses、Chat Completions，Gemini 和火山方舟／BytePlus Seedream 默认关闭。已保存的开关状态和已排队任务的快照继续有效。仅一张参考图时在请求末尾补一张 64×64 纯白 PNG，不写入图库、不改变出图张数，遮罩仍对应第一张原图。在支持的公网参考图模式下使用本站临时签名 URL。请先确认模型接受多图。
+- **计费与重试**：手动回填只包含明确失败或未发出的张数，不计待核对项，不会自动提交。Kie 创建请求断连不自动重发；已有上游 ID 仍可取回原结果。大于 24 MiB 或大小未知的视频直接播放，不额外整包缓存。
+- **启动诊断**：临时 503 页可刷新，显示数据库、WAL/SHM、目录和可见 `.env` 的状态、文件大小、读写权限、修改时间及磁盘空间，不显示密钥或文件内容。容器环境变量不要求存在 `.env`。镜像入口拒绝不安全的挂载时请查容器日志。
+- **依赖与联网**：镜像使用 Node.js 26.15.1、Fastify 5、Vite 8、TypeScript 7 和 Tailwind CSS 4；构建工具不进入运行层。字体、图标、脚本和样式随镜像提供，站外公告图片改为手动打开。保留服务端 GitHub 版本检查和管理员配置的业务请求，不会在启动时安装依赖。源码构建仍需软件源或相应缓存。
+- **运行镜像**：用经签名核验、固定摘要的 FFmpeg 9.1 构建专用解码组件，支持常见 MP4/WebM 和 H.264、HEVC、VP9、AV1 等。它不是通用转码器；少见封装可能无法提取封面，但不会丢弃已保存视频。构建参数、许可及对应源码地址保存在 `/opt/ffmpeg/share/licenses`。
+- **复核**：构建服务端后运行 `npm run check:references` 和 `npm run check:startup`。两项测试均使用临时目录和回环地址，不需要真实模型密钥。
+
+<details>
+<summary>历史版本更新说明（0.3.66.15–0.3.66.25）</summary>
 
 <a id="release-0-3-66-25"></a>
 
@@ -29,9 +48,6 @@
 - **使用码与额度**。恢复旧版使用码的共享总额度，统一图片和视频的余额显示与扣减。修复同时登录多个使用码时，失败任务列表和清理范围不完整的问题。
 - **节点授权**。修复“全部可用”后单独切换节点的选中状态。“全部可用”仅覆盖现有节点，后续新增节点默认未授权、额度为 0。
 - **访问与隐私**。忽略格式异常的 Cookie，避免影响页面访问。仅管理员可在任务信息中查看供应商接口地址。
-
-<details>
-<summary>历史版本更新说明（0.3.66.15–0.3.66.24）</summary>
 
 <a id="release-0-3-66-24"></a>
 
@@ -179,12 +195,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.25
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.26
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.25`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.26`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -197,12 +213,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.25 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.26 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.25 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.25) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.26 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.26) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 生产镜像使用干净的 Debian 运行层，仅携带 Node 运行程序、生产依赖与当前构建产物，不叠加旧版本补丁；构建工具、npm、Yarn 和 SQLite 编译中间文件不会进入最终镜像。FFmpeg 保留视频封面提取所需的软件编解码库，不携带桌面 GPU 驱动；数据目录权限初始化功能保留。
 
@@ -225,7 +241,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.25
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.26
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -435,7 +451,7 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.25`。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.26`。
 4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。六项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
@@ -445,7 +461,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.25
+image: pictelier:0.3.66.26
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -482,7 +498,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.25`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.26`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
@@ -833,16 +849,16 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.25-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.26-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
-docker load -i pictelier-0.3.66.25-amd64.tar.gz
+docker load -i pictelier-0.3.66.26-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.25
+image: pictelier:0.3.66.26
 pull_policy: never
 ```
 

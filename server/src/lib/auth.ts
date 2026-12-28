@@ -257,6 +257,7 @@ export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) 
     cacheIdentity: auth ? hashSecret(JSON.stringify(['browser-cache-v1', auth.sessionId, auth.role, [...auth.usageCodeIds].sort()]), app.config.appSecret) : null,
     role: auth?.role ?? null,
     distributionEnabled: distribution.enabled,
+    submissionsPaused: Boolean(auth && app.db.getAppSetting<boolean>('pause_submissions')),
     adminConfigured: Boolean(app.config.adminPassword),
     maintenance,
     user: serializeAggregatedUser(usageCodes),

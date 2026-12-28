@@ -274,6 +274,9 @@ export interface AuthSessionUsageCodeRecord extends UsageCodeRecord {
 export interface DistributionSettings {
   enabled: boolean
   maxConcurrentTasks: number
+  maxRequestsPerTask: number
+  maxRequestsPerProvider: number
+  providerRequestLimits: Record<string, number>
 }
 
 function parseAllowedProviderProfileIds(value: string | null | undefined) {
@@ -989,6 +992,13 @@ export class AppDatabase {
     }
 
     this.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS task_submissions (
+        owner TEXT NOT NULL, submission_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        PRIMARY KEY (owner, submission_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_submissions_task ON task_submissions(task_id);
+      CREATE INDEX IF NOT EXISTS idx_tasks_archive_page ON tasks(is_archived, created_at DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_tasks_created_at
       ON tasks(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_tasks_owner_kind_created_at
@@ -1451,7 +1461,11 @@ export class AppDatabase {
         updatedAt: now,
       })
       const blankReferenceSettings = this.getGrokBlankReferenceSettings()
-      if (input.grokAddBlankReferenceForSingleImage ?? Boolean(current?.grokAddBlankReferenceForSingleImage)) {
+      // .25 stored only true entries. A missing entry on an existing xAI node
+      // can therefore mean an explicit opt-out, not a request for the default.
+      const sameChannel = current && current.apiMode === input.apiMode && Boolean(current.grokApiCompat) === Boolean(input.grokApiCompat)
+      const defaultBlank = sameChannel ? Boolean(current.grokAddBlankReferenceForSingleImage) : input.apiMode === 'images' && input.grokApiCompat === true
+      if (input.grokAddBlankReferenceForSingleImage ?? defaultBlank) {
         blankReferenceSettings[input.id] = true
       } else {
         delete blankReferenceSettings[input.id]
@@ -1532,11 +1546,16 @@ export class AppDatabase {
     return {
       enabled: Boolean(stored?.enabled),
       maxConcurrentTasks: Math.max(1, Math.floor(Number(stored?.maxConcurrentTasks) || 2)),
+      maxRequestsPerTask: Math.min(16, Math.max(1, Math.floor(Number(stored?.maxRequestsPerTask) || 2))),
+      maxRequestsPerProvider: Math.min(50, Math.max(1, Math.floor(Number(stored?.maxRequestsPerProvider) || 4))),
+      providerRequestLimits: Object.fromEntries(Object.entries(stored?.providerRequestLimits ?? {})
+        .filter(([, n]) => Number.isInteger(n) && n >= 1 && n <= 50)),
     }
   }
 
   setDistributionSettings(value: DistributionSettings) {
     this.setAppSetting('distribution', {
+      ...value,
       enabled: Boolean(value.enabled),
       maxConcurrentTasks: Math.max(1, Math.floor(Number(value.maxConcurrentTasks) || 2)),
     })
@@ -2376,7 +2395,7 @@ ${selectUsageCodeFields()}
       `).get(input.taskId) as { existsFlag: number } | undefined
       if (already) return 0
 
-      const credits = Math.max(0, Number(refund.credits) || input.credits || 0)
+      const credits = Math.max(0, Math.min(refund.credits, input.credits))
       if (credits <= 0) return 0
       const providerProfileId = refund.providerProfileId || input.providerProfileId
       const code = this.getUsageCode(input.usageCodeId)
@@ -2402,7 +2421,10 @@ ${selectUsageCodeFields()}
         now,
         input.usageCodeId,
       )
-      this.sqlite.prepare('DELETE FROM usage_quota_events WHERE id = ?').run(refund.id)
+      if (credits < refund.credits) {
+        this.sqlite.prepare(`UPDATE usage_quota_events SET credits = credits - ?, reason = 'partial_failure' WHERE id = ?`)
+          .run(credits, refund.id)
+      } else this.sqlite.prepare('DELETE FROM usage_quota_events WHERE id = ?').run(refund.id)
       this.sqlite.prepare(`
         INSERT INTO usage_quota_events (
           usage_code_id,
@@ -2616,7 +2638,7 @@ ${selectUsageCodeFields()}
     }
     // Restart interruption does not establish whether the upstream charged.
     // Keep this guard here so single and bulk deletion cannot refund it either.
-    if (task.currentStep === 'interrupted') return false
+    if (task.currentStep === 'interrupted' || task.currentStep === 'partial') return false
     if (task.taskType === 'video') {
       return this.refundVideoCreditsForTask({
         usageCodeId: task.ownerUsageCodeId,
@@ -2931,7 +2953,7 @@ ${selectUsageCodeFields()}
       .all(limit) as TaskRecord[]
   }
 
-  private buildTaskListWhereClause(input: Omit<TaskListQueryInput, 'limit' | 'offset'>) {
+  buildTaskListWhereClause(input: Omit<TaskListQueryInput, 'limit' | 'offset'>) {
     const where: string[] = []
     const params: Array<string | number> = []
 
@@ -3019,7 +3041,7 @@ ${selectUsageCodeFields()}
         FROM tasks
         LEFT JOIN usage_codes ON usage_codes.id = tasks.owner_usage_code_id
         ${whereSql}
-        ORDER BY tasks.created_at DESC
+        ORDER BY tasks.created_at DESC, tasks.id DESC
         LIMIT ? OFFSET ?
       `)
       .all(...params, input.limit, input.offset) as TaskRecord[]
@@ -4411,17 +4433,21 @@ ${selectUsageCodeFields()}
     const where = ["status = 'failed'"]
     const params: string[] = []
     if (input.ownerUsageCodeIds) {
-      if (input.ownerUsageCodeIds.length === 0) return []
+      if (input.ownerUsageCodeIds.length === 0) return { taskIds: [] as string[], protectedCount: 0 }
       where.push(`owner_kind = 'usage_code' AND owner_usage_code_id IN (${input.ownerUsageCodeIds.map(() => '?').join(', ')})`)
       params.push(...input.ownerUsageCodeIds)
     }
     if (!input.includeUsageCodeTasksForAdmin) where.push("owner_kind <> 'usage_code'")
-    return (this.sqlite.prepare(`SELECT id FROM tasks WHERE ${where.join(' AND ')} ORDER BY created_at, id`)
-      .all(...params) as Array<{ id: string }>).map((task) => task.id)
+    const rows = this.sqlite.prepare(`SELECT id, EXISTS (SELECT 1 FROM task_images i WHERE i.task_id = tasks.id
+      AND i.kind IN ('output','video_output')) AS hasWorks FROM tasks WHERE ${where.join(' AND ')} ORDER BY created_at, id`)
+      .all(...params) as Array<{ id: string; hasWorks: number }>
+    const taskIds = rows.filter(row => !row.hasWorks).map(row => row.id)
+    return { taskIds, protectedCount: rows.length - taskIds.length }
   }
 
   deleteFailedTask(id: string) {
     // Keep the status guard in the mutation itself, including after a preview.
-    return this.sqlite.prepare(`DELETE FROM tasks WHERE id = ? AND status = 'failed'`).run(id).changes > 0
+    return this.sqlite.prepare(`DELETE FROM tasks WHERE id = ? AND status = 'failed'
+      AND NOT EXISTS (SELECT 1 FROM task_images WHERE task_id = tasks.id AND kind IN ('output','video_output'))`).run(id).changes > 0
   }
 }

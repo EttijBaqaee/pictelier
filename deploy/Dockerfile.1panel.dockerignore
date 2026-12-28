@@ -20,3 +20,9 @@ vitest.config.*
 docs
 work
 outputs
+server/data
+**/.env*
+**/*.tar.gz
+**/*.db*
+**/*.tsbuildinfo
+scripts/regression

@@ -1,4 +1,5 @@
 import { appFetch } from './appUrl'
+import { hashDataUrl } from './db'
 import type { TaskParams, TaskRecord, VideoTaskParams } from '../types'
 import type { AuthStatus } from './backendAuth'
 import { dataUrlToBlob, imageDataUrlToPngBlob, maskDataUrlToPngBlob } from './canvasImage'
@@ -32,6 +33,7 @@ export interface BackendTaskListResult {
 }
 
 export async function fetchBackendTaskPage(input: {
+  signal?: AbortSignal
   page: number
   pageSize: number
   query?: string
@@ -57,7 +59,7 @@ export async function fetchBackendTaskPage(input: {
   if (input.favorite) params.set('favorite', '1')
   if (input.archived) params.set('archived', '1')
   if (input.showUsageCodeTasksForAdmin) params.set('showUsageCodeTasksForAdmin', '1')
-  const response = await appFetch(`/api/tasks?${params.toString()}`, { cache: 'no-store' })
+  const response = await appFetch(`/api/tasks?${params.toString()}`, { cache: 'no-store', signal: input.signal })
   return readResponseJson<BackendTaskListResult>(response)
 }
 
@@ -74,10 +76,10 @@ export async function deleteBackendTask(taskId: string): Promise<void> {
   await readResponseJson<{ ok: true }>(response)
 }
 
-export async function fetchFailedBackendTaskIds(showUsageCodeTasksForAdmin: boolean): Promise<string[]> {
+export async function fetchFailedBackendTaskIds(showUsageCodeTasksForAdmin: boolean) {
   const params = showUsageCodeTasksForAdmin ? '?showUsageCodeTasksForAdmin=1' : ''
   const response = await appFetch(`/api/tasks/failed${params}`, { cache: 'no-store' })
-  return (await readResponseJson<{ taskIds: string[] }>(response)).taskIds
+  return readResponseJson<{ taskIds: string[]; protectedCount?: number }>(response)
 }
 
 export async function startFailedBackendCleanup(): Promise<string> {
@@ -152,9 +154,27 @@ export async function createBackendTask(input: {
     formData.append(input.params.annotation_mode === 'markup' ? 'markup' : 'mask', maskBlob, input.params.annotation_mode === 'markup' ? 'markup.png' : 'mask.png')
   }
 
-  const response = await appFetch('/api/tasks', {
-    method: 'POST',
-    body: formData,
-  })
-  return readResponseJson<{ task: TaskRecord; auth?: AuthStatus }>(response)
+  // Persist only random identifiers and a digest, not drafts, images or credentials.
+  // An ambiguous response keeps the key for a deliberate retry, including a reload.
+  const { inputImageDataUrls, maskDataUrl, ...fields } = input
+  const hashes: string[] = []
+  for (const data of inputImageDataUrls) hashes.push(await hashDataUrl(data))
+  const digest = await hashDataUrl(JSON.stringify([fields, hashes, maskDataUrl && await hashDataUrl(maskDataUrl)]))
+  const storageKey = `pictelier:pending:${location.pathname}:${digest}`
+  let id = pending.get(storageKey)
+  try { id ??= sessionStorage.getItem(storageKey) ?? undefined } catch { /* private browser */ }
+  id ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+  pending.set(storageKey, id)
+  try { sessionStorage.setItem(storageKey, id) } catch { /* memory fallback */ }
+  const forget = () => {
+    pending.delete(storageKey)
+    try { sessionStorage.removeItem(storageKey) } catch { /* memory fallback */ }
+  }
+  const response = await appFetch('/api/tasks', { method: 'POST', body: formData, headers: { 'Idempotency-Key': id } })
+  if (response.status >= 400 && response.status < 500 && response.status !== 408) forget()
+  const result = await readResponseJson<{ task: TaskRecord; auth?: AuthStatus }>(response)
+  forget()
+  return result
 }
+
+const pending = new Map<string, string>()

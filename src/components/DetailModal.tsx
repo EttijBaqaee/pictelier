@@ -167,6 +167,7 @@ export default function DetailModal() {
       const remoteUrl = task.mediaUrlsById?.[videoId] || task.imageUrlsById?.[videoId]
       const expectedBytes = task.imageBytesById?.[videoId] ?? null
       if (remoteUrl) {
+        if (!expectedBytes || expectedBytes > 24 * 1024 * 1024) continue
         const delay = nextVideoSrcs[videoId] ? 0 : 800
         const timer = window.setTimeout(() => {
           void cacheTaskVideoForPlayback(videoId, remoteUrl, expectedBytes).then((url) => {
@@ -267,6 +268,7 @@ export default function DetailModal() {
   const hasOutputImages = !isVideoTask && outputLen > 0
   const hasOutputVideo = isVideoTask && Boolean(task.outputVideos?.length)
   const hasRenderedOutput = isVideoTask ? Boolean(currentOutputVideoSrc) || hasOutputVideo : hasOutputImages
+  const retryCount = task.settlement ? task.settlement.requested - task.settlement.saved - task.settlement.pending : 0
   const isTaskBlurred = (isVideoTask ? Boolean(currentOutputVideoSrc) : hasOutputImages) && (taskImageBlurOverrides[task.id] ?? blurLoadedImages)
   const runningStepText = task.serverStatus === 'queued'
     ? (task.queuePosition && task.queuePosition > 0 ? t("排队中，前方还有 {0} 个任务", task.queueAhead ?? Math.max(task.queuePosition - 1, 0)) : t("排队中"))
@@ -642,6 +644,15 @@ export default function DetailModal() {
 
         {/* 右侧：信息 */}
         <div className="detail-modal-info-panel flex w-full min-w-0 flex-col border-t border-gray-200/70 p-4 tiny-scrollbar dark:border-white/[0.08] max-md:flex-shrink-0 md:w-1/2 md:overflow-y-auto md:overscroll-contain md:border-t-0 md:p-5">
+          {task.settlement && <div className="mb-3 rounded-xl border border-amber-300/50 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">
+            <strong>{task.settlement.saved ? t('部分成功') : t('待核对')} · {task.settlement.saved}/{task.settlement.requested}</strong>
+            {task.ownerKind === 'usage_code' && <p className="mt-1 text-xs">{t('已退回 {0} 次额度', task.settlement.refund)}</p>}
+            {!!task.settlement.pending && <p className="mt-1 text-xs">{t('有 {0} 次上游结果待核对，补生成前请先确认计费。', task.settlement.pending)}</p>}
+            {retryCount > 0 && <button type="button" className="mt-2 font-medium underline underline-offset-4" onClick={() => {
+              void reuseConfig({ ...task, params: { ...task.params, n: retryCount } as typeof task.params })
+              setDetailTaskId(null)
+            }}>{t('仅补缺少的 {0} 张（回填后确认）', retryCount)}</button>}
+          </div>}
           <button
             onClick={() => setDetailTaskId(null)}
             className="absolute top-3 right-3 hidden p-1 rounded-full hover:bg-gray-100 dark:hover:bg-white/[0.06] transition text-gray-400 z-10 md:block"

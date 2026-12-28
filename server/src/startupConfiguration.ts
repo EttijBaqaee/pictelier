@@ -1,9 +1,10 @@
 import { createServer } from 'node:http'
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
+import { diagnosticsCss, startupDiagnostics } from './startupDiagnostics.js'
 
 export type StartupIssue = { en: string; zh: string }
-export type StartupPageOptions = { host: string; port: number; basePath: string; webDistDir: string }
+export type StartupPageOptions = { host: string; port: number; basePath: string; webDistDir: string; dataDir: string }
 export type StartupFailureKind = 'configuration' | 'database_open' | 'database_check' | 'database_init' | 'database_query' | 'secret_decrypt'
 
 const failureDetails = {
@@ -82,16 +83,18 @@ export async function pauseForStartupFailure(errors: StartupIssue[], options: St
   const prefix = `${options.basePath}/startup-assets/`
   let version = ''
   try { version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version } catch { /* Version is decorative. */ }
-  const page = Buffer.from(`<!doctype html>
+  const render = () => Buffer.from(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${escapeHtml(details.title.zh)} · Pictelier</title>
 ${assets.has('fonts.css') ? `<link rel="stylesheet" href="${prefix}fonts.css">` : ''}
 <style>
 :root{color-scheme:light;--bg:#fafafa;--card:#fff;--border:#e4e4e7;--text:#18181b;--muted:#71717a;--blue:#2563eb;--soft:#eff6ff;--warning:#fff7ed;--warning-border:#fed7aa;--warning-text:#9a3412;--danger:#dc2626;--danger-soft:#fef2f2}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#09090b;--card:#18181b;--border:#ffffff14;--text:#f4f4f5;--muted:#a1a1aa;--blue:#93c5fd;--soft:#3b82f61a;--warning:#f9731612;--warning-border:#fb923c33;--warning-text:#fdba74;--danger:#f87171;--danger-soft:#f871711a}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.65}main{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px 16px}.card{width:100%;max-width:560px;padding:24px;border:1px solid var(--border);border-radius:16px;background:var(--card);box-shadow:0 20px 25px -5px #0000001a}header{display:flex;align-items:center;gap:8px;font-size:18px;font-weight:600}header img{width:24px;height:24px}.mark{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--soft);color:var(--blue)}.status{display:inline-block;margin-top:20px;padding:3px 10px;border-radius:999px;background:var(--danger-soft);color:var(--danger);font-size:12px}h1{font-size:20px;line-height:1.4;margin:12px 0 4px}p{margin:0}small,.en{display:block;color:var(--muted);font-size:12px}ul{list-style:none;padding:0;margin:20px 0;display:grid;gap:8px}li{padding:10px 12px;border:1px solid var(--warning-border);border-radius:12px;background:var(--warning)}li strong{font-size:14px;font-weight:500;color:var(--warning-text)}.instructions{padding-top:16px;border-top:1px solid var(--border)}.instructions p+p{margin-top:12px}code{font-family:'Maple Mono',monospace;font-size:12px}.note{margin-top:16px;color:var(--danger);font-size:12px;font-weight:700}.note .en{color:inherit;font-weight:inherit}.version{color:var(--muted);font-size:12px;font-weight:500}@media(max-width:420px){.card{padding:20px}h1{font-size:18px}}
+${diagnosticsCss}
 </style></head><body><main><section class="card"><header>${assets.has('icon.svg') ? `<img src="${prefix}icon.svg" alt="">` : '<span class="mark" aria-hidden="true">P</span>'}<span>绘坊 · Pictelier</span></header>
-<span class="status">启动已暂停 · Startup paused</span><h1>${escapeHtml(details.title.zh)}</h1><p class="en" lang="en">${escapeHtml(details.title.en)}</p>
+<span class="status">启动已暂停 · Startup paused &nbsp; <code>${details.code}</code></span><h1>${escapeHtml(details.title.zh)}</h1><p class="en" lang="en">${escapeHtml(details.title.en)}</p>
 <ul>${errors.map((error) => `<li><strong>${escapeHtml(error.zh)}</strong><span class="en" lang="en">${escapeHtml(error.en)}</span></li>`).join('')}</ul>
+${startupDiagnostics(options.dataDir)}
 <div class="instructions"><p>${escapeHtml(details.instructions.zh)}<span class="en" lang="en">${escapeHtml(details.instructions.en)}</span></p><p>${escapeHtml(details.restart.zh)}<span class="en" lang="en">${escapeHtml(details.restart.en)}</span></p></div>
 <p class="note">已有实例请保留原 APP_SECRET；若必须更换，请先迁移加密数据。<span lang="en" class="en">Keep the existing APP_SECRET. Migrate encrypted data before changing it.</span></p></section>${version ? `<p class="version">v${escapeHtml(String(version))}</p>` : ''}</main></body></html>`)
   const json = Buffer.from(JSON.stringify({ code: details.code, message: `${details.title.zh}，应用暂停启动。${details.title.en} Application startup is paused.`, errors }))
@@ -106,7 +109,7 @@ ${assets.has('fonts.css') ? `<link rel="stylesheet" href="${prefix}fonts.css">` 
     const readOnly = request.method === 'GET' || request.method === 'HEAD'
     const asset = readOnly && pathname.startsWith(prefix) ? assets.get(pathname.slice(prefix.length)) : undefined
     const html = readOnly && pagePaths.has(pathname)
-    const body = asset?.bytes ?? (html ? page : json)
+    const body = asset?.bytes ?? (html ? render() : json)
     response.writeHead(asset ? 200 : 503, { 'Content-Type': asset?.type ?? (html ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8'), 'Content-Length': body.length })
     response.end(request.method === 'HEAD' ? undefined : body)
   })

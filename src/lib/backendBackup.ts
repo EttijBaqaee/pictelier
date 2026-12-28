@@ -1,5 +1,5 @@
 import { t } from './i18n'
-import { appFetch } from './appUrl'
+import { appFetch, appUrl } from './appUrl'
 import type { MaintenanceStatus } from './backendAuth'
 
 export interface UsageCodeMediaExportSummary {
@@ -108,6 +108,13 @@ export async function markUsageCodeMediaExportDownloadCompleted(fileName: string
   )
 }
 
+export function nativeExportDownload(fileName: string) {
+  const a = document.createElement('a')
+  a.href = appUrl(`/api/user/data/export-media/download/${encodeURIComponent(fileName)}`)
+  a.download = fileName
+  a.click()
+}
+
 export async function downloadUsageCodeMediaExportFile(
   fileName: string,
   options: {
@@ -115,6 +122,7 @@ export async function downloadUsageCodeMediaExportFile(
     signal?: AbortSignal
   } = {},
 ) {
+  if (!options.onProgress) return nativeExportDownload(fileName)
   const response = await appFetch(`/api/user/data/export-media/download/${encodeURIComponent(fileName)}`, {
     cache: 'no-store',
     credentials: 'include',
@@ -143,8 +151,12 @@ export async function downloadUsageCodeMediaExportFile(
     const { done, value } = await reader.read()
     if (done) break
     if (!value) continue
-    chunks.push(value.slice().buffer as ArrayBuffer)
     loadedBytes += value.byteLength
+    if (loadedBytes > 32 * 1024 * 1024) {
+      await reader.cancel()
+      throw new Error(t('下载不完整'))
+    }
+    chunks.push(value.slice().buffer as ArrayBuffer)
     options.onProgress?.({
       loadedBytes,
       totalBytes: expectedBytes,
@@ -156,6 +168,7 @@ export async function downloadUsageCodeMediaExportFile(
     totalBytes: expectedBytes,
   })
 
+  if (expectedBytes !== null && expectedBytes !== loadedBytes) throw new Error(t('下载不完整'))
   const blob = new Blob(chunks, {
     type: response.headers.get('content-type') ?? 'application/octet-stream',
   })

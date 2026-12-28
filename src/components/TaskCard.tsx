@@ -592,6 +592,9 @@ export default function TaskCard({
               />
             </svg>
           )}
+          {task.settlement && <span className="absolute bottom-1.5 left-1.5 rounded-md bg-amber-950/90 px-2 py-1 text-[11px] font-medium text-amber-100">
+            {task.settlement.saved ? t('部分成功') : t('待核对')} {task.settlement.saved}/{task.settlement.requested}
+          </span>}
           {/* 运行中显示耗时，完成后显示封面图比例 */}
           <div ref={taskIdPopoverRef} className="absolute top-1.5 left-1.5 flex items-center gap-1">
             {isVideoTask ? (

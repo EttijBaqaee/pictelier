@@ -614,6 +614,7 @@ export default function InputBar() {
   const canSubmit = Boolean(
     prompt.trim()
     && hasConfiguredProvider
+    && !authStatus?.submissionsPaused
     && !isSubmitting
     && !isSubmittingTask
     && !inputImagesPending

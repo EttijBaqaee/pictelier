@@ -1,4 +1,5 @@
 import { usageBalance } from '../lib/usageBalance.js'
+import { registerOperations } from './operations.js'
 import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCodeName.js'
 import { REFERENCE_IMAGE_MODES, normalizeReferenceImageMode } from '../lib/referenceImageMode.js'
 import { normalizeImageExtensions } from "../lib/imageCapabilities.js"
@@ -158,7 +159,7 @@ const providerProfileSchema = z.object({
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
   imageExtensions: imageExtensionsSchema,
   grokApiCompat: z.boolean().default(false),
-  grokAddBlankReferenceForSingleImage: z.boolean().default(false),
+  grokAddBlankReferenceForSingleImage: z.boolean().optional(),
   xaiImage2kEnabled: z.boolean().default(false),
   responseFormatB64Json: z.boolean().default(false),
   publicReferenceEnabled: z.boolean().optional(),
@@ -185,7 +186,7 @@ const runtimeSettingsSchemaBase = z.object({
   referenceImageMode: z.enum(REFERENCE_IMAGE_MODES).optional(),
   imageExtensions: imageExtensionsSchema,
   grokApiCompat: z.boolean().default(false),
-  grokAddBlankReferenceForSingleImage: z.boolean().default(false),
+  grokAddBlankReferenceForSingleImage: z.boolean().optional(),
   xaiImage2kEnabled: z.boolean().default(false),
   responseFormatB64Json: z.boolean().default(false),
   publicReferenceEnabled: z.boolean().optional(),
@@ -512,6 +513,9 @@ const resetRemoteDataSchema = z.object({
 const distributionSettingsSchema = z.object({
   enabled: z.boolean(),
   maxConcurrentTasks: z.coerce.number().int().positive().max(50).default(2),
+  maxRequestsPerTask: z.number().int().min(1).max(16).optional(),
+  maxRequestsPerProvider: z.number().int().min(1).max(50).optional(),
+  providerRequestLimits: z.record(z.string().min(1).max(128), z.number().int().min(1).max(50)).optional(),
 })
 
 const reminderTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '时间格式必须是 HH:mm')
@@ -3697,6 +3701,8 @@ async function restoreParsedBackupToServer(
 }
 
 export const settingsRoutes: FastifyPluginAsync = async (app) => {
+  registerOperations(app, requireLanForDataManagement, () => usageCodeMediaExportRunners.size > 0
+    || usageCodeMediaDownloadLocks.size > 0 || !!backupExportRunner || !!remoteResetRunner)
   app.get('/api/runtime-settings', async (request, reply) => {
     const auth = await requireAuth(app, request, reply)
     reply.header('Cache-Control', 'no-store')
@@ -4240,9 +4246,9 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     await requireAdmin(app, request, reply)
     const payload = distributionSettingsSchema.parse(request.body)
     const current = app.db.getDistributionSettings()
-    app.db.setDistributionSettings(payload)
-    app.taskWorker.setMaxConcurrentTasks(payload.maxConcurrentTasks)
+    app.db.setDistributionSettings({ ...current, ...payload })
     const next = app.db.getDistributionSettings()
+    app.taskWorker.configure(next)
     if (current.enabled !== next.enabled || current.maxConcurrentTasks !== next.maxConcurrentTasks) {
       for (const code of app.db.listUsageCodesWithStats()) {
         app.db.insertUsageCodeActivityLog({

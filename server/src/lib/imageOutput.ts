@@ -78,7 +78,7 @@ export function prepareImageOutput<T extends { buffer: Buffer; mimeType: string 
   return { ...image, mimeType, buffer: mimeType === 'image/svg+xml' ? sanitizeStaticSvg(image.buffer) : image.buffer }
 }
 
-export async function validateMarkup(overlay: Buffer, original: Buffer) {
+export async function validateMarkup(overlay: Buffer, original: Buffer | string) {
   if (detectImageMime(overlay, '') !== 'image/png' || overlay.length > 50 * 1024 * 1024) throw new Error('标注层必须为不超过 50 MB 的透明 PNG')
   const base = await sharp(original).metadata()
   const firstWidth = base.autoOrient?.width ?? base.width

@@ -65,6 +65,10 @@ export function buildKieUpstreamUsageJson(input: {
   const prev = parseUpstreamUsageJson(input.previousJson)
   const kieTaskId = input.kieTaskId?.trim() || prev.kieTaskId
   const next = kieTaskId === prev.kieTaskId ? { ...prev } : { kieTaskId }
+  try {
+    const dispatch = JSON.parse(input.previousJson ?? '{}')?.dispatch
+    if (dispatch) Object.assign(next, { dispatch })
+  } catch { /* Legacy usage records may not be JSON. */ }
   if (input.kieResultUrls && input.kieResultUrls.length > 0) next.kieResultUrls = input.kieResultUrls
   if (input.upstreamCompletedAt !== undefined) next.upstreamCompletedAt = input.upstreamCompletedAt
   return JSON.stringify(next)
@@ -152,7 +156,8 @@ async function persistRecoveredImages(input: {
       if (!saved) return false
 
       const thumbnailDir = path.join(input.thumbsDir, input.taskId)
-      const thumbnail = await writeOutputImageThumbnail(thumbnailDir, outputImageId, image)
+      const thumbnail = await writeOutputImageThumbnail(thumbnailDir, outputImageId, image).catch(() => null)
+      if (!thumbnail) return true // The committed original is repairable without resubmitting.
       return Boolean(input.db.addTaskImage({
         id: crypto.randomUUID(),
         taskId: input.taskId,
@@ -179,19 +184,18 @@ function rechargeCreditsIfRefunded(db: AppDatabase, task: TaskRecord, imageCount
   if (task.ownerKind !== 'usage_code' || !task.ownerUsageCodeId || !task.providerProfileId) {
     return 0
   }
-  const credits = Math.max(1, task.reservedImageCredits || imageCount || 1)
+  const credits = Math.min(task.reservedImageCredits, imageCount)
   const events = db.listUsageQuotaEventsForTask(task.id)
   const hasRefund = events.some((item) => item.eventType === 'refund')
   const hasRecoverCharge = events.some((item) => item.eventType === 'reserve' && item.reason === 'task_recover')
   if (!hasRefund || hasRecoverCharge) return 0
 
-  db.voidTaskRefundForRecover({
+  return db.voidTaskRefundForRecover({
     usageCodeId: task.ownerUsageCodeId,
     taskId: task.id,
     credits,
     providerProfileId: task.providerProfileId,
   })
-  return credits
 }
 
 export async function recoverOneKieFailedTask(input: {
@@ -208,7 +212,7 @@ export async function recoverOneKieFailedTask(input: {
 }): Promise<KieRecoverItemResult> {
   const taskId = input.task.id
   try {
-    if (input.db.listTaskImages(taskId).some((image) => image.kind === 'output')) {
+    if (input.db.getTask(taskId)?.status !== 'failed' || input.db.listTaskImages(taskId).some((image) => image.kind === 'output')) {
       return { taskId, status: 'skipped', message: '已有输出图，跳过' }
     }
 
@@ -278,8 +282,14 @@ export async function recoverOneKieFailedTask(input: {
       outputsDir: input.outputsDir,
       thumbsDir: input.thumbsDir,
       images,
+    }).catch(error => {
+      const committed = input.db.listTaskImages(taskId).filter(image => image.kind === 'output').length
+      if (!committed) throw error
+      return committed
     })
 
+    const requested = Math.max(1, Number(JSON.parse(input.task.paramsJson).n) || 1)
+    const step = imageCount < requested ? 'partial' : 'succeeded'
     let chargedCredits = 0
     let chargeNote = ''
     try {
@@ -302,24 +312,27 @@ export async function recoverOneKieFailedTask(input: {
       })
     }
 
+    const meta = JSON.parse(buildKieUpstreamUsageJson({ kieTaskId: upstreamTaskId || null, kieResultUrls: resultUrls,
+      previousJson: input.task.upstreamUsageJson }))
+    if (step === 'partial') {
+      const refund = input.db.listUsageQuotaEventsForTask(taskId).find(entry => entry.eventType === 'refund')?.credits ?? 0
+      meta.settlement = { requested, saved: imageCount, refund,
+        pending: Math.max(0, input.task.reservedImageCredits - imageCount - refund) }
+    }
     const updated = input.db.updateTaskProgress({
       id: taskId,
       status: 'succeeded',
       progressPercent: 100,
-      currentStep: 'succeeded',
+      currentStep: step,
       errorMessage: null,
       finishedAt: new Date().toISOString(),
       upstreamRequestId: upstreamTaskId || null,
-      upstreamUsageJson: buildKieUpstreamUsageJson({
-        kieTaskId: upstreamTaskId || null,
-        kieResultUrls: resultUrls,
-        previousJson: input.task.upstreamUsageJson,
-      }),
+      upstreamUsageJson: JSON.stringify(meta),
     })
     const doneEvent = input.db.appendTaskEvent({
       taskId,
       status: 'succeeded',
-      step: 'succeeded',
+      step,
       percent: 100,
       message: `恢复完成，共 ${imageCount} 张图片`,
     })
@@ -372,6 +385,7 @@ export async function recoverOneKieFailedTask(input: {
 
 export async function recoverKieNetworkFailedTasks(input: {
   db: AppDatabase
+  pool: import('./requestPool.js').RequestPool
   taskEvents?: TaskEventBus
   appSecret: string
   mediaDir: string
@@ -410,7 +424,7 @@ export async function recoverKieNetworkFailedTasks(input: {
     }
 
     const overrideId = input.upstreamTaskIdByLocalId?.[candidate.task.id]?.trim() || ''
-    const result = await recoverOneKieFailedTask({
+    const result = await input.pool.run(provider.id, () => recoverOneKieFailedTask({
       db: input.db,
       taskEvents: input.taskEvents,
       appSecret: input.appSecret,
@@ -421,7 +435,7 @@ export async function recoverKieNetworkFailedTasks(input: {
       provider,
       upstreamTaskId: overrideId || candidate.upstreamTaskId,
       resultUrls: candidate.resultUrls,
-    })
+    }))
     items.push(result)
   }
 

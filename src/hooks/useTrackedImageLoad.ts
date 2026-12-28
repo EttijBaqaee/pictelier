@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getPrivateCacheEpoch, isPrivateCacheEpoch } from '../lib/browserPrivacy'
 import {
   retainLoadedImageObjectUrl,
+  budgetImageUrl,
   releaseLoadedImageObjectUrl,
   getCachedLoadedImageById,
   getCachedLoadedImageSrc,
@@ -74,7 +75,7 @@ export function useTrackedImageLoad(
       retainLoadedImageObjectUrl(value)
     }
 
-    const finish = (nextDisplaySrc: string, ownsObjectUrl: boolean) => {
+    const finish = (nextDisplaySrc: string, ownsObjectUrl: boolean, bytes?: number) => {
       if (!isPrivateCacheEpoch(epoch)) {
         if (ownsObjectUrl) URL.revokeObjectURL(nextDisplaySrc)
         return
@@ -90,6 +91,7 @@ export function useTrackedImageLoad(
       holdObjectUrl(nextDisplaySrc, ownsObjectUrl)
       if (src) setCachedLoadedImageSrc(src, nextDisplaySrc, ownsObjectUrl)
       if (imageId) setCachedLoadedImageById(imageId, nextDisplaySrc, ownsObjectUrl)
+      if (ownsObjectUrl && bytes !== undefined) budgetImageUrl(nextDisplaySrc, bytes)
       setDisplaySrc(nextDisplaySrc)
       setProgress(createDoneProgress(expectedBytes))
     }
@@ -187,7 +189,7 @@ export function useTrackedImageLoad(
           URL.revokeObjectURL(objectUrl)
           return
         }
-        finish(objectUrl, true)
+        finish(objectUrl, true, blob.size)
       } catch {
         if (cancelled || abortController.signal.aborted) return
         try {

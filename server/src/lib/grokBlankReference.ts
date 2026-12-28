@@ -2,11 +2,10 @@ import sharp from 'sharp'
 
 let blankPng: Promise<Buffer> | undefined
 
-export function shouldAddGrokBlankReference(
+// Keep the .25 wire and backup keys, but share the decision across image protocols.
+export function shouldAddBlankReference(
   provider: {
     apiMode?: string
-    grokApiCompat?: number | boolean
-    codexCli?: number | boolean
     grokAddBlankReferenceForSingleImage?: number | boolean
   },
   taskType: 'image' | 'video',
@@ -14,13 +13,11 @@ export function shouldAddGrokBlankReference(
 ) {
   return taskType === 'image'
     && inputImageCount === 1
-    && provider.apiMode === 'images'
-    && Boolean(provider.grokApiCompat)
-    && !provider.codexCli
-    && Boolean(provider.grokAddBlankReferenceForSingleImage)
+    && ['images', 'responses', 'completions', 'gemini', 'ark_images'].includes(provider.apiMode ?? '')
+    && (provider.grokAddBlankReferenceForSingleImage === 1 || provider.grokAddBlankReferenceForSingleImage === true)
 }
 
-export function applyGrokBlankReferenceTaskSnapshot<T extends object>(
+export function applyBlankReferenceTaskSnapshot<T extends object>(
   provider: T,
   taskParams: { grok_add_blank_reference_for_single_image?: unknown },
 ) {
@@ -30,7 +27,13 @@ export function applyGrokBlankReferenceTaskSnapshot<T extends object>(
   }
 }
 
-export function getGrokBlankReferencePng() {
+export function getBlankReferencePng() {
   blankPng ??= sharp({ create: { width: 64, height: 64, channels: 3, background: '#ffffff' } }).png().toBuffer()
   return blankPng
+}
+
+export async function blankReferenceUrl(publicMode: boolean, publicUrl?: () => string) {
+  if (!publicMode) return `data:image/png;base64,${(await getBlankReferencePng()).toString('base64')}`
+  if (!publicUrl) throw new Error('公网空白参考图链接生成器不可用')
+  return publicUrl()
 }

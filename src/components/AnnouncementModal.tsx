@@ -2,7 +2,7 @@ import { t } from '../lib/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BackendReminderItem } from '../lib/backendSettings'
 import { renderTextWithLinks } from '../lib/linkify'
-import { preloadAnnouncementImages, useAnnouncementImageSources } from '../lib/announcementImageCache'
+import { isLocalAnnouncementImage, preloadAnnouncementImages, useAnnouncementImageSources } from '../lib/announcementImageCache'
 
 const MIN_SCALE = 1
 const MAX_SCALE = 10
@@ -24,11 +24,13 @@ export default function AnnouncementModal({
 }) {
   const [showImagePreview, setShowImagePreview] = useState(false)
   const [imageIndex, setImageIndex] = useState(0)
-  const imageDataUrls = announcement.imageDataUrls?.length
+  const allImages = announcement.imageDataUrls?.length
     ? announcement.imageDataUrls
     : announcement.imageDataUrl
       ? [announcement.imageDataUrl]
       : []
+  const imageDataUrls = allImages.filter(isLocalAnnouncementImage)
+  const external = allImages.filter(url => /^https?:\/\//i.test(url) && !isLocalAnnouncementImage(url))
   const resolvedImageSources = useAnnouncementImageSources(imageDataUrls)
   const showNav = imageDataUrls.length > 1
 
@@ -63,6 +65,9 @@ export default function AnnouncementModal({
           </button>
         </div>
         <div className="max-h-[75vh] overflow-y-auto px-5 py-4">
+          {external.map((url, index) => <a key={url} href={url} target="_blank" rel="noopener noreferrer nofollow" className="mb-2 block text-sm text-blue-600 underline dark:text-blue-400">
+            {t('打开外部配图 {0}（新窗口）', index + 1)}
+          </a>)}
           {imageDataUrls.length > 0 && (
             <div
               role="button"

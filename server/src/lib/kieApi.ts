@@ -296,14 +296,15 @@ async function createTask(provider: ProviderProfileRecord, apiKey: string, body:
     }),
     provider.timeoutSeconds,
     provider,
+    1, // Creation is billable. Retry polling/downloads, never an ambiguous POST.
   )
-  if (!response.ok) throw new Error(await readErrorMessage(response))
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${await readErrorMessage(response)}`)
   const payload = await response.json() as KieCreateResponse
   if (payload.code != null && payload.code !== 200) {
     throw new Error(payload.msg || payload.message || `Kie 提交失败 code=${payload.code}`)
   }
   const taskId = payload.data?.taskId
-  if (!taskId) throw new Error('Kie 未返回 taskId')
+  if (!taskId) throw new Error('Kie 未返回 taskId，提交状态未知')
   return taskId
 }
 
@@ -537,23 +538,6 @@ async function runSingleKie(
   return materializeKieOutputs(payload.provider, apiKey, taskId, result)
 }
 
-async function runSerialSingles(
-  total: number,
-  runner: () => Promise<GeneratedImageResult[]>,
-  options: ExecuteImageTaskOptions,
-) {
-  let completed = 0
-  const images: GeneratedImageResult[] = []
-  for (let index = 0; index < total; index += 1) {
-    const batch = await runner()
-    completed += 1
-    await options.onImagesReady?.(batch, { completed, total })
-    options.onImageComplete?.(completed, total)
-    images.push(...batch)
-  }
-  return images
-}
-
 /** 按上游 taskId 再查详情并下载结果图（用于本地下载失败后的恢复）。 */
 export async function recoverKieTaskOutputs(
   provider: ProviderProfileRecord,
@@ -591,10 +575,7 @@ export async function executeKieImageTask(
   apiKey: string,
   options: ExecuteImageTaskOptions = {},
 ) {
-  if (payload.params.n <= 1) {
-    return runSingleKie(payload, apiKey, options)
-  }
-  return runSerialSingles(payload.params.n, () => runSingleKie(payload, apiKey, options), options)
+  return runSingleKie(payload, apiKey, options)
 }
 
 export type KieBalanceResult = {

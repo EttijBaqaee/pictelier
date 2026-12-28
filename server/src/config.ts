@@ -22,6 +22,7 @@ if (credentialConfigurationErrors.length) {
   await pauseForStartupFailure(credentialConfigurationErrors, {
     host: process.env.HOST ?? '0.0.0.0',
     port: Number(process.env.PORT ?? 8787),
+    dataDir: path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data')),
     basePath: normalizeBasePath(process.env.APP_BASE_PATH ?? ''),
     webDistDir: path.resolve(process.env.WEB_DIST_DIR ?? path.join(process.cwd(), '..', 'dist')),
   })

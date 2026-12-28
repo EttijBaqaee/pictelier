@@ -1,7 +1,7 @@
 import { t, getLocaleTag } from '../lib/i18n'
 import { useEffect } from 'react'
 import type { BackendReminderItem } from '../lib/backendSettings'
-import { preloadAnnouncementImages, useAnnouncementImageSources } from '../lib/announcementImageCache'
+import { isLocalAnnouncementImage, preloadAnnouncementImages, useAnnouncementImageSources } from '../lib/announcementImageCache'
 import { renderTextWithLinks } from '../lib/linkify'
 
 function formatLocalDateTime(value: string) {
@@ -109,7 +109,7 @@ export default function AnnouncementListModal({
                         {getAnnouncementState(item)} · {formatLocalDateTime(item.startAt)}
                       </div>
                     </div>
-                    {item.imageDataUrls?.length ? (
+                    {item.imageDataUrls?.length && isLocalAnnouncementImage(item.imageDataUrls[0]) ? (
                       <div className="flex shrink-0 items-center gap-2">
                         <img
                           src={resolvedImageSources[item.imageDataUrls[0] ?? item.imageDataUrl ?? ''] ?? item.imageDataUrls[0] ?? item.imageDataUrl ?? ''}

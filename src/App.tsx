@@ -381,6 +381,7 @@ export default function App() {
     <>
       <Header onOpenAnnouncements={openAnnouncementList} />
       <main data-home-main className="safe-area-x safe-main-bottom max-w-7xl mx-auto">
+        {authStatus?.submissionsPaused && <div role="status" className="mx-3 my-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">{t('维护准备中：暂停接收新任务，已有任务继续运行，仍可浏览和下载。')}</div>}
         <SearchBar />
         <TaskGrid />
       </main>

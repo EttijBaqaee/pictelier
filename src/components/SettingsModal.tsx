@@ -1,5 +1,8 @@
 import { isUsageCodeNameTooLong, normalizeUsageCodeName } from '../lib/usageCodeName'
 import ImageExtensionSettings from './ImageExtensionSettings'
+import RequestLimits from './RequestLimits'
+import StorageTools from './StorageTools'
+import { isLocalAnnouncementImage } from '../lib/announcementImageCache'
 import { appUrl } from '../lib/appUrl'
 import AppearanceControls, { AppearancePreferences } from './AppearanceControls'
 import { t, getLocale, getLocaleTag } from '../lib/i18n'
@@ -59,6 +62,7 @@ import {
   importBackendBackup,
   importBackendBackupFromServer,
   markUsageCodeMediaExportDownloadCompleted,
+  nativeExportDownload,
   type AdminBackupImportCandidate,
   type UsageCodeMediaExportFile,
   type UsageCodeMediaExportSummary,
@@ -1601,7 +1605,7 @@ const hasUnreadEndedReminders = useMemo(
           referenceImageMode: runtimeSettings.referenceImageMode,
           imageExtensions: runtimeSettings.imageExtensions,
           grokApiCompat: runtimeSettings.grokApiCompat,
-          grokAddBlankReferenceForSingleImage: runtimeSettings.grokAddBlankReferenceForSingleImage ?? false,
+          grokAddBlankReferenceForSingleImage: runtimeSettings.grokAddBlankReferenceForSingleImage ?? (runtimeSettings.apiMode === 'images' && runtimeSettings.grokApiCompat),
           xaiImage2kEnabled: runtimeSettings.xaiImage2kEnabled,
           responseFormatB64Json: runtimeSettings.responseFormatB64Json,
           videoMaxResolution: runtimeSettings.videoMaxResolution ?? '480p',
@@ -1816,7 +1820,8 @@ const hasUnreadEndedReminders = useMemo(
       grokApiCompat: providerType === 'xai' || (providerType === 'other' && profileProviderType === 'other'
         && apiMode === 'venice_images' && profileDraft.grokApiCompat),
       ...(apiMode === 'gemini' && profileDraft.apiMode !== 'gemini' ? { publicReferenceEnabled: false } : {}),
-      ...(enteringXaiImageApi ? { xaiImage2kEnabled: true, grokAddBlankReferenceForSingleImage: true } : {}),
+      ...(enteringXaiImageApi ? { xaiImage2kEnabled: true } : {}),
+      ...(apiMode !== profileDraft.apiMode || providerType !== profileProviderType ? { grokAddBlankReferenceForSingleImage: enteringXaiImageApi } : {}),
       ...(apiMode === 'gemini' || apiMode === 'completions' ? { responseFormatB64Json: false } : {}),
       modelOptions: Array.from(new Set([
         ...(replaceInitialModel ? [] : savedModels),
@@ -2276,6 +2281,12 @@ const hasUnreadEndedReminders = useMemo(
       return
     }
 
+    const bytes = usageCodeExportFiles.find(file => file.fileName === fileName)?.bytes
+    if (!bytes || bytes > 32 * 1024 * 1024) {
+      nativeExportDownload(fileName)
+      useStore.getState().showToast(t('大文件已交给浏览器，请在下载列表查看进度。'), 'info')
+      return
+    }
     const controller = new AbortController()
     usageCodeDownloadAbortControllersRef.current[fileName] = controller
     usageCodeDownloadStopActionsRef.current[fileName] = null
@@ -3607,10 +3618,10 @@ const hasUnreadEndedReminders = useMemo(
                     onChange={(checked) => updateProfileDraft({ xaiImage2kEnabled: checked })}
                   />
                 )}
-                {profileProviderType === 'xai' && profileApiMode === 'images' && (
+                {['images', 'responses', 'completions', 'gemini', 'ark_images'].includes(profileApiMode) && (
                   <PreferenceRow
                     title={t("单参考图时附加空白图")}
-                    description={t("Grok 编辑请求只有一张参考图时，会自动补一张很小的 64×64 纯白 PNG，以多图格式提交。适用于直接上传和公网参考图，空白图不会加入图库。任务开始后切换开关不影响当前请求；比例是否生效取决于上游。")}
+                    description={t("xAI 图片默认开启，其他渠道默认关闭。只有一张参考图时，在上游请求末尾附加一张 64×64 纯白 PNG，不加入图库。请确认模型支持多图输入。修改仅对新任务生效。")}
                     checked={profileDraft.grokAddBlankReferenceForSingleImage === true}
                     onChange={(checked) => updateProfileDraft({ grokAddBlankReferenceForSingleImage: checked })}
                   />
@@ -3770,6 +3781,7 @@ const hasUnreadEndedReminders = useMemo(
                     className="w-full rounded-xl border border-gray-200/70 bg-white/70 px-3 py-2 text-sm outline-none dark:border-white/[0.08] dark:bg-white/[0.03]"
                   />
                 </label>
+                <RequestLimits settings={distribution} profiles={profiles} update={setDistribution} save={handleSaveConcurrency} />
               </div>
 
               <div className="space-y-4 rounded-2xl border border-gray-200/70 bg-gray-50/60 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
@@ -3886,7 +3898,7 @@ const hasUnreadEndedReminders = useMemo(
                               <div className="space-y-2">
                                 <span className="block text-xs text-gray-500 dark:text-gray-400">{t("事项配图")}</span>
                                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                                  {reminder.imageDataUrls.map((imageDataUrl, imageIndex) => (
+                                  {reminder.imageDataUrls.filter(isLocalAnnouncementImage).map((imageDataUrl, imageIndex) => (
                                     <img
                                       key={`${reminder.id}-readonly-image-${imageIndex}`}
                                       src={imageDataUrl}
@@ -4007,7 +4019,7 @@ const hasUnreadEndedReminders = useMemo(
                             placeholder={t("每行一个公开图片链接\nhttps://example.com/a.jpg\nhttps://example.com/b.png")}
                           />
                           <div className="text-[11px] text-gray-400 dark:text-gray-500">
-                            {t("支持粘贴多张公开图片链接。每行一个。最多保留 16 张。下方会直接预览。")}</div>
+                            {t('每行一个图片地址，最多 16 张。只预览本站图片；外站图片仅显示链接。')}</div>
                           {reminder.imageDataUrls?.length ? (
                             <div className="space-y-2">
                               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -4016,11 +4028,11 @@ const hasUnreadEndedReminders = useMemo(
                                     key={`${reminder.id}-editable-image-${imageIndex}`}
                                     className="relative overflow-hidden rounded-2xl border border-gray-200/70 bg-white/60 p-2 dark:border-white/[0.08] dark:bg-white/[0.03]"
                                   >
-                                    <img
+                                    {isLocalAnnouncementImage(imageDataUrl) ? <img
                                       src={imageDataUrl}
                                       alt={`${reminder.title || t("事项配图")} ${imageIndex + 1}`}
                                       className="max-h-32 w-full rounded-xl object-contain"
-                                    />
+                                    /> : <p className="break-all py-7 text-xs text-gray-500">{t('外部图片未加载')} · {imageIndex + 1}</p>}
                                     <button
                                       type="button"
                                       onClick={() => handleRemoveReminderImage(reminder.id, imageIndex)}
@@ -4670,6 +4682,7 @@ const hasUnreadEndedReminders = useMemo(
 
           {activeTab === 'data' && isAdmin && (
             <div className="space-y-3">
+              <StorageTools />
               {shouldShowMaintenanceCard && backupState && (
                 <div className="rounded-2xl border border-blue-200/70 bg-blue-50/70 p-4 dark:border-blue-400/20 dark:bg-blue-500/10">
                   <div className="flex items-center justify-between gap-3">

@@ -62,7 +62,6 @@ const thumbnailSubscribers = new Map<string, Set<(thumbnail: { dataUrl: string; 
 const thumbnailBackfillIds = new Set<string>()
 const thumbnailBackfillRunningIds = new Set<string>()
 const videoLoadPromises = new Map<string, Promise<string | undefined>>()
-const taskEventSources = new Map<string, EventSource>()
 let taskListEventSource: EventSource | null = null
 let taskStreamInitialized = false
 let taskRefreshLifecycleInitialized = false
@@ -72,6 +71,9 @@ let authRefreshTimer: number | null = null
 // 任务列表请求世代号，避免乱序响应覆盖新结果
 let taskListRequestSeq = 0
 let taskListInFlightSeq: number | null = null
+let taskListController: AbortController | null = null
+let reconnectTimer: number | null = null
+let refreshAfterFlight = false
 let taskListLastAppliedSeq = 0
 let taskListLastSuccessAt: number | null = null
 let taskListLastRequestKey: TaskListRequestKey | null = null
@@ -434,6 +436,7 @@ interface AppState {
   taskPageSize: number
   setTaskPageSize: (pageSize: number) => void
   taskTotal: number
+  taskPageDirty: boolean
   setTaskPaginationMeta: (input: { page?: number; pageSize?: number; total?: number }) => void
   isRefreshingTasks: boolean
   setIsRefreshingTasks: (value: boolean) => void
@@ -735,6 +738,7 @@ export const useStore = create<AppState>()(
           }
         }),
       taskTotal: 0,
+      taskPageDirty: false,
       setTaskPaginationMeta: ({ page, pageSize, total }) => set((state) => ({
         taskPage: page == null ? state.taskPage : Math.max(1, Math.floor(page) || 1),
         taskPageSize: pageSize == null ? state.taskPageSize : Math.max(1, Math.floor(pageSize) || 50),
@@ -893,7 +897,6 @@ async function applyAuthStatus(status: AuthStatus) {
       taskListRequestSeq++
       taskListInFlightSeq = null
       taskListLastRequestKey = null
-      closeAllTaskEventSources()
       closeTaskListEventSource()
       taskStreamInitialized = false
       imageCache.clear()
@@ -1011,7 +1014,6 @@ export async function initStore() {
 
   if (!authStatus?.authenticated) {
     await applyAuthStatus(useStore.getState().authStatus!)
-    closeAllTaskEventSources()
     closeTaskListEventSource()
     taskStreamInitialized = false
     useStore.getState().setTasks([])
@@ -1070,7 +1072,6 @@ export async function refreshAuthStatus(options: { silent?: boolean } = {}) {
     await applyAuthStatus(status)
     if (status.authenticated && wasAuthenticated === false) await initStore()
     if (!status.authenticated) {
-      closeAllTaskEventSources()
       closeTaskListEventSource()
       taskStreamInitialized = false
       useStore.getState().setTasks([])
@@ -1090,7 +1091,6 @@ export async function logout() {
     useStore.getState().showToast(error instanceof Error ? error.message : String(error), 'error')
     return
   }
-  closeAllTaskEventSources()
   closeTaskListEventSource()
   taskStreamInitialized = false
   useStore.getState().setTasks([])
@@ -1234,8 +1234,8 @@ async function submitTaskSnapshot(options: { allowFullMask?: boolean; usageCodeI
       useStore.getState().setAuthStatus(result.auth)
     }
 
-    const latestTasks = useStore.getState().tasks
-    useStore.getState().setTasks(sortTasksForDisplay([task, ...latestTasks.filter((item) => item.id !== task.id)]))
+    if (useStore.getState().taskPage === 1) scheduleTaskRefresh(0)
+    else useStore.setState({ taskPageDirty: true })
     useStore.getState().showToast(t("任务已提交到后端队列"), 'success')
     if (settings.clearInputAfterSubmit) {
       useStore.setState({ isSubmittingTask: false })
@@ -1377,7 +1377,6 @@ export async function removeMultipleTasks(taskIds: string[]) {
     } catch {
       /* ignore */
     }
-    closeTaskEventSource(id)
   }
 
   // 找出其他任务仍引用的图片
@@ -1423,7 +1422,6 @@ export async function clearFailedTasks(taskIds: string[], showUsageCodeTasksForA
       deletedCount += deleted.length
       processedCount += batch.length
       for (const id of deleted) {
-        closeTaskEventSource(id)
         removeTaskFromStore(id)
       }
     }
@@ -1460,7 +1458,6 @@ export async function removeTask(task: TaskRecord) {
   } catch {
     /* ignore */
   }
-  closeTaskEventSource(task.id)
 
   // 找出其他任务仍引用的图片
   const stillUsed = new Set<string>()
@@ -1494,7 +1491,6 @@ export async function clearAllData(options: { silent?: boolean } = {}) {
   for (const videoId of Array.from(videoUrlCache.keys())) {
     revokeCachedVideoUrl(videoId)
   }
-  closeAllTaskEventSources()
   const { setTasks, clearInputImages, clearMaskDraft, setSettings, setParams, showToast } = useStore.getState()
   setTasks([])
   clearInputImages()
@@ -1508,7 +1504,6 @@ export async function clearAllData(options: { silent?: boolean } = {}) {
 }
 
 export async function clearLocalTaskCache(options: { silent?: boolean } = {}) {
-  closeAllTaskEventSources()
   for (const videoId of Array.from(videoUrlCache.keys())) {
     revokeCachedVideoUrl(videoId)
   }
@@ -1648,7 +1643,7 @@ async function loadTaskVideoUrl(task: TaskRecord, videoId: string): Promise<stri
   const remoteUrl = task.mediaUrlsById?.[videoId] || task.imageUrlsById?.[videoId]
   if (!remoteUrl) return undefined
 
-  return cacheTaskVideoForPlayback(videoId, remoteUrl)
+  return cacheTaskVideoForPlayback(videoId, remoteUrl, task.imageBytesById?.[videoId])
 }
 
 async function cacheSubmittedTaskImages(
@@ -1788,6 +1783,9 @@ export async function cacheTaskVideoForPlayback(
   remoteUrl: string,
   expectedBytes: number | null = null,
 ): Promise<string | undefined> {
+  // Large or unknown files are already playable over HTTP Range. Avoid a
+  // second full transfer, Blob copy and CacheStorage write in parallel.
+  if (!expectedBytes || expectedBytes > 24 * 1024 * 1024) return remoteUrl
   const epoch = getPrivateCacheEpoch()
   const cached = await ensureVideoCached(videoId)
   if (cached) {
@@ -1859,20 +1857,24 @@ function upsertTaskFromServer(task: TaskRecord) {
   })
 
   if (!shouldDisplay) {
-    if (exists) removeTaskFromStore(task.id)
+    if (exists) { removeTaskFromStore(task.id); scheduleTaskRefresh() }
     return
   }
-
-  const nextTasks = sortTasksForDisplay([
-    task,
-    ...state.tasks.filter((item) => item.id !== task.id),
-  ])
-  useStore.getState().setTasks(nextTasks)
+  if (!exists) {
+    if (state.taskPage === 1) scheduleTaskRefresh()
+    else if (!state.taskPageDirty) useStore.setState({ taskPageDirty: true })
+    return
+  }
+  state.setTasks(state.tasks.map(current => current.id === task.id ? task : current))
 }
 
 function scheduleTaskRefresh(delay = 400) {
   if (typeof window === 'undefined') return
-  if (taskRefreshTimer != null) window.clearTimeout(taskRefreshTimer)
+  if (taskListInFlightSeq !== null) { refreshAfterFlight = true; return }
+  if (taskRefreshTimer != null) {
+    if (delay) return
+    window.clearTimeout(taskRefreshTimer)
+  }
   taskRefreshTimer = window.setTimeout(() => {
     taskRefreshTimer = null
     void refreshTasksFromServer({ silent: true })
@@ -1890,21 +1892,14 @@ function scheduleAuthRefresh(delay = 400) {
   }, delay)
 }
 
-function closeTaskEventSource(taskId: string) {
-  const source = taskEventSources.get(taskId)
-  if (!source) return
-  source.close()
-  taskEventSources.delete(taskId)
-}
-
-function closeAllTaskEventSources() {
-  for (const source of taskEventSources.values()) {
-    source.close()
-  }
-  taskEventSources.clear()
-}
-
 function closeTaskListEventSource() {
+  taskListController?.abort()
+  taskListController = null
+  if (reconnectTimer != null) window.clearTimeout(reconnectTimer)
+  if (taskRefreshTimer != null) window.clearTimeout(taskRefreshTimer)
+  if (authRefreshTimer != null) window.clearTimeout(authRefreshTimer)
+  taskRefreshTimer = authRefreshTimer = reconnectTimer = null
+  refreshAfterFlight = false
   taskListEventSource?.close()
   taskListEventSource = null
 }
@@ -1952,12 +1947,17 @@ export async function refreshTasksFromServer(options: {
 
   const epoch = getPrivateCacheEpoch()
   const responseSeq = ++taskListRequestSeq
+  taskListController?.abort()
+  const controller = new AbortController()
+  taskListController = controller
+  useStore.setState({ taskPageDirty: false })
   taskListInFlightSeq = responseSeq
   taskListLastRequestKey = requestKey
   state.setIsRefreshingTasks(true)
 
   try {
     const taskPageResult = await fetchBackendTaskPage({
+      signal: controller.signal,
       page: requestKey.page,
       pageSize: requestKey.pageSize,
       searchTags: requestKey.searchTags,
@@ -1970,6 +1970,7 @@ export async function refreshTasksFromServer(options: {
     })
 
     if (!isPrivateCacheEpoch(epoch)) return
+    if (controller.signal.aborted) return
     const latest = useStore.getState()
     const currentKey = buildTaskListRequestKey({
       page: latest.taskPage,
@@ -2010,6 +2011,7 @@ export async function refreshTasksFromServer(options: {
     taskListLastAppliedSeq = responseSeq
     taskListLastSuccessAt = Date.now()
   } catch (err) {
+    if (controller.signal.aborted) return
     if (!options.silent) {
       useStore.getState().showToast(
         t("刷新后端任务失败：{0}", err instanceof Error ? err.message : String(err)),
@@ -2019,40 +2021,10 @@ export async function refreshTasksFromServer(options: {
   } finally {
     if (taskListInFlightSeq === responseSeq) {
       taskListInFlightSeq = null
+      taskListController = null
       useStore.getState().setIsRefreshingTasks(false)
+      if (refreshAfterFlight) { refreshAfterFlight = false; scheduleTaskRefresh() }
     }
-  }
-}
-
-function syncTaskEventSources(tasks: TaskRecord[]) {
-  const runningTaskIds = new Set(tasks.filter((task) => task.status === 'running').map((task) => task.id))
-
-  for (const taskId of Array.from(taskEventSources.keys())) {
-    if (!runningTaskIds.has(taskId)) {
-      closeTaskEventSource(taskId)
-    }
-  }
-
-  for (const task of tasks) {
-    if (task.status !== 'running' || taskEventSources.has(task.id)) continue
-
-    const source = new EventSource(appUrl(`/api/tasks/${task.id}/events`))
-    source.addEventListener('snapshot', (event) => {
-      const payload = JSON.parse((event as MessageEvent<string>).data) as { task?: TaskRecord }
-      if (!payload.task) return
-      upsertTaskFromServer(payload.task)
-      if (payload.task.status !== 'running') {
-        closeTaskEventSource(payload.task.id)
-        void refreshAuthStatus({ silent: true })
-      }
-    })
-    source.onerror = () => {
-      closeTaskEventSource(task.id)
-      window.setTimeout(async () => {
-        await refreshTasksFromServer({ silent: true })
-      }, 1500)
-    }
-    taskEventSources.set(task.id, source)
   }
 }
 
@@ -2069,8 +2041,12 @@ function setupGlobalTaskListStream() {
       | { type: 'upsert'; task: TaskRecord }
 
     if (payload.type === 'delete') {
-      removeTaskFromStore(payload.taskId)
-      scheduleTaskRefresh()
+      const state = useStore.getState()
+      if (state.tasks.some(task => task.id === payload.taskId)) {
+        removeTaskFromStore(payload.taskId)
+        scheduleTaskRefresh()
+      } else if (state.taskPage === 1) scheduleTaskRefresh()
+      else useStore.setState({ taskPageDirty: true })
       return
     }
 
@@ -2078,28 +2054,22 @@ function setupGlobalTaskListStream() {
     upsertTaskFromServer(payload.task)
 
     const state = useStore.getState()
-    const isOnFirstPage = state.taskPage === 1
-    const statusChanged = previousTask?.serverStatus !== payload.task.serverStatus
-    const becameTerminal = previousTask?.status === 'running' && payload.task.status !== 'running'
-
-    // 已在列表中的任务：优先局部 upsert
-    // 仅在“新任务进入第一页”或“可能改变当前页成员”时整页刷新
-    const shouldRefreshList =
-      (!previousTask && isOnFirstPage)
-      || statusChanged
-      || becameTerminal
-
-    if (shouldRefreshList) scheduleTaskRefresh()
+    if (previousTask && previousTask.status !== payload.task.status &&
+      (state.filterStatus !== 'all' || state.searchTags.length)) scheduleTaskRefresh()
+    if (previousTask && taskListInFlightSeq !== null) refreshAfterFlight = true
 
     if (payload.task.status !== 'running') {
       scheduleAuthRefresh()
     }
   })
   source.onerror = () => {
-    closeTaskListEventSource()
-    window.setTimeout(() => {
+    if (source !== taskListEventSource) return
+    source.close()
+    taskListEventSource = null
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null
+      if (!taskStreamInitialized) return
       setupGlobalTaskListStream()
-      scheduleTaskRefresh(0)
     }, 1500)
   }
 

@@ -14,7 +14,7 @@ import { fetchWithProviderProxy } from './upstreamFetch.js'
 import { resolveAdminGatedResolution } from './specialProviderQuality.js'
 import { isImagesOnlyModel, parseProviderImageJsonResponse, type GeneratedImageResult } from './providerImageExtract.js'
 import { resolveEffectiveMaxReferenceImages } from './maxReferenceImages.js'
-import { getGrokBlankReferencePng } from './grokBlankReference.js'
+import { blankReferenceUrl, getBlankReferencePng, shouldAddBlankReference } from './grokBlankReference.js'
 import { buildArkImageRequest, buildArkImagesUrl } from './arkImageProtocol.js'
 
 const MIME_MAP: Record<string, string> = {
@@ -47,11 +47,6 @@ export interface ExecuteImageTaskOptions {
   publicReferenceImageUrl?: (image: TaskImageInput, matchReferenceUrl?: string) => string | Promise<string>
   publicBlankReferenceUrl?: () => string
 
-  onImageComplete?: (completed: number, total: number) => void
-  onImagesReady?: (
-    images: GeneratedImageResult[],
-    state: { completed: number; total: number },
-  ) => Promise<void> | void
   /** 上游异步任务 ID（如 Kie taskId / WaveSpeed prediction id） */
   onUpstreamRequestId?: (requestId: string) => void
   /** 上游元数据（taskId / 结果 URL），用于失败后兼容恢复 */
@@ -468,31 +463,6 @@ async function extractImageResults(result: Array<{ b64_json?: string; url?: stri
   return images.map(({ buffer, mimeType }) => ({ buffer, mimeType }))
 }
 
-async function runConcurrentSingles(
-  total: number,
-  runner: () => Promise<GeneratedImageResult[]>,
-  options: ExecuteImageTaskOptions,
-) {
-  let completed = 0
-
-  const settled = await Promise.allSettled(
-    Array.from({ length: total }).map(async () => {
-      const images = await runner()
-      completed += 1
-      await options.onImagesReady?.(images, { completed, total })
-      options.onImageComplete?.(completed, total)
-      return images
-    }),
-  )
-
-  const rejected = settled.find((item) => item.status === 'rejected')
-  if (rejected?.status === 'rejected') {
-    throw rejected.reason
-  }
-
-  return settled.flatMap((item) => item.status === 'fulfilled' ? item.value : [])
-}
-
 async function callGeminiApi(payload: TaskExecutionPayload, apiKey: string, options: ExecuteImageTaskOptions) {
   const { provider, params, inputImages } = payload
   const url = buildGeminiUrl(provider.baseUrl, provider.model)
@@ -507,6 +477,11 @@ async function callGeminiApi(payload: TaskExecutionPayload, apiKey: string, opti
       const prepared = await readOutgoingReference(image, provider.referenceImageMode)
       return { inlineData: { mimeType: prepared.mimeType, data: prepared.buffer.toString('base64') } }
     }))
+    if (shouldAddBlankReference(provider, 'image', references.length)) {
+      references.push(provider.publicReferenceEnabled
+        ? { fileData: { mimeType: 'image/png', fileUri: await blankReferenceUrl(true, options.publicBlankReferenceUrl) } }
+        : { inlineData: { mimeType: 'image/png', data: (await getBlankReferencePng()).toString('base64') } })
+    }
     const body = JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: payload.prompt }, ...references] }],
       generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig },
@@ -521,7 +496,7 @@ async function callGeminiApi(payload: TaskExecutionPayload, apiKey: string, opti
       if (!response.ok) throw new Error(await readErrorMessage(response))
       return parseGeminiImages(response)
     }
-    return params.n > 1 ? runConcurrentSingles(params.n, runSingle, options) : runSingle()
+    return runSingle()
   })
 }
 
@@ -533,7 +508,10 @@ async function callArkImagesApi(payload: TaskExecutionPayload, apiKey: string, o
           if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
           return options.publicReferenceImageUrl(image)
         }))
-      : await Promise.all(payload.inputImages.map(image => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)))
+       : await Promise.all(payload.inputImages.map(image => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)))
+    if (shouldAddBlankReference(payload.provider, 'image', references.length)) {
+      references.push(await blankReferenceUrl(Boolean(payload.provider.publicReferenceEnabled), options.publicBlankReferenceUrl))
+    }
     const runSingle = async () => {
       const response = await fetchWithTimeout(buildArkImagesUrl(payload.provider.baseUrl), {
         method: 'POST',
@@ -544,7 +522,7 @@ async function callArkImagesApi(payload: TaskExecutionPayload, apiKey: string, o
       return parseProviderImageJsonResponse(response, 'Ark Images API', resolveImageTimeoutSeconds(payload))
     }
     // Seedream 5.x generates one image per request; preserve the existing per-image callbacks and quota accounting.
-    return runConcurrentSingles(payload.params.n, runSingle, options)
+    return runSingle()
   })
 }
 
@@ -554,7 +532,6 @@ async function callImagesApi(
   options: ExecuteImageTaskOptions = {},
 ): Promise<GeneratedImageResult[]> {
   const prompt = buildPrompt(payload.prompt, Boolean(payload.provider.codexCli))
-  const shouldUseConcurrentSingles = payload.params.n > 1
   const referenceSize = payload.inputImages[0]?.filePath
     ? await readLocalImageSize(payload.inputImages[0].filePath)
     : null
@@ -571,6 +548,7 @@ async function callImagesApi(
   )
 
   const runSingleEdit = () => withOutgoingReferenceRequest(payload.provider.publicReferenceEnabled ? [] : [...payload.inputImages, ...(payload.maskImage ? [payload.maskImage] : [])], async () => {
+    const addBlank = shouldAddBlankReference(payload.provider, 'image', payload.inputImages.length)
     if (payload.provider.publicReferenceEnabled) {
       if (payload.provider.apiMode !== 'images' || payload.provider.codexCli) {
         throw new Error('公网参考图仅支持 Images 模式，请关闭 Codex CLI 模式')
@@ -579,6 +557,7 @@ async function callImagesApi(
     }
     if (payload.provider.publicReferenceEnabled && !payload.provider.grokApiCompat) {
       const inputImageUrls = await Promise.all(payload.inputImages.map(image => options.publicReferenceImageUrl!(image)))
+      if (addBlank) inputImageUrls.push(await blankReferenceUrl(true, options.publicBlankReferenceUrl))
       const maskImageUrl = payload.maskImage ? await options.publicReferenceImageUrl!(payload.maskImage, inputImageUrls[0]) : null
       const response = await fetchWithTimeout(buildApiUrl(payload.provider.baseUrl, 'images/edits'), {
         method: 'POST',
@@ -650,20 +629,7 @@ async function callImagesApi(
       const inputImageUrls = payload.provider.publicReferenceEnabled
         ? await Promise.all(payload.inputImages.map((image) => options.publicReferenceImageUrl!(image)))
         : await Promise.all(payload.inputImages.map((image) => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)))
-      if (
-        payload.provider.apiMode === 'images'
-        && !payload.provider.codexCli
-        && payload.provider.grokAddBlankReferenceForSingleImage === 1
-        && inputImageUrls.length === 1
-      ) {
-        if (payload.provider.publicReferenceEnabled) {
-          if (!options.publicBlankReferenceUrl) throw new Error('公网空白参考图链接生成器不可用')
-          inputImageUrls.push(options.publicBlankReferenceUrl())
-        } else {
-          const png = await getGrokBlankReferencePng()
-          inputImageUrls.push(`data:image/png;base64,${png.toString('base64')}`)
-        }
-      }
+      if (addBlank) inputImageUrls.push(await blankReferenceUrl(Boolean(payload.provider.publicReferenceEnabled), options.publicBlankReferenceUrl))
 
       const response = await fetchWithTimeout(
         buildApiUrl(payload.provider.baseUrl, 'images/edits'),
@@ -679,7 +645,6 @@ async function callImagesApi(
             ...(inputImageUrls.length > 1 && grokSize.aspectRatio ? { aspect_ratio: grokSize.aspectRatio } : {}),
             ...(grokSize.resolution ? { resolution: grokSize.resolution } : {}),
             ...(payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
-            ...(!shouldUseConcurrentSingles && payload.params.n > 1 ? { n: payload.params.n } : {}),
             ...(inputImageUrls.length <= 1
               ? {
                   image: {
@@ -723,9 +688,6 @@ async function callImagesApi(
     if (['jpeg', 'webp'].includes(payload.params.output_format) && payload.params.output_compression != null) {
       formData.append('output_compression', String(payload.params.output_compression))
     }
-    if (!shouldUseConcurrentSingles && payload.params.n > 1) {
-      formData.append('n', String(payload.params.n))
-    }
 
     let firstReference: Buffer | undefined
     for (let index = 0; index < payload.inputImages.length; index += 1) {
@@ -734,6 +696,9 @@ async function callImagesApi(
       if (index === 0 && payload.maskImage && payload.provider.referenceImageMode === 'pixel') firstReference = prepared.buffer
       const fileName = !payload.provider.referenceImageMode || payload.provider.referenceImageMode === 'original' ? `input-${index + 1}.${inputImage.mimeType.split('/')[1] || 'png'}` : prepared.fileName
       formData.append('image[]', new Blob([Uint8Array.from(prepared.buffer)], { type: prepared.mimeType }), fileName)
+    }
+    if (addBlank) {
+      formData.append('image[]', new Blob([Uint8Array.from(await getBlankReferencePng())], { type: 'image/png' }), 'blank.png')
     }
 
     if (payload.maskImage) {
@@ -804,7 +769,6 @@ async function callImagesApi(
             ...(grokSize.aspectRatio ? { aspect_ratio: grokSize.aspectRatio } : {}),
             ...(grokSize.resolution ? { resolution: grokSize.resolution } : {}),
             ...(payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
-            ...(!shouldUseConcurrentSingles && payload.params.n > 1 ? { n: payload.params.n } : {}),
           }),
         },
         resolveImageTimeoutSeconds(payload),
@@ -833,7 +797,7 @@ async function callImagesApi(
           // 反代兼容：优先拿 b64_json，避免只返回完成态却无图
           ...(!Object.keys(resolveImageCapabilities(payload.provider)).length || payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
           ...imageExtensionFields(payload.params, payload.provider),
-          n: (!shouldUseConcurrentSingles && payload.params.n > 1) ? payload.params.n : 1,
+          n: 1,
           // 下列字段部分反代会忽略；保留以兼容官方 OpenAI
           output_format: payload.params.output_format,
           moderation: payload.params.moderation,
@@ -855,15 +819,7 @@ async function callImagesApi(
     return parseProviderImageJsonResponse(response, 'Images API', resolveImageTimeoutSeconds(payload))
   }
 
-  if (payload.inputImages.length > 0) {
-    return shouldUseConcurrentSingles
-      ? runConcurrentSingles(payload.params.n, runSingleEdit, options)
-      : runSingleEdit()
-  }
-
-  return shouldUseConcurrentSingles
-    ? runConcurrentSingles(payload.params.n, runSingleGeneration, options)
-    : runSingleGeneration()
+  return payload.inputImages.length ? runSingleEdit() : runSingleGeneration()
 }
 
 async function callResponsesApi(
@@ -882,6 +838,9 @@ async function callResponsesApi(
     const inputImageDataUrls = await Promise.all(
       payload.inputImages.map((image) => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)),
     )
+    if (shouldAddBlankReference(payload.provider, 'image', inputImageDataUrls.length)) {
+      inputImageDataUrls.push(await blankReferenceUrl(false))
+    }
     let maskDataUrl = payload.maskImage
       ? await fileToDataUrl(payload.maskImage.filePath, payload.maskImage.mimeType)
       : null
@@ -931,20 +890,7 @@ async function callResponsesApi(
     return parseProviderImageJsonResponse(response, 'Responses API', timeoutSeconds)
   })
 
-  if (payload.params.n === 1) {
-    return runSingle()
-  }
-
-  // Responses 多图串行：并发会放大 Cloudflare 524 / 冷却
-  const all: GeneratedImageResult[] = []
-  for (let i = 0; i < payload.params.n; i += 1) {
-    const images = await runSingle()
-    all.push(...images)
-    const completed = i + 1
-    await options.onImagesReady?.(images, { completed, total: payload.params.n })
-    options.onImageComplete?.(completed, payload.params.n)
-  }
-  return all
+  return runSingle()
 }
 
 async function callCompletionsApi(
@@ -964,6 +910,9 @@ async function callCompletionsApi(
       if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
       return options.publicReferenceImageUrl(image)
     }))
+    if (shouldAddBlankReference(payload.provider, 'image', references.length)) {
+      references.push(await blankReferenceUrl(Boolean(payload.provider.publicReferenceEnabled), options.publicBlankReferenceUrl))
+    }
     const runSingle = async () => {
       const response = await fetchWithTimeout(buildApiUrl(payload.provider.baseUrl, 'chat/completions'), {
         method: 'POST',
@@ -987,13 +936,11 @@ async function callCompletionsApi(
       if (!response.ok) throw new Error(await readErrorMessage(response))
       return parseProviderImageJsonResponse(response, 'Completions API', timeoutSeconds)
     }
-    return payload.params.n > 1
-      ? runConcurrentSingles(payload.params.n, runSingle, options)
-      : runSingle()
+    return runSingle()
   })
 }
 
-function isResponsesCapableModel(model: string | null | undefined) {
+export function isResponsesCapableModel(model: string | null | undefined) {
   const value = String(model ?? '').trim().toLowerCase()
   if (!value) return false
   // 对话/工具模型：应走 /v1/responses + image_generation，而不是 /v1/images/*
