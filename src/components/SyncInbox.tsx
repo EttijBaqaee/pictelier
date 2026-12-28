@@ -41,7 +41,8 @@ export default function SyncInbox({ unread }: { unread: number }) {
           <h3>{t('跨实例同步 · 槽位 {0}', item.slot)}</h3>
           {!item.read && <button type="button" disabled={busy} className="text-xs text-blue-600 dark:text-blue-300" onClick={() => void load([item.id])}>{t('标为已读')}</button>}
         </div>
-        <p className="text-xs leading-5">{item.reason === 'grant' ? t('授权失效或身份不匹配，已暂停此槽位。请核对来源端配置，重新发码并配对。')
+        <p className="text-xs leading-5">{item.reason === 'grant' ? t('来源端已停用或撤销此配对授权，已暂停此槽位。请核对来源端配置，重新发码并配对。')
+          : item.reason === 'source-disabled' ? t('被同步端已关闭同步功能。授权和定时计划保留，重新启用后可重试。')
           : item.reason === 'paused' ? t('来源端已暂停被同步。授权保留，恢复后可手动重试或等待下次定时同步。')
           : t('无法连接来源端。请核对被同步端开关、地址、版本和网络。定时计划保留。')}</p>
         <p className="text-xs text-gray-500 dark:text-gray-400">{new Date(item.createdAt).toLocaleString()}{item.resolved && ` · ${t('已处理')}`}</p>

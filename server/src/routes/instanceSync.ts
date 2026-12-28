@@ -7,7 +7,7 @@ import { requireAdmin } from '../lib/auth.js'
 import { receiving } from '../lib/submissions.js'
 import { beginManual, cancelReservation, manualInput, pairingInProgress, pauseSlot, rememberVersion, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../lib/syncSlots.js'
 import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../lib/syncInbox.js'
-import { createPairing, invalid, marker, pauseKey, protocol, rejected, sessionSchema, SourcePaused, type Grant } from '../lib/syncPairing.js'
+import { createPairing, invalid, marker, pauseKey, protocol, rejected, sessionSchema, SourcePaused, SourceSyncDisabled, type Grant } from '../lib/syncPairing.js'
 import { connectChannel, registerChannel, sourceUnavailable } from '../lib/syncChannel.js'
 import { SourceBusy, WindowClosed, scheduleSchema } from '../lib/syncSchedule.js'
 import { encodeManifest, readManifest, sendMedia, transferType, type DeltaTransfer } from '../lib/instanceTransfer.js'
@@ -274,6 +274,7 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
       }, hooks.busy(), session.syncId)
     } catch (error) {
       if (error instanceof Error && error.message === rejected) pauseSlot(app, input)
+      else if (error instanceof SourceSyncDisabled) notifySyncIssue(app, input.config.slot, 'source-disabled')
       else if (error instanceof SourcePaused) notifySyncIssue(app, input.config.slot, 'paused')
       else if (sourceUnavailable(error)) notifySyncIssue(app, input.config.slot, 'connection')
       else if (error instanceof SourceBusy || error instanceof WindowClosed) resolveSyncIssue(app, input.config.slot)

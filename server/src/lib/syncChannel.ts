@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { transferUrl } from './instanceTransfer.js'
 import { SourceBusy, WindowClosed } from './syncSchedule.js'
 import { answerSchema, channelProof, controlType, grantSecret, identity, invalid, invalidCode, marker, pairAnswer, pairKey,
-  peer, protocol, rejected, SourcePaused, syncVersion, transferType, type ReceiverConfig, type Context, type createPairing, type Grant, type Ticket } from './syncPairing.js'
+  peer, protocol, rejected, SourcePaused, SourceSyncDisabled, syncVersion, transferType, type ReceiverConfig, type Context, type createPairing, type Grant, type Ticket } from './syncPairing.js'
 
 const upgrade = 'pictelier-sync-v2'
 const options = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
@@ -47,7 +47,6 @@ function respond(stream: ServerHttp2Stream, status: number, value: object = {}, 
 // checks). The inner TLS endpoint has no listener or access to website routes.
 export function registerChannel(app: FastifyInstance, pairing: Pairing, requireLan: (r: FastifyRequest, reply: FastifyReply) => void,
   available: () => boolean, accept: Accept) {
-  if (app.config.allowSyncSource !== true) return
   const sockets = new Set<Socket>()
   function serve(socket: tls.TLSSocket, ticket: Ticket) {
     let handle: Handler | undefined, started = false
@@ -120,6 +119,7 @@ export function registerChannel(app: FastifyInstance, pairing: Pairing, requireL
     const socket = req.raw.socket
     if (!sockets.has(socket)) return reply.code(404).send()
     requireLan(req, reply)
+    if (!app.config.allowSyncSource) return reply.code(428).header(marker, protocol).header('Cache-Control', 'no-store').send()
     if (!available()) return reply.code(409).send()
     reply.hijack()
     reply.raw.detachSocket(socket)
@@ -155,7 +155,11 @@ function tunnel(config: ReceiverConfig, signal: AbortSignal) {
   return new Promise<Socket>((resolve, reject) => {
     const request = transport.get(url, { agent: false, signal, headers: { Connection: 'Upgrade', Upgrade: upgrade, [marker]: protocol } })
     request.on('error', () => reject(invalid(networkError)))
-    request.once('response', response => { response.destroy(); reject(invalid(response.statusCode === 409 ? busy : unsupported)) })
+    request.once('response', response => {
+      const disabled = response.statusCode === 428 && response.headers[marker] === protocol
+      response.destroy()
+      reject(disabled ? new SourceSyncDisabled() : invalid(response.statusCode === 409 ? busy : unsupported))
+    })
     request.once('upgrade', (res, socket, head) => {
       if (res.statusCode !== 101 || res.headers.upgrade?.toLowerCase() !== upgrade || res.headers[marker] !== protocol || head.length) {
         socket.destroy(); reject(invalid(unsupported)); return

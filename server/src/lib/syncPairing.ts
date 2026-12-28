@@ -13,6 +13,10 @@ export class SourcePaused extends Error {
   readonly statusCode = 409
   constructor() { super('来源端已暂停被同步，请在恢复后重试') }
 }
+export class SourceSyncDisabled extends Error {
+  readonly statusCode = 409
+  constructor() { super('被同步端已关闭同步功能，请在重新启用后重试') }
+}
 export const pauseKey = 'instance_sync_source_paused'
 export const sourcePaused = (app: Context) => app.db.getAppSetting<boolean>(pauseKey) === true
 export const peer = '/api/instance-sync/v2/channel'

@@ -5,7 +5,7 @@ import type { Context } from './syncPairing.js'
 // never store a peer address, credentials or an exception in the inbox.
 const key = 'instance_sync_inbox'
 type Notice = {
-  id: string; slot: number; createdAt: number; reason: 'grant' | 'connection' | 'paused'
+  id: string; slot: number; createdAt: number; reason: 'grant' | 'connection' | 'paused' | 'source-disabled'
   read: boolean; resolved: boolean
 }
 

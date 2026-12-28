@@ -98,7 +98,7 @@ export interface SyncSlot extends SyncConfig {
 }
 
 export interface SyncMessage {
-  id: string; slot: number; createdAt: number; reason: 'grant' | 'connection' | 'paused'; read: boolean; resolved: boolean
+  id: string; slot: number; createdAt: number; reason: 'grant' | 'connection' | 'paused' | 'source-disabled'; read: boolean; resolved: boolean
 }
 export async function syncMessages(readIds?: string[]) {
   return readResponseJson<SyncMessage[]>(await appFetch('/api/admin/instance-sync/inbox' + (readIds ? '/read' : ''), {
