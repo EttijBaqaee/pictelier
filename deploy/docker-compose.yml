@@ -15,7 +15,7 @@ services:
       # APP_PORT 可选，默认 8787：左侧为宿主机端口；右侧容器端口保持 8787。
       - "${APP_PORT:-8787}:8787"
     environment:
-      # 以下路径参数均可选；可填 web 或 /web/ 这样的形式。
+      # 以下六项前缀可留空或填 web、/web/ 等，不允许任何空白字符（包括首尾空格）。
       # 主页前缀（含图标、manifest、Service Worker）：web → /web/；默认留空 → /。
       APP_BASE_PATH: "${APP_BASE_PATH:-}"
       # JS/CSS 等构建资源前缀：s → /s/assets/；留空沿用主页前缀；填 / → /assets/。
@@ -50,21 +50,7 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
       # 可选：跨域允许来源，默认 *；限定时填写完整协议、域名和端口，不含路径前缀。
       CORS_ORIGIN: "${CORS_ORIGIN:-*}"
-      # 以下供应商初始化参数全部可选，不推荐填写。
-      # 推荐完成部署配置后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。
-      # 仅需通过环境变量预置供应商时填写；URL 和 KEY 同时填写才启用。
-      # 供应商 API 地址与密钥，可留空。
-      UPSTREAM_API_URL: "${UPSTREAM_API_URL:-}"
-      UPSTREAM_API_KEY: "${UPSTREAM_API_KEY:-}"
-      # 可选：初始化模型名称，默认 gpt-image-2，按供应商支持的模型填写。
-      UPSTREAM_MODEL: "${UPSTREAM_MODEL:-gpt-image-2}"
-      # 可选：接口模式，默认 images；支持 images/responses/completions/gemini/ark_images/videos/venice_images/wavespeed/kie。
-      UPSTREAM_API_MODE: "${UPSTREAM_API_MODE:-images}"
-      # 可选：首次初始化节点的请求超时，单位秒，默认 300；填写正整数。
-      # 已有节点请在网页的供应商/API 配置中修改“请求超时”，此变量不会覆盖已保存节点。
-      UPSTREAM_TIMEOUT_SECONDS: "${UPSTREAM_TIMEOUT_SECONDS:-300}"
-      # 可选：Codex CLI 兼容开关，默认 false；仅对应供应商要求时设为 true。
-      UPSTREAM_CODEX_CLI: "${UPSTREAM_CODEX_CLI:-false}"
+      # 供应商由管理员在网页的「API 配置」中管理，不通过编排预设。
     volumes:
       # APP_DATA_DIR 可选，默认 ./docker-data（编排项目目录内）；也可填写绝对路径。
       # 左侧为宿主机专用数据目录，启动时自动准备 UID/GID 1000 写权限；右侧保持 /app/data。
@@ -90,9 +76,9 @@ services:
         - node
         - -e
         - >-
-          const p=(process.env.HEALTH_BASE_PATH||'').trim().replace(/^[/]+|[/]+$/g,'');
-          fetch('http://127.0.0.1:8787'+(p?'/'+p:'')+'/health')
-          .then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+          const p=process.env.HEALTH_BASE_PATH||''; if(/\s/u.test(p)) process.exit(1);
+          fetch('http://127.0.0.1:'+process.env.PORT+'/'+[...p.split('/').filter(Boolean),'health'].join('/'),{redirect:'error'})
+          .then(async r=>process.exit(r.status===200&&(await r.json())?.ok===true?0:1)).catch(()=>process.exit(1))
       interval: 20s # 可选：检查间隔。
       timeout: 5s # 可选：单次检查超时。
       retries: 3 # 可选：连续失败阈值。

@@ -512,6 +512,8 @@ export const englishMessages: Record<string, string> = {
   "搜索提示词、使用码、别名、参数、比例、分辨率...": "Search prompts, access codes, aliases, parameters, ratios, resolutions...",
   "清空搜索": "Clear search",
   "新 API 配置": "New API profile",
+  "环境变量默认节点": "Environment default profile",
+  "请先选择服务商类型": "Choose a provider type first",
   "{0} 副本": "{0} copy",
   "数据备份提醒": "Data backup reminder",
   "全部用户": "All users",

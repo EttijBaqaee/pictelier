@@ -4,7 +4,7 @@ import { pauseForStartupFailure } from './startupConfiguration.js'
 
 // Check raw credentials before schema parsing or opening the database. Changing
 // APP_SECRET silently would make existing encrypted data unreadable.
-const credentialConfigurationErrors = (['APP_SECRET', 'ADMIN_PASSWORD'] as const)
+const configurationErrors = (['APP_SECRET', 'ADMIN_PASSWORD'] as const)
   .flatMap((name) => {
     const value = process.env[name]
     if (!value) return [{ en: `${name} is not set or is empty`, zh: `${name} 未设置或为空` }]
@@ -18,12 +18,28 @@ const credentialConfigurationErrors = (['APP_SECRET', 'ADMIN_PASSWORD'] as const
     return errors
   })
 
-if (credentialConfigurationErrors.length) {
-  await pauseForStartupFailure(credentialConfigurationErrors, {
+// Report all prefix errors before opening SQLite. If the homepage is invalid,
+// the diagnostic listener must still be reachable at the root path.
+const prefixNames = ['APP_BASE_PATH', 'ASSETS_BASE_PATH', 'API_BASE_PATH', 'MEDIA_BASE_PATH', 'HEALTH_BASE_PATH', 'REFERENCE_BASE_PATH'] as const
+let diagnosticBasePath = ''
+for (const name of prefixNames) {
+  const value = process.env[name] ?? ''
+  try {
+    const prefix = normalizeBasePath(value, name)
+    if (name === 'APP_BASE_PATH') diagnosticBasePath = prefix
+  } catch {
+    configurationErrors.push(/\s/u.test(value)
+      ? { en: `${name} contains whitespace`, zh: `${name} 含有空白字符` }
+      : { en: `${name} contains an invalid path segment`, zh: `${name} 含有无效路径段` })
+  }
+}
+
+if (configurationErrors.length) {
+  await pauseForStartupFailure(configurationErrors, {
     host: process.env.HOST ?? '0.0.0.0',
     port: Number(process.env.PORT ?? 8787),
     dataDir: path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data')),
-    basePath: normalizeBasePath(process.env.APP_BASE_PATH ?? ''),
+    basePath: diagnosticBasePath,
     webDistDir: path.resolve(process.env.WEB_DIST_DIR ?? path.join(process.cwd(), '..', 'dist')),
   })
 }
@@ -47,12 +63,6 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default('*'),
   ACCESS_LOG_VERBOSE: z.coerce.boolean().default(false),
   ACCESS_LOG_MEDIA_ONLY: z.coerce.boolean().default(false),
-  UPSTREAM_API_URL: z.string().optional(),
-  UPSTREAM_API_KEY: z.string().optional(),
-  UPSTREAM_MODEL: z.string().optional(),
-  UPSTREAM_API_MODE: z.enum(['images', 'responses', 'completions', 'gemini', 'videos', 'venice_images', 'wavespeed', 'kie', 'ark_images']).optional(),
-  UPSTREAM_TIMEOUT_SECONDS: z.coerce.number().int().positive().optional(),
-  UPSTREAM_CODEX_CLI: z.string().optional(),
   VERSION_CHECK_REPO_OWNER: z.string().default('EttijBaqaee'),
   VERSION_CHECK_REPO_NAME: z.string().default('pictelier'),
 })
@@ -66,7 +76,8 @@ const webDistDir = parsed.WEB_DIST_DIR
   : path.resolve(process.cwd(), '..', 'dist')
 
 export function normalizeBasePath(value: string, name = 'APP_BASE_PATH') {
-  const normalized = value.trim().replace(/^\/+|\/+$/g, '')
+  if (/\s/u.test(value)) throw new Error(`${name} 含有空白字符`)
+  const normalized = value.replace(/^\/+|\/+$/g, '')
   if (!normalized) return ''
   if (!normalized.split('/').every((part) => /^[A-Za-z0-9_-]+$/.test(part))) {
     throw new Error(`${name} 只允许字母、数字、下划线、短横线和路径分隔符`)
@@ -85,7 +96,7 @@ export function resolveBasePaths(env: {
   const homepage = env.APP_BASE_PATH ?? ''
   return {
     basePath: normalizeBasePath(homepage),
-    assetsBasePath: normalizeBasePath(env.ASSETS_BASE_PATH?.trim() || homepage, 'ASSETS_BASE_PATH'),
+    assetsBasePath: normalizeBasePath(env.ASSETS_BASE_PATH || homepage, 'ASSETS_BASE_PATH'),
     apiBasePath: normalizeBasePath(env.API_BASE_PATH ?? '', 'API_BASE_PATH'),
     mediaBasePath: normalizeBasePath(env.MEDIA_BASE_PATH ?? '', 'MEDIA_BASE_PATH'),
     referenceBasePath: normalizeBasePath(env.REFERENCE_BASE_PATH ?? '', 'REFERENCE_BASE_PATH'),
@@ -122,16 +133,4 @@ export const appConfig = {
   accessLogMediaOnly: parsed.ACCESS_LOG_MEDIA_ONLY,
   versionCheckRepoOwner: parsed.VERSION_CHECK_REPO_OWNER,
   versionCheckRepoName: parsed.VERSION_CHECK_REPO_NAME,
-  bootstrapProvider: parsed.UPSTREAM_API_URL && parsed.UPSTREAM_API_KEY
-    ? {
-        baseUrl: parsed.UPSTREAM_API_URL,
-        apiKey: parsed.UPSTREAM_API_KEY,
-        model: parsed.UPSTREAM_MODEL ?? (parsed.UPSTREAM_API_MODE === 'ark_images'
-          ? (/bytepluses\.com/i.test(parsed.UPSTREAM_API_URL) ? 'dola-seedream-5-5-261028' : 'doubao-seedream-5-5-261028')
-          : 'gpt-image-2'),
-        apiMode: parsed.UPSTREAM_API_MODE ?? 'images',
-        timeoutSeconds: parsed.UPSTREAM_TIMEOUT_SECONDS ?? 300,
-        codexCli: parsed.UPSTREAM_CODEX_CLI?.trim().toLowerCase() === 'true',
-      }
-    : null,
 }

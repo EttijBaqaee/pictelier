@@ -104,7 +104,7 @@ Official API documentation: [Volcengine](https://docs.volcengine.com/docs/ark/im
 - **Database failure pages:** after credential format checks, verify database access, integrity, schema initialization, and startup retrieval. Failures pause business startup, show the cause and recovery steps at the usual address, and repeat bilingual logs every minute without exposing credentials or stored data.
 - **APP_SECRET decryption checks:** verify every saved provider key and access code before database migrations or task recovery. Decryption failures show a dedicated reminder explaining that the original secret may not match or encrypted data may be damaged, with steps to restore the original secret or a trusted backup.
 - **Red paused status:** the startup-paused badge uses red text and a soft red background in both themes. The bilingual reminder to retain the original secret remains bold red.
-- **Provider setup guidance:** all provider initialization variables remain optional and are not recommended for normal setup. Complete deployment, sign in with the administrator password, and add or manage providers in the web UI.
+- **Provider setup guidance:** complete deployment, sign in with the administrator password, and add or manage providers in the web UI.
 - **Dependency updates:** update the Node.js 22 runtime, Vite, TypeScript, Fastify plugins, SQLite driver, and HTTP dependencies while retaining Tailwind CSS 3 theme compatibility.
 - **Runtime image cleanup:** support the updated SQLite prebuild layout, retain only the target-platform binding, remove the unused Sharp WASM fallback dependencies, and continue removing build remnants and development files.
 
@@ -288,7 +288,7 @@ Choose a provider type, then its API:
 
 OpenAI compatible defaults to Images and retains GPT image extensions. xAI shows separate image and video options. Aspect-ratio sizing includes 8K; confirm model support before using it.
 
-The request timeout is configured per provider. Existing saved profiles are not overwritten by environment initialization values.
+Set the request timeout per provider in the web UI. Recreating the container does not overwrite saved profiles.
 
 ### Google Gemini setup
 
@@ -369,17 +369,14 @@ The application automatically checks historical input images at startup and afte
 | `CORS_ORIGIN` | Allowed origin, `*` by default; use full scheme/host/port when restricted |
 | `UPLOAD_MAX_FILE_MB` | Per-file limit, default 32 MiB, range 1–1024 |
 | `UPLOAD_MAX_TOTAL_MB` | Aggregate attachment limit, default 128 MiB, range 1–2048 |
-| `UPSTREAM_API_URL` / `UPSTREAM_API_KEY` | Optional; not recommended. Prefer configuring providers in the web UI after deployment |
-| `UPSTREAM_MODEL` | Optional initial model, default `gpt-image-2` |
-| `UPSTREAM_API_MODE` | Optional initial mode, default `images` |
-| `UPSTREAM_TIMEOUT_SECONDS` | Optional initial provider timeout, default 300 seconds |
-| `UPSTREAM_CODEX_CLI` | Optional initial compatibility flag, default false |
 
 Neither credential has an application default. If either is missing, empty, shorter than 8 characters, or contains whitespace, business startup pauses while the container stays running and serves a temporary configuration page at the usual address; health checks still fail. Bilingual Chinese/English errors repeat every minute, without exposing credential values in logs or on the page. Correct the environment and recreate the container. The official Compose template rejects missing required variables before container creation.
 
 Startup validates `APP_SECRET` and `ADMIN_PASSWORD` first, then opens existing databases read-only, checks integrity, and verifies decryption of every saved provider key and access code. Schema initialization and startup/task retrieval checks follow before business services start. Database open, integrity, decryption, schema initialization, or retrieval failures display a temporary page with the corresponding cause and recovery steps at the usual address. Business endpoints and health checks return HTTP 503; bilingual errors repeat every minute without exposing credentials or stored data. Decryption failures may indicate a mismatched secret or damaged encrypted data; restore the original secret or a trusted backup. Keep and back up the original data directory, fix the problem, and restart the container. Do not delete the database or replace the original secret.
 
-All `UPSTREAM_*` provider initialization parameters are optional and are not recommended for normal setup. Complete the deployment, sign in with the administrator password, and add or manage providers in the web UI. Use these variables only when intentionally preconfiguring a provider; both URL and key must be set to enable initialization. They apply only when no default profile exists and do not overwrite a saved default provider. The path and trusted-proxy variables are described above.
+Configure providers in the web UI as administrator. On a new database the “Environment default profile” is an empty form, not a usable provider until saved. Remove any old provider initialization variables from Compose. They are ignored, and existing profiles stay in the database.
+
+The six home, assets, API, media, health and public reference prefixes may be empty but must not contain whitespace anywhere. An invalid prefix pauses startup before opening the database. HTTP 503 diagnostics identify invalid variable names without disclosing their values. If the home prefix itself is invalid, check `/` or the container log, then correct the setting and recreate the container.
 
 <a id="section-9"></a>
 

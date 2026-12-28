@@ -105,7 +105,7 @@
 - **数据库异常提醒**：凭据格式校验通过后，再检查数据库打开、完整性、结构初始化及启动检索。失败时暂停业务，在原地址显示具体原因与处理建议，并每分钟输出不含凭据或数据内容的中英双语日志。
 - **APP_SECRET 解密校验**：迁移数据库和恢复任务前，逐条验证已保存的供应商密钥及使用码。无法解密时显示专用提醒，说明原密钥不匹配或加密数据损坏的可能，并提示恢复原密钥或可信备份。
 - **红色暂停状态**：“启动已暂停”标签改为红色与淡红背景，适配明暗主题；保留原密钥的中英文提醒继续标红加粗。
-- **供应商配置建议**：供应商初始化编排参数全部可选，不推荐填写。建议完成部署后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。
+- **供应商配置建议**：完成部署后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。
 - **依赖更新**：更新 Node.js 22 运行时、Vite、TypeScript、Fastify 插件、SQLite 驱动和网络请求依赖；保留 Tailwind CSS 3 的现有主题兼容性。
 - **镜像裁剪适配**：适配新版 SQLite 驱动的预编译目录，生产镜像仅保留目标平台绑定，移除 Sharp 不需要的 WASM 回退依赖，并继续清理编译残留和开发文件。
 
@@ -250,7 +250,7 @@ services:
       # APP_PORT 可选，默认 8787：左侧为宿主机端口；右侧容器端口保持 8787。
       - "${APP_PORT:-8787}:8787"
     environment:
-      # 以下路径参数均可选；可填 web 或 /web/ 这样的形式。
+      # 以下六项前缀可留空或填 web、/web/ 等，不允许任何空白字符（包括首尾空格）。
       # 主页前缀（含图标、manifest、Service Worker）：web → /web/；默认留空 → /。
       APP_BASE_PATH: "${APP_BASE_PATH:-}"
       # JS/CSS 等构建资源前缀：s → /s/assets/；留空沿用主页前缀；填 / → /assets/。
@@ -285,21 +285,7 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
       # 可选：跨域允许来源，默认 *；限定时填写完整协议、域名和端口，不含路径前缀。
       CORS_ORIGIN: "${CORS_ORIGIN:-*}"
-      # 以下供应商初始化参数全部可选，不推荐填写。
-      # 推荐完成部署配置后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。
-      # 仅需通过环境变量预置供应商时填写；URL 和 KEY 同时填写才启用。
-      # 供应商 API 地址与密钥，可留空。
-      UPSTREAM_API_URL: "${UPSTREAM_API_URL:-}"
-      UPSTREAM_API_KEY: "${UPSTREAM_API_KEY:-}"
-      # 可选：初始化模型名称，默认 gpt-image-2，按供应商支持的模型填写。
-      UPSTREAM_MODEL: "${UPSTREAM_MODEL:-gpt-image-2}"
-      # 可选：接口模式，默认 images；支持 images/responses/completions/gemini/ark_images/videos/venice_images/wavespeed/kie。
-      UPSTREAM_API_MODE: "${UPSTREAM_API_MODE:-images}"
-      # 可选：首次初始化节点的请求超时，单位秒，默认 300；填写正整数。
-      # 已有节点请在网页的供应商/API 配置中修改“请求超时”，此变量不会覆盖已保存节点。
-      UPSTREAM_TIMEOUT_SECONDS: "${UPSTREAM_TIMEOUT_SECONDS:-300}"
-      # 可选：Codex CLI 兼容开关，默认 false；仅对应供应商要求时设为 true。
-      UPSTREAM_CODEX_CLI: "${UPSTREAM_CODEX_CLI:-false}"
+      # 供应商由管理员在网页的「API 配置」中管理，不通过编排预设。
     volumes:
       # APP_DATA_DIR 可选，默认 ./docker-data（编排项目目录内）；也可填写绝对路径。
       # 左侧为宿主机专用数据目录，启动时自动准备 UID/GID 1000 写权限；右侧保持 /app/data。
@@ -325,9 +311,9 @@ services:
         - node
         - -e
         - >-
-          const p=(process.env.HEALTH_BASE_PATH||'').trim().replace(/^[/]+|[/]+$/g,'');
-          fetch('http://127.0.0.1:8787'+(p?'/'+p:'')+'/health')
-          .then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+          const p=process.env.HEALTH_BASE_PATH||''; if(/\s/u.test(p)) process.exit(1);
+          fetch('http://127.0.0.1:'+process.env.PORT+'/'+[...p.split('/').filter(Boolean),'health'].join('/'),{redirect:'error'})
+          .then(async r=>process.exit(r.status===200&&(await r.json())?.ok===true?0:1)).catch(()=>process.exit(1))
       interval: 20s # 可选：检查间隔。
       timeout: 5s # 可选：单次检查超时。
       retries: 3 # 可选：连续失败阈值。
@@ -376,7 +362,9 @@ UPLOAD_MAX_TOTAL_MB=128
 
 启动顺序为：先校验 `APP_SECRET` 和 `ADMIN_PASSWORD`，再只读打开已有数据库、校验完整性并验证全部已保存供应商密钥和使用码能否解密，随后初始化数据库结构、检查启动读取和任务检索，最后启动业务。数据库打开、完整性校验、解密、结构初始化或检索失败时，原访问地址显示对应的临时提示页和处理建议，业务与健康检查返回 HTTP 503，每分钟输出不含凭据或数据内容的中英双语错误。解密失败可能是密钥不匹配或加密数据损坏，应恢复原密钥或可信备份。请保留并备份原数据目录，修复后重新启动容器；不要直接删除数据库或更换原密钥。
 
-全部 `UPSTREAM_*` 供应商初始化参数均为可选，不推荐填写。推荐完成部署配置后，使用管理员码登录网页，在“供应商/API 配置”中添加和管理供应商。仅需通过环境变量预置供应商时再填写，且 `UPSTREAM_API_URL` / `UPSTREAM_API_KEY` 须同时填写才启用；这些参数不会覆盖网页中已保存的默认供应商。可选初始化参数见 [`deploy/.env.example`](deploy/.env.example)。
+管理员在网页的“设置 → API 配置”中管理供应商。新库保留名为“环境变量默认节点”的空白表单，填写并保存后才创建可用节点。旧版已保存的节点继续保留。请从旧编排中移除供应商预设参数，服务不再从环境变量创建或更新节点。
+
+主页、资源、API、媒体、健康检查和公网参考图六项路径前缀均可留空，但不能包含首尾或中间的空白字符。出错时应用在开库前暂停，返回 HTTP 503 并列出有问题的变量名，不显示值。主页前缀本身无效时，可从应用根路径 `/` 或容器日志查看提示。修正后重新创建容器。
 
 ### 服务商与接口
 
@@ -441,7 +429,7 @@ location ^~ /r/references/ {
 
 `fetch failed | Headers Timeout Error | UND_ERR_HEADERS_TIMEOUT` 表示后端向上游请求时等待响应头超时。底层请求遵循节点设置的超时；上游网关或反向代理也可能有独立限制，只修改 Nginx 的超时不能解决所有请求超时。
 
-已有节点需要在网页的供应商/API 配置中修改“请求超时 (秒)”并保存，再提交新任务。`UPSTREAM_TIMEOUT_SECONDS` 只在尚无默认节点时初始化“环境变量默认节点”，不会覆盖数据库中已保存的设置；重建容器也不会覆盖。
+在网页的供应商/API 配置中修改“请求超时 (秒)”并保存，再提交新任务。重建容器不会覆盖数据库中已保存的设置。
 
 直连、HTTP/HTTPS 代理和 SOCKS 请求按配置限制一次请求从发出到完整读取正文的总时间。Images / Responses 返回结果图片 URL 时，后续下载单独使用同一个超时秒数；视频结果下载同理。它不代表整个任务的统一总时限：多图多次调用、异步轮询和重试各有自己的计时；Kie / WaveSpeed 结果 CDN 下载原有的每次 120 秒和重试规则继续保留。上游自己的网关或反代超时也仍可能更早结束请求。
 

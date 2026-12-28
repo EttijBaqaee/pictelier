@@ -196,17 +196,17 @@ function getDefaultBucketForPreset(timePreset: BackendUsageCodeEventTimePreset):
   return 'hour'
 }
 
-function createEmptyProfile(): BackendProviderProfile {
+function createEmptyProfile(first = false): BackendProviderProfile {
   return {
     id: '',
-    name: t("新 API 配置"),
+    name: first ? t("环境变量默认节点") : t("新 API 配置"),
     remarkName: '',
-    baseUrl: DEFAULT_SETTINGS.baseUrl,
+    baseUrl: first ? '' : DEFAULT_SETTINGS.baseUrl,
     apiKey: '',
     apiKeyMasked: null,
     apiKeyConfigured: false,
-    model: DEFAULT_IMAGES_MODEL,
-    modelOptions: [DEFAULT_IMAGES_MODEL],
+    model: first ? '' : DEFAULT_IMAGES_MODEL,
+    modelOptions: first ? [] : [DEFAULT_IMAGES_MODEL],
     veniceGenerateModel: '',
     veniceEditModel: '',
     veniceMultiEditModel: '',
@@ -215,7 +215,7 @@ function createEmptyProfile(): BackendProviderProfile {
     veniceMultiEditEnabled: true,
     veniceSkipResolution: false,
     apiMode: 'images',
-    timeoutSeconds: DEFAULT_SETTINGS.timeout,
+    timeoutSeconds: first ? 0 : DEFAULT_SETTINGS.timeout,
     codexCli: false,
     grokApiCompat: false,
     grokAddBlankReferenceForSingleImage: false,
@@ -622,7 +622,8 @@ export default function SettingsModal() {
   const [draft, setDraft] = useState<AppSettings>(settings)
   const [profiles, setProfiles] = useState<BackendProviderProfile[]>([])
   const [providerOptions, setProviderOptions] = useState<BackendProviderOption[]>([])
-  const [profileDraft, setProfileDraft] = useState<BackendProviderProfile>(createEmptyProfile())
+  const [profileDraft, setProfileDraft] = useState<BackendProviderProfile>(() => createEmptyProfile(true))
+  const [initialProviderChosen, setInitialProviderChosen] = useState(false)
   const [isCheckingPublicReference, setIsCheckingPublicReference] = useState(false)
   const [publicReferenceCheckError, setPublicReferenceCheckError] = useState('')
   const publicReferenceCheckEpoch = useRef(0)
@@ -765,6 +766,13 @@ const isMultiModelMode = (apiMode: AppSettings['apiMode']) => apiMode === 'venic
   const profileDefaultBaseUrl = profileProviderType === 'xai' ? '' : getDefaultBaseUrlForMode(profileDraft.apiMode)
 
   const selectedProfileId = profileDraft.id || '__new__'
+  // This is only an unsaved admin form, never a routable provider or a quota target.
+  const firstProfile = !profileDraft.id && profiles.length === 0
+  const needsProviderChoice = firstProfile && !initialProviderChosen
+  const resetProfileDraft = () => {
+    setInitialProviderChosen(false)
+    setProfileDraft(createEmptyProfile(profiles.length === 0))
+  }
   const isAdmin = authStatus?.role === 'admin'
   const backupState = authStatus?.maintenance
   const isUsageCodeExportActive = backupState?.operation === 'usage_code_media_export' && backupState.active
@@ -1647,7 +1655,8 @@ const hasUnreadEndedReminders = useMemo(
     if (selectedProfile) {
       setProfileDraft(selectedProfile)
     } else {
-      setProfileDraft(createEmptyProfile())
+      setInitialProviderChosen(false)
+      setProfileDraft(createEmptyProfile(true))
     }
   }
 
@@ -1850,6 +1859,7 @@ const hasUnreadEndedReminders = useMemo(
   }
 
   const changeProfileProviderType = (providerType: ApiProviderType) => {
+    if (needsProviderChoice) setInitialProviderChosen(true)
     if (providerType === profileProviderType) return
     changeProfileApiMode(PROVIDER_API_OPTIONS[providerType][0].value, providerType)
   }
@@ -2011,8 +2021,16 @@ const hasUnreadEndedReminders = useMemo(
       useStore.getState().showToast(t("请先检测公网参考图地址，检测通过后才能保存"), 'error')
       return
     }
-    if ((profileProviderType === 'bytedance' || profileProviderType === 'google' || profileProviderType === 'xai') && !profileDraft.baseUrl.trim()) {
+    if (needsProviderChoice) {
+      useStore.getState().showToast(t("请先选择服务商类型"), 'error')
+      return
+    }
+    if ((firstProfile || profileProviderType === 'bytedance' || profileProviderType === 'google' || profileProviderType === 'xai') && !profileDraft.baseUrl.trim()) {
       useStore.getState().showToast(t("请先填写 API URL"), 'error')
+      return
+    }
+    if (firstProfile && !isMultiModelMode(profileApiMode) && !profileDraft.model.trim()) {
+      useStore.getState().showToast(t("请填写模型 ID"), 'error')
       return
     }
     const normalizedProfile: BackendProviderProfile = {
@@ -2205,7 +2223,7 @@ const hasUnreadEndedReminders = useMemo(
 
   const handleDeleteProfile = () => {
     if (!profileDraft.id) {
-      setProfileDraft(createEmptyProfile())
+      resetProfileDraft()
       return
     }
 
@@ -3160,7 +3178,7 @@ const hasUnreadEndedReminders = useMemo(
                     value={selectedProfileId}
                     onChange={(value) => {
                       if (value === '__new__') {
-                        setProfileDraft(createEmptyProfile())
+                        resetProfileDraft()
                         return
                       }
                       const profile = profiles.find((item) => item.id === value)
@@ -3171,7 +3189,7 @@ const hasUnreadEndedReminders = useMemo(
                         label: renderProviderOptionLabel(profile, { showDistributedRemaining: true }),
                         value: profile.id,
                       })),
-                      { label: t("新增 API 配置"), value: '__new__' },
+                      { label: profiles.length ? t("新增 API 配置") : t("环境变量默认节点"), value: '__new__' },
                     ]}
                     className="rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                   />
@@ -3185,7 +3203,7 @@ const hasUnreadEndedReminders = useMemo(
                   {t("复制")}</button>
                 <button
                   type="button"
-                  onClick={() => setProfileDraft(createEmptyProfile())}
+                  onClick={resetProfileDraft}
                   className="min-w-0 whitespace-nowrap rounded-xl bg-blue-50 px-3 py-2 text-sm font-medium leading-normal text-blue-500 transition hover:bg-blue-100 dark:bg-blue-500/10 dark:hover:bg-blue-500/20"
                 >
                   {t("新增")}</button>
@@ -3215,8 +3233,8 @@ const hasUnreadEndedReminders = useMemo(
               <label className="block">
                 <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("服务商类型")}</span>
                 <Select
-                  value={profileProviderType}
-                  onChange={(value) => changeProfileProviderType(value as ApiProviderType)}
+                    value={needsProviderChoice ? '' : profileProviderType}
+                    onChange={(value) => changeProfileProviderType(value as ApiProviderType)}
                   options={API_PROVIDER_TYPES.map(option => ({ ...option, label: t(option.label) }))}
                   selectedLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
                   optionLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
@@ -3227,8 +3245,9 @@ const hasUnreadEndedReminders = useMemo(
               <label className="block">
                 <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("API 接口")}</span>
                 <Select
-                  value={profileApiMode}
-                  onChange={(value) => changeProfileApiMode(value as AppSettings['apiMode'])}
+                    value={needsProviderChoice ? '' : profileApiMode}
+                    disabled={needsProviderChoice}
+                    onChange={(value) => changeProfileApiMode(value as AppSettings['apiMode'])}
                   options={PROVIDER_API_OPTIONS[profileProviderType]}
                   selectedLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
                   optionLabelClassName="!block whitespace-normal break-words [overflow-wrap:anywhere] leading-5"
@@ -3242,7 +3261,7 @@ const hasUnreadEndedReminders = useMemo(
                   value={profileDraft.baseUrl}
                   onChange={(event) => updateProfileDraft({ baseUrl: event.target.value })}
                   onClear={() => updateProfileDraft({ baseUrl: '' })}
-                  placeholder={profileDefaultBaseUrl}
+                    placeholder={needsProviderChoice ? '' : profileDefaultBaseUrl}
                   className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                 />
               </label>
@@ -3317,7 +3336,7 @@ const hasUnreadEndedReminders = useMemo(
                     onChange={(event) => updateProfileDraft({ model: event.target.value })}
                     onBlur={saveCurrentModelToDraft}
                     onClear={() => updateProfileDraft({ model: '' })}
-                    placeholder={profileDefaultModel}
+                    placeholder={needsProviderChoice ? '' : profileDefaultModel}
                     className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                   />
                 </label>
@@ -3461,7 +3480,7 @@ const hasUnreadEndedReminders = useMemo(
               <label className="block">
                 <span className="mb-1 block text-xs text-gray-500 dark:text-gray-400">{t("请求超时 (秒)")}</span>
                 <ClearableInput
-                  value={profileDraft.timeoutSeconds}
+                  value={profileDraft.timeoutSeconds || ''}
                   onChange={(event) => updateProfileDraft({ timeoutSeconds: Number(event.target.value) })}
                   onClear={() => updateProfileDraft({ timeoutSeconds: 0 })}
                   type="number"

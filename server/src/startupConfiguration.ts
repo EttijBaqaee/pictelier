@@ -11,7 +11,7 @@ const failureDetails = {
   configuration: {
     code: 'CONFIG_ERROR',
     title: { zh: '请先完善部署配置', en: 'Complete the deployment configuration to continue.' },
-    instructions: { zh: '请在编排环境变量中设置 APP_SECRET 和 ADMIN_PASSWORD，均须至少 8 个字符且不含空白。', en: 'Set both variables to at least 8 characters without whitespace.' },
+    instructions: { zh: '请修正上方列出的环境变量。路径前缀可以留空，非空时仅允许字母、数字、短横线、下划线和分隔路径段的斜线，不能含空白。APP_SECRET 和 ADMIN_PASSWORD 均须至少 8 个字符且不含空白。', en: 'Correct the variables listed above. Prefixes may be empty or use letters, digits, hyphens, underscores and path separators, without whitespace. Both credentials require at least 8 characters without whitespace.' },
     restart: { zh: '保存配置并重新创建容器，然后刷新此页面。', en: 'Save the configuration, recreate the container, then refresh this page.' },
   },
   database_open: {

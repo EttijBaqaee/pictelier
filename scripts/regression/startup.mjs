@@ -16,7 +16,7 @@ const work = await mkdtemp(path.join(temporary, 'pictelier-startup-'))
 const data = path.join(work, 'data')
 const fake = randomUUID()
 const main = path.join(data, 'app.db')
-const run = async (invalid, callback, preflight = false) => {
+const run = async (invalid, callback, preflight = false, prefixes = {}) => {
   const picker = createServer().listen(0, '127.0.0.1')
   await once(picker, 'listening')
   const { port } = picker.address()
@@ -27,6 +27,7 @@ const run = async (invalid, callback, preflight = false) => {
       PATH: process.env.PATH, HOST: '127.0.0.1', PORT: String(port), APP_BASE_PATH: 'preview', DATA_DIR: data,
       WEB_DIST_DIR: path.join(project, 'dist'), APP_SECRET: invalid ? '' : randomUUID(), ADMIN_PASSWORD: fake,
       PICTELIER_DATA_PREFLIGHT_FAILED: preflight ? '1' : '0',
+      ...prefixes,
     },
   })
   const get = async route => {
@@ -45,8 +46,8 @@ const run = async (invalid, callback, preflight = false) => {
     }
     const info = JSON.parse(await get('/health'))
     assert(!JSON.stringify(info).includes('app.db'))
-    assert.equal(info.code, invalid ? 'CONFIG_ERROR' : preflight ? 'DATABASE_OPEN_ERROR' : 'DATABASE_CHECK_ERROR')
-    const first = await get('/preview/')
+    assert.equal(info.code, invalid || Object.keys(prefixes).length ? 'CONFIG_ERROR' : preflight ? 'DATABASE_OPEN_ERROR' : 'DATABASE_CHECK_ERROR')
+    const first = await get(prefixes.APP_BASE_PATH ? '/' : '/preview/')
     assert(first.includes('启动诊断') && first.includes('app.db-wal') && first.includes('app.db-shm'))
     assert((await get('/')).includes('Free / total'))
     assert.equal((await fetch(endpoint+'/api/tasks',{method:'POST'})).status,503)
@@ -59,6 +60,21 @@ const run = async (invalid, callback, preflight = false) => {
 }
 try {
   await writeFile(path.join(work,'.env'), fake)
+  const fields = ['APP_BASE_PATH', 'ASSETS_BASE_PATH', 'API_BASE_PATH', 'MEDIA_BASE_PATH', 'HEALTH_BASE_PATH', 'REFERENCE_BASE_PATH']
+  const invalidValues = [` ${fake}`, `${fake} `, `p ${fake}`, ' ', `a\t${fake}`, `${fake}\u3000`]
+  const allInvalid = Object.fromEntries(fields.map((field,i) => [field, invalidValues[i]]))
+  for (const prefixes of [...fields.map(field => ({ [field]: allInvalid[field] })), allInvalid]) {
+    await run(false, async (page, get) => {
+      const { errors } = JSON.parse(await get('/health'))
+      assert.equal(errors.length, Object.keys(prefixes).length)
+      for (const name of Object.keys(prefixes)) {
+        assert(page.includes(`${name} 含有空白字符`))
+        assert(errors.some(issue => issue.en === `${name} contains whitespace`))
+      }
+      await assert.rejects(access(data))
+    }, false, prefixes)
+  }
+  console.log('PASS all six path prefixes: leading, trailing, embedded, whitespace-only, tab, Unicode; combined errors before SQLite')
   await run(true, async (first,get) => {
     assert(first.includes('全新安装可能尚未建库') && first.includes('36 B'))
     await assert.rejects(access(data))

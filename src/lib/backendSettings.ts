@@ -40,7 +40,7 @@ export interface BackendRuntimeSettings {
   reuseTaskApiProfileTemporarily: boolean
   alwaysShowRetryButton: boolean
   showUsageCodeAliasOnTaskCard: boolean
-  source?: 'env' | 'database'
+  source?: 'database'
 }
 
 export interface BackendProviderBalance {

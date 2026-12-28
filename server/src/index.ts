@@ -7,7 +7,6 @@ import fastifyStatic from '@fastify/static'
 import { appConfig } from './config.js'
 import type { AppDatabase } from './lib/db.js'
 import { initializeStartupDatabase } from './startupDatabase.js'
-import { encryptText } from './lib/crypto.js'
 import { TaskEventBus } from './lib/eventBus.js'
 import { getBackupJobState, getMaintenanceMessage, storageLock } from './lib/maintenance.js'
 import { TaskWorker } from './lib/taskWorker.js'
@@ -169,24 +168,6 @@ app.addHook('preHandler', async (request, reply) => {
     return reply.send({ message: '无权访问该图片' })
   }
 })
-
-if (appConfig.bootstrapProvider && !app.db.getDefaultProviderProfile()) {
-  app.db.upsertProviderProfile({
-    id: 'env-default',
-    name: '环境变量默认节点',
-    baseUrl: appConfig.bootstrapProvider.baseUrl,
-    apiKeyEncrypted: encryptText(appConfig.bootstrapProvider.apiKey, appConfig.appSecret),
-    model: appConfig.bootstrapProvider.model,
-    apiMode: appConfig.bootstrapProvider.apiMode,
-    timeoutSeconds: appConfig.bootstrapProvider.timeoutSeconds,
-    codexCli: appConfig.bootstrapProvider.codexCli,
-    grokApiCompat: false,
-    grokAddBlankReferenceForSingleImage: false,
-    xaiImage2kEnabled: false,
-    responseFormatB64Json: false,
-    isDefault: true,
-  })
-}
 
 await app.register(cors, {
   origin: appConfig.corsOrigin === '*' ? true : appConfig.corsOrigin,

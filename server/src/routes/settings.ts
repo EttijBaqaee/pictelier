@@ -3784,7 +3784,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       reuseTaskApiProfileTemporarily: preferences.reuseTaskApiProfileTemporarily,
       alwaysShowRetryButton: preferences.alwaysShowRetryButton,
       showUsageCodeAliasOnTaskCard: preferences.showUsageCodeAliasOnTaskCard,
-      source: profile.id === 'env-default' ? 'env' : 'database',
+      source: 'database',
     }
   })
 
