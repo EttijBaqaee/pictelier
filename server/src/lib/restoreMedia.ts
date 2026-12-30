@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { createWriteStream, mkdirSync, readdirSync, renameSync } from 'node:fs'
+import { mkdirSync, readdirSync, renameSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import type { Readable } from 'node:stream'
 import path from 'node:path'
@@ -31,14 +32,20 @@ export function groupBackupParts(manifest: MediaEntry[], parts: { name: string }
 export async function extractMedia(source: Readable, destination: string, expected: MediaEntry, signal?: AbortSignal) {
   const digest = expected.sha256 && /^[0-9a-f]{64}$/i.test(expected.sha256) ? createHash('sha256') : null
   let bytes = 0
-  await pipeline(source, async function* (chunks) {
-    for await (const chunk of chunks) {
-      bytes += chunk.length
-      if (bytes > expected.bytes) throw new Error(`备份媒体大小不匹配：${expected.filePath}`)
-      digest?.update(chunk)
-      yield chunk
-    }
-  }, createWriteStream(destination, { flags: 'wx' }), { signal })
+  // A stream can fail before createWriteStream has even opened the file. Own
+  // the exclusive handle first and await its close before exposing a failure
+  // to suffix cleanup, including a cut before the first byte of this file.
+  const handle = await open(destination, 'wx')
+  try {
+    await pipeline(source, async function* (chunks) {
+      for await (const chunk of chunks) {
+        bytes += chunk.length
+        if (bytes > expected.bytes) throw new Error(`备份媒体大小不匹配：${expected.filePath}`)
+        digest?.update(chunk)
+        yield chunk
+      }
+    }, handle.createWriteStream(), { signal })
+  } finally { await handle.close() }
   if (bytes !== expected.bytes) throw new Error(`备份媒体大小不匹配：${expected.filePath}`)
   if (digest && digest.digest('hex') !== expected.sha256?.toLowerCase()) {
     throw new Error(`备份媒体校验失败：${expected.filePath}`)

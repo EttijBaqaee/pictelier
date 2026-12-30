@@ -33,6 +33,10 @@ const saltHeader = 'x-pictelier-sync-salt'
 const passHeader = 'x-pictelier-sync-pass'
 const unsupported = '来源不支持专用加密通道，请检查版本、反向代理和局域网权限'
 const busy = '来源正在维护、已停止或会话过期'
+export function transportLost(error: unknown) {
+  return error instanceof Error && ([networkError, handshakeTimeout].includes(error.message) ||
+    ['ERR_HTTP2_INVALID_SESSION', 'ERR_HTTP2_GOAWAY_SESSION', 'ERR_HTTP2_STREAM_CANCEL', 'ECONNRESET', 'EPIPE'].includes((error as NodeJS.ErrnoException).code ?? ''))
+}
 export class ChannelUnavailable extends Error {
   readonly statusCode = 400
   constructor() { super('主页验证已通过，但无法访问同步服务。已关闭此槽位的定时同步，请检查来源端同步路径和反向代理。') }
@@ -378,7 +382,7 @@ function makeClient(socket: tls.TLSSocket, denied: string) {
       return Response.json(value)
     } finally { clearTimeout(timer) }
   }
-  return { call, close }
+  return { call, close, disconnected: () => session.destroyed || session.closed || socket.destroyed }
 }
 
 async function authenticate(app: Context, config: ReceiverConfig, credential: string | Grant, limit: AbortSignal, url: URL, pass?: string, policyOnly = false) {

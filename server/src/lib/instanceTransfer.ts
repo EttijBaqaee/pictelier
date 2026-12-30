@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -130,15 +131,19 @@ async function openStream(response: Response, signal: AbortSignal) {
   return { take, buffer, end, close: () => reader.cancel().catch(() => undefined) }
 }
 
-export async function readManifest(response: Response, signal: AbortSignal) {
+export async function readManifest(response: Response, signal: AbortSignal, digest?: (value: string) => void) {
   const { buffer, end, close } = await openStream(response, signal)
   try {
     const length = (await buffer(4)).readUInt32BE()
     if (!length || length > maxManifest) throw new Error('来源清单大小无效')
-    const manifest: unknown = JSON.parse((await buffer(length)).toString('utf8'))
+    const raw = await buffer(length)
     await end()
+    const manifest: unknown = JSON.parse(raw.toString('utf8'))
+    digest?.(createHash('sha256').update(raw).digest('hex'))
     return manifest
-  } catch {
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof MediaTruncated) throw error
     throw new Error('无法读取来源清单，传输可能已中断')
   } finally { await close() }
 }

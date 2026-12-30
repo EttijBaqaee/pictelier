@@ -3783,7 +3783,7 @@ ${selectUsageCodeFields()}
         this.sqlite.prepare('DELETE FROM task_events').run()
         this.sqlite.prepare('DELETE FROM task_images').run()
         this.sqlite.prepare('DELETE FROM tasks').run()
-        this.sqlite.prepare("DELETE FROM app_settings WHERE key NOT IN ('instance_sync_slots', 'instance_sync_grants', 'instance_sync_identity', 'instance_sync_inbox', 'instance_sync_source_paused', 'instance_sync_cooldowns')").run()
+        this.sqlite.prepare("DELETE FROM app_settings WHERE key NOT IN ('instance_sync_slots', 'instance_sync_grants', 'instance_sync_identity', 'instance_sync_inbox', 'instance_sync_source_paused', 'instance_sync_cooldowns', 'instance_sync_upload_mib_per_second')").run()
         this.sqlite.prepare('DELETE FROM provider_profiles').run()
         this.sqlite.prepare('DELETE FROM usage_codes').run()
       }

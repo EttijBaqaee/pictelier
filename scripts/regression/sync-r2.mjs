@@ -15,14 +15,17 @@ import { AppDatabase } from '../../server/dist/lib/db.js'
 import { hashSecret } from '../../server/dist/lib/auth.js'
 import { encryptText } from '../../server/dist/lib/crypto.js'
 import { stageDelta, transferType } from '../../server/dist/lib/instanceTransfer.js'
+import { SyncBandwidth } from '../../server/dist/lib/syncBandwidth.js'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
 const parent = await realpath(tmpdir()), work = await mkdtemp(path.join(parent, 'pictelier-sync-'))
 const sha = x => createHash('sha256').update(x).digest('hex')
 const local = '127.0.0.1', api = '/api/admin/instance-sync/', children = [], sockets = new Set()
-const proxy = http.createServer(), count = 529
-let glitch = true, slow = 0, hops = 0, cut = false
-const deadline = AbortSignal.timeout(168000)
+const large = process.argv.includes('--large')
+const groupSize = large && process.argv.includes('--grouped') ? 4 : 1
+const proxy = http.createServer(), count = large ? 10647 : 529
+let glitch = true, slow = 0, hops = 0, cuts = [], dropped = 0, mutate
+const deadline = AbortSignal.timeout(large ? 265000 : 168000)
 async function listen(server, host = local) {
   server.listen(0, host); await once(server, 'listening'); return server.address().port
 }
@@ -37,15 +40,15 @@ async function until(check, ms = 12000) {
   throw Error('Timed out: ' + check.toString().slice(0, 130))
 }
 function image(i) {
-  const buf = Buffer.alloc(i === 0 ? 625 * 1024 : i === 1 ? 10 * 1024 * 1024 : 49152, i % 251)
+  const buf = Buffer.alloc(large ? (i >= count-400 ? 2*1024*1024 : 2048) : i === 0 ? 625 * 1024 : i === 1 ? 10 * 1024 * 1024 : 49152, i % 251)
   buf.writeUInt32BE(i); return buf
 }
-function insert(db, id, owner, size, digest) {
+function insert(db, id, owner, size, digest, task = id, order = 0) {
   const now = new Date().toISOString()
-  db.sqlite.prepare(`INSERT INTO tasks(id,prompt,status,progress_percent,current_step,params_json,created_at,updated_at,owner_kind,owner_usage_code_id)
+  if (order === 0) db.sqlite.prepare(`INSERT INTO tasks(id,prompt,status,progress_percent,current_step,params_json,created_at,updated_at,owner_kind,owner_usage_code_id)
     VALUES (?,?,'succeeded',100,'succeeded','{}',?,?,?,?)`).run(id, 'synthetic ' + id, now, now, owner ? 'usage_code' : 'admin', owner)
   db.sqlite.prepare(`INSERT INTO task_images(id,task_id,kind,file_path,mime_type,bytes,sha256,created_at,sort_order)
-    VALUES (?,?,'output',?,'image/png',?,?,?,0)`).run('im-' + id, id, 'outputs/' + id + '.png', size, digest, now)
+    VALUES (?,?,'output',?,'image/png',?,?,?,?)`).run('im-' + id, task, 'outputs/' + id + '.png', size, digest, now, order)
 }
 async function instance(name, host) {
   const data = path.join(work, name), media = path.join(data, 'media', 'outputs')
@@ -61,11 +64,14 @@ async function instance(name, host) {
       await writeFile(path.join(media, name + id + '.png'), bytes)
     }
     if (name === 'from') {
+      db.sqlite.exec('BEGIN')
       for (let i = 0; i < count; i++) {
         const bytes = image(i === 4 ? 3 : i)
-        insert(db, 'art' + i, null, bytes.length, sha(bytes))
-        if (i !== 528) await writeFile(path.join(media, `art${i}.png`), bytes)
+        const order = i % groupSize
+        insert(db, 'art' + i, null, bytes.length, sha(bytes), 'art' + (i - order), order)
+        if (large || i !== count - 1) await writeFile(path.join(media, `art${i}.png`), bytes)
       }
+      db.sqlite.exec('COMMIT')
     } else db.setAppSetting('pause_submissions', true)
   } finally { db.sqlite.close() }
   const picker = net.createServer(), port = await listen(picker, host)
@@ -109,6 +115,8 @@ async function permissions(app) {
   assert.equal(status.maintenance.totalBytes, 0); assert.equal(status.maintenance.processedFiles, 0)
   assert.equal((await app.request(api + 'slots', undefined, user)).status, 403)
   assert.equal((await app.request(api + 'stop', {}, user)).status, 403)
+  assert.equal((await app.request(api + 'upload-limit', { uploadMiB: 0 }, user)).status, app.name === 'from' ? 403 : 503)
+  assert.equal((await app.read('grants')).uploadMiB,5)
   assert.equal((await app.request('/api/tasks', {}, user)).status, 503)
   assert.equal((await app.request('/api/tasks', undefined, user)).status, 200)
   const mine = await app.request(`/media/outputs/${app.name}mine.png`, undefined, user)
@@ -128,10 +136,50 @@ async function suffixTest() {
       } }, files, new Map(files.map(x => [x.filePath,x.filePath])), staging, () => {}, signal)
     assert.deepEqual(reads, [[[0,1,2],false],[[1,2],true]])
     assert.equal(await readFile(path.join(staging,'1.png'),'utf8'), 'efgh')
+    const empty = path.join(work,'first-byte')
+    await stageDelta(db,work,{ canRetry:true,ready:new Set(),notify(){},save:signal,
+      requestMedia:async (_,retry) => new Response(retry ? 'abcd' : '', {headers:{'content-type':transferType}})
+    },files.slice(0,1),new Map([['0.png','0.png']]),empty,()=>{},signal)
+    assert.equal(await readFile(path.join(empty,'0.png'),'utf8'),'abcd')
     console.log('PASS truncated body: retry only unverified suffix')
   } finally { db.sqlite.close() }
 }
+async function bandwidthTest() {
+  const db = new AppDatabase(':memory:'), ctrl = new AbortController()
+  try {
+    const limiter = new SyncBandwidth(db)
+    assert.equal(limiter.uploadMiB, 5)
+    const start = performance.now()
+    async function drain() {
+      let bytes = 0
+      for await (const part of limiter.pace([Buffer.alloc(2621440)], ctrl.signal)) bytes += part.length
+      assert.equal(bytes, 2621440)
+    }
+    await Promise.all([drain(), drain()])
+    const elapsed = performance.now() - start
+    assert(elapsed >= 980 && elapsed < 3000, `5 MiB elapsed ${elapsed}`)
+    limiter.set(0); assert.equal(new SyncBandwidth(db).uploadMiB, 0)
+    limiter.set(.001); assert.equal(new SyncBandwidth(db).uploadMiB, .001)
+    const low = drain(); ctrl.abort(); await assert.rejects(low)
+    console.log(`PASS 5 MiB across two concurrent senders in ${Math.round(elapsed)} ms; persistence, explicit unlimited, low-speed cancellation`)
+  } finally { db.sqlite.close() }
+}
+async function largePlan() {
+  const db = new AppDatabase(':memory:'), signal = deadline, staging = path.join(work,'large')
+  const files = Array.from({length:10647},(_,i) => ({filePath:`${i}.png`,bytes:5,sha256:sha(String(i).padStart(5,'0')),taskId:String(i)}))
+  let requests = 0, received = 0
+  try {
+    await stageDelta(db, work, { ready:new Set(), save:signal, notify() {}, canRetry:true,
+      requestMedia:async indexes => {
+        requests++; assert(indexes.length <= 128 && indexes[0] === received)
+        return new Response(indexes.map(n => String(n).padStart(5,'0')).join(''), {headers:{'content-type':transferType}})
+      } },files,new Map(files.map(f => [f.filePath,f.filePath])),staging,p => {received=p.processedFiles},signal)
+    assert.equal(received,10647);assert.equal(requests,84)
+    console.log(`PASS ${received} synthetic records in ${requests} batches; every staged digest validated`)
+  } finally { db.sqlite.close() }
+}
 try {
+  await bandwidthTest()
   await suffixTest()
   let sourceHost = '::1'
   const probe = net.createServer()
@@ -159,7 +207,10 @@ try {
     let total = 0
     upstream.pipe(new Transform({ transform(bytes, _, next) {
       total += bytes.length
-      if (media && cut && total > 1500000) { cut = false; client.destroy(); upstream.destroy(); next(); return }
+      if (media && total > cuts[0]) {
+        if (large) console.log('Forced disconnection, tunnel bytes',total)
+        cuts.shift(); dropped++; client.destroy(); upstream.destroy(); mutate?.(); next(); return
+      }
       // Limit bytes/ms, not chunks/ms: Linux can coalesce into 64 KiB reads.
       if (media && slow && total > 200000) setTimeout(next, Math.ceil(bytes.length / slow), null, bytes)
       else next(null, bytes)
@@ -174,42 +225,65 @@ try {
   assert(paired.paired && paired.enabled && !paired.channelUnavailable && hops === 2)
   assert.deepEqual(await receiver.read('inbox'), []); assert.deepEqual(await source.read('inbox'), [])
   console.log(`PASS IPv4 proxy to ${sourceHost === local ? 'IPv4' : 'IPv6'} source; first data hop 502, fresh pass, single-use pairing retained`)
-  const { grants: [grant] } = await source.read('grants')
+  const { grants: [grant], uploadMiB } = await source.read('grants')
+  assert.equal(uploadMiB,5)
+  for (const bad of [null, -1, '0', 0.0001, 1025]) await source.read('upload-limit',{uploadMiB:bad},400)
+  assert.equal((await source.read('upload-limit',{uploadMiB:0})).uploadMiB,0)
+  await source.read('upload-limit',{uploadMiB:5})
   const update = { id: grant.id, revision: 0, automatic: false, schedule: { window: { start: '21:00', end: '03:00' } } }
   await source.read('policy', update); await source.read('policy', update, 400)
-  const failed = await receiver.read('start', initial, 400)
-  assert.match(failed.message, /来源媒体文件缺失.*清单第/, failed.message)
-  const [blocked] = await receiver.read('slots')
-  assert(!blocked.automatic && !blocked.enabled && !blocked.cooldownUntil && !blocked.nextAt)
-  assert.equal(blocked.latest.status,'failed'); assert.equal(blocked.latest.trigger,'manual')
-  assert.deepEqual(blocked.schedule, update.schedule)
-  assert.equal((await source.state()).syncId, blocked.latest.id)
-  assert.match((await source.state()).message, /ENOENT/)
-  await receiver.read('slots', { ...initial, planRevision: blocked.planRevision }, 409)
-  console.log('PASS masked read failure on both peers; policy applied, manual retained, no failure cooldown')
-  await writeFile(path.join(source.media,'art528.png'), image(528))
-  cut = true
-  await receiver.read('start', manual, 400)
-  await until(async () => !(await source.state()).active)
-  assert(!(await receiver.read('slots'))[0].cooldownUntil)
-  assert.equal((await source.state()).phase, 'failed')
-  console.log('PASS tunnel cut detected on both peers')
-  slow = 1350
   let unexpected
   const live = async () => { if (unexpected) throw unexpected; const s = await receiver.state(); return s.active && s.sync?.bytes > 1000000 && s }
-  const pending = receiver.read('start', manual)
-  pending.catch(e => { unexpected = e })
-  const running = await until(live)
-  await receiver.read('stop', { jobId: running.jobId, syncId: running.syncId, mode: 'discard' }, 202)
-  assert((await pending).discarded)
-  assert.equal((await receiver.state()).phase,'cancelled')
-  assert(!(await receiver.read('slots'))[0].cooldownUntil)
-  assert(!(await readdir(receiver.data)).some(x => x.startsWith('backup-restore-work-')))
-  console.log('PASS interrupted tunnel and explicit discard release both leases without cooldown or staging residue')
+  async function interruptedRuns() {
+    const failed = await receiver.read('start', initial, 400)
+    assert.match(failed.message, /来源媒体文件缺失.*清单第/, failed.message)
+    const [blocked] = await receiver.read('slots')
+    assert(!blocked.automatic && !blocked.enabled && !blocked.cooldownUntil && !blocked.nextAt)
+    assert.equal(blocked.latest.status,'failed'); assert.equal(blocked.latest.trigger,'manual')
+    assert.deepEqual(blocked.schedule, update.schedule)
+    assert.equal((await source.state()).syncId, blocked.latest.id)
+    assert.match((await source.state()).message, /ENOENT/)
+    await receiver.read('slots', { ...initial, planRevision: blocked.planRevision }, 409)
+    console.log('PASS masked read failure on both peers; policy applied, manual retained, no failure cooldown')
+    await writeFile(path.join(source.media,`art${count-1}.png`), image(count-1))
+    cuts = [1500000,1500000,1500000]
+    const broken = await receiver.read('start', manual, 400)
+    assert.match(broken.message,/清单第/)
+    assert.equal(dropped,3)
+    await until(async () => !(await source.state()).active)
+    assert(!(await receiver.read('slots'))[0].cooldownUntil)
+    assert.equal((await source.state()).phase, 'failed')
+    console.log('PASS persistent tunnel failure bounded without cooldown')
+    cuts = [1500000]
+    mutate = () => {
+      const db = new AppDatabase(path.join(source.data,'app.db'))
+      try { db.sqlite.prepare("UPDATE tasks SET prompt='changed' WHERE id='art10'").run() } finally { db.sqlite.close() }
+    }
+    const changed = await receiver.read('start', manual, 400)
+    mutate = undefined; assert.match(changed.message,/来源清单已变化/)
+    assert.equal((await readdir(receiver.media)).length,2)
+    console.log('PASS changed snapshot after disconnection rejected without import')
+    slow = 1350
+    const pending = receiver.read('start', manual)
+    pending.catch(e => { unexpected = e })
+    const running = await until(live, large ? 45000 : 12000)
+    await source.read('upload-limit',{uploadMiB: .25})
+    assert.equal((await source.read('grants')).uploadMiB,.25)
+    await source.read('upload-limit',{uploadMiB: 5})
+    await receiver.read('stop', { jobId: running.jobId, syncId: running.syncId, mode: 'discard' }, 202)
+    assert((await pending).discarded)
+    assert.equal((await receiver.state()).phase,'cancelled')
+    assert(!(await receiver.read('slots'))[0].cooldownUntil)
+    assert(!(await readdir(receiver.data)).some(x => x.startsWith('backup-restore-work-')))
+    console.log('PASS interrupted tunnel and explicit discard release both leases without cooldown or staging residue')
+  }
+  if (!large) await interruptedRuns()
+  const before = dropped
+  cuts = large ? [720 * 1024 * 1024, 38 * 1024 * 1024] : [3500000, 9000000]
   const observer = new AbortController(), at = Date.now()
-  const watching = receiver.read('start', manual, 200, observer.signal).catch(e => { if (!observer.signal.aborted) throw e })
+  const watching = receiver.read('start', large ? initial : manual, 200, observer.signal).catch(e => { if (!observer.signal.aborted) throw e })
   watching.catch(e => { unexpected = e })
-  const state = await until(live)
+  const state = await until(live,large ? 45000 : 12000)
   observer.abort(); await watching
   assert.equal(state.sync.slot, 2); assert.equal(state.sync.trigger, 'manual')
   assert.equal(state.progressPercent, Math.floor(100 * state.sync.bytes / state.sync.plan.neededBytes))
@@ -217,13 +291,28 @@ try {
   assert.equal(state.sync.plan.neededFiles,count - 1)
   await Promise.all([permissions(source), permissions(receiver)])
   await source.read('policy', { ...update, revision: 1, automatic: true })
-  await delay(Math.max(0, 19100 - (Date.now() - at)))
+  await delay(large ? 1200 : Math.max(0, 19100 - (Date.now() - at)))
   const still = await receiver.state()
-  assert(still.active && still.sync.bytes > state.sync.bytes && still.progressPercent < 100, still.message)
+  assert(still.active && still.sync.bytes > state.sync.bytes && still.progressPercent < 100, JSON.stringify([still.message,still.sync]))
   slow = 0
-  const completed = await until(async () => { const s = await receiver.state(); return !s.active && s }, 40000)
+  // Exercise changing a live limit, then leave the remaining test time for
+  // transport recovery, the real database merge and a full post-commit read.
+  if (large) assert.equal((await source.read('upload-limit', { uploadMiB: 0 })).uploadMiB, 0)
+  let mark = 0, files = 0, stage = ''
+  const completed = await until(async () => {
+    const s = await receiver.state()
+    if (large && (s.sync.bytes > mark || s.sync.files >= files || stage !== s.sync.stage || !s.active)) {
+      stage = s.sync.stage
+      console.log(`${Date.now() - at} ms`, stage, 'MiB', Math.round(s.sync.bytes / 1048576), 'verified', s.sync.files, 'retries', s.sync.retries)
+      mark = s.sync.bytes + 96 * 1048576
+      files = s.sync.files + 1000
+    }
+    return !s.active && s
+  },large ? 210000 : 40000)
   assert.equal(completed.phase, 'completed', completed.message); assert.equal(completed.progressPercent,100)
   assert(completed.sync.committed && completed.sync.confirmed && completed.sync.cooldown)
+  assert.equal(completed.syncId, state.syncId); assert.equal(cuts.length,0); assert(completed.sync.retries >= 2)
+  assert.equal(dropped - before,2)
   assert.equal(completed.processedBytes,completed.totalBytes); assert.equal(completed.processedFiles,completed.totalFiles)
   assert.equal((await source.state()).syncId,completed.syncId)
   assert((await receiver.read('/api/auth/status')).submissionsPaused)
@@ -242,9 +331,11 @@ try {
   try {
     const rows = db.sqlite.prepare('SELECT file_path,sha256 FROM task_images').all()
     assert.equal(rows.length, count + 3)
+    assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM tasks').get().n, Math.ceil(count / groupSize) + 3)
     for (const row of rows) assert.equal(sha(await readFile(path.join(receiver.data,'media',row.file_path))),row.sha256)
   } finally { db.sqlite.close() }
-  console.log(`PASS ${count} synthetic media over throttled proxy, ${completed.totalBytes} delta bytes, every hash verified; observer closed, login/logout, access limits, progress, manual pause and cooldown`)
+  console.log(`PASS ${count} synthetic media (${Math.ceil(count / groupSize)} tasks) over loopback proxy, ${completed.totalBytes} delta bytes, every hash verified; observer closed, login/logout, access limits, progress, manual pause and cooldown`)
+  if (!large) await largePlan()
 } finally {
   for (const s of sockets) s.destroy()
   if (proxy.listening) await new Promise(resolve => proxy.close(resolve))

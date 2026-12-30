@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { changeSyncPolicy, issueSyncCode, revokeSyncGrant, syncGrants, type SyncGrants, type SyncInterval, type SyncSchedule } from '../lib/backendBackup'
+import { changeSyncPolicy, issueSyncCode, revokeSyncGrant, setSyncUploadLimit, syncGrants, type SyncGrants, type SyncInterval, type SyncSchedule } from '../lib/backendBackup'
 import Switch from './Switch'
 import SyncSourcePause from './SyncSourcePause'
 import { copyTextToClipboard } from '../lib/clipboard'
@@ -74,6 +74,10 @@ function PolicyEditor({ grant, refresh }: { grant: SyncGrants['grants'][number];
 
 export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
   const [data, setData] = useState<SyncGrants>()
+  const [rateDraft, setRateDraft] = useState<string | null>(null)
+  const rateText = rateDraft ?? String(data?.uploadMiB ?? 5)
+  const rate = Number(rateText)
+  const validRate = rateText.trim() !== '' && (rate === 0 || (rate >= 0.001 && rate <= 1024))
   const [issued, setIssued] = useState<{ id: string; code: string }>()
   const [until, setUntil] = useState(0)
   const [seconds, setSeconds] = useState(0)
@@ -134,6 +138,17 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
     } catch (err) { toast(err instanceof Error ? t(err.message) : t('操作失败'), 'error') }
     finally { setBusy(false) }
   }
+  async function saveRate() {
+    if (busy || !validRate) return
+    setBusy(true); version.current++
+    try {
+      const saved = await setSyncUploadLimit(rate)
+      setData(previous => previous && { ...previous, uploadMiB: saved.uploadMiB })
+      setRateDraft(null)
+      toast(t('已更新同步总上传限速'), 'success')
+    } catch (err) { toast(err instanceof Error ? t(err.message) : t('操作失败'), 'error') }
+    finally { setBusy(false) }
+  }
   const pending = seconds > 0 ? data?.pending : null
   return <fieldset disabled={disabled || busy} className="min-w-0 space-y-3 pb-4">
     <div>
@@ -151,6 +166,17 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
       </div>}
       {data?.sourceEnabled && <SyncSourcePause />}
     </div>
+    {data?.sourceEnabled && <div className="space-y-2 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="sync-total-rate" className="mr-auto font-medium">{t('同步总上传限速')}</label>
+        <input id="sync-total-rate" className={`${field} max-w-28`} inputMode="decimal" type="number" min="0" max="1024" step="any"
+          value={rateText} aria-invalid={!validRate} onChange={e => setRateDraft(e.target.value)} />
+        <span className={muted}>MiB/s</span>
+        <button type="button" className={neutral} disabled={!validRate || rate === data.uploadMiB} onClick={() => void saveRate()}>{t('保存')}</button>
+      </div>
+      <p className={muted}>{t('所有接收端共享。默认 5 MiB/s，0 不限速。保存后对当前传输生效，不限制网页下载。')}</p>
+      {!validRate && <p role="alert" className="text-xs text-red-500">{t('请输入 0.001 至 1024 MiB/s，或填 0 不限速')}</p>}
+    </div>}
     {data?.sourceEnabled && <div className="space-y-3 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
       <div className="flex items-start justify-between gap-3 border-b border-gray-100 pb-3 dark:border-white/10">
         <div><div className="font-medium">{t('同时同步使用码用户作品')}</div>

@@ -126,6 +126,7 @@ export async function checkSyncConnection(address: string, signal: AbortSignal) 
 
 export interface SyncGrants {
   sourceEnabled: boolean
+  uploadMiB: number
   homePath: string
   syncServerPath: string
   fingerprint: string
@@ -136,6 +137,12 @@ export async function changeSyncPolicy(id: string, revision: number, schedule: S
   return readResponseJson<{ ok: boolean }>(await appFetch('/api/admin/instance-sync/policy', {
     method: 'POST', cache: 'no-store', credentials: 'include', redirect: 'error', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id, revision, schedule, automatic }),
+  }))
+}
+export async function setSyncUploadLimit(uploadMiB: number) {
+  return readResponseJson<{ uploadMiB: number }>(await appFetch('/api/admin/instance-sync/upload-limit', {
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uploadMiB }),
   }))
 }
 export async function setSourcePaused(paused: boolean) {

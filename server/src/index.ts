@@ -141,6 +141,7 @@ app.addHook('preHandler', async (request, reply) => {
   const isMaintenanceExempt = route === `${appConfig.apiBasePath}/api/auth/admin/login`
     || (syncing && route === `${appConfig.apiBasePath}/api/auth/code/login`)
     || (syncing && maintenance.operation === 'instance_sync_send' && route === `${appConfig.apiBasePath}/api/admin/instance-sync/policy`)
+    || (syncing && maintenance.operation === 'instance_sync_send' && route === `${appConfig.apiBasePath}/api/admin/instance-sync/upload-limit`)
     || route === `${appConfig.apiBasePath}/api/auth/logout`
     || route === `${appConfig.apiBasePath}/api/admin/data/stop`
     || route === `${appConfig.apiBasePath}/api/admin/instance-sync/stop`
