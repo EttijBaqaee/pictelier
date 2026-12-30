@@ -160,7 +160,8 @@ try {
     upstream.pipe(new Transform({ transform(bytes, _, next) {
       total += bytes.length
       if (media && cut && total > 1500000) { cut = false; client.destroy(); upstream.destroy(); next(); return }
-      if (media && slow && total > 200000) setTimeout(next, slow, null, bytes)
+      // Limit bytes/ms, not chunks/ms: Linux can coalesce into 64 KiB reads.
+      if (media && slow && total > 200000) setTimeout(next, Math.ceil(bytes.length / slow), null, bytes)
       else next(null, bytes)
     } })).pipe(client)
   })
@@ -193,7 +194,7 @@ try {
   assert(!(await receiver.read('slots'))[0].cooldownUntil)
   assert.equal((await source.state()).phase, 'failed')
   console.log('PASS tunnel cut detected on both peers')
-  slow = 30
+  slow = 1350
   let unexpected
   const live = async () => { if (unexpected) throw unexpected; const s = await receiver.state(); return s.active && s.sync?.bytes > 1000000 && s }
   const pending = receiver.read('start', manual)
