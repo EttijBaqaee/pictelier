@@ -1276,8 +1276,8 @@ export default function InputBar() {
     const imagesHeight = imagesRef.current?.offsetHeight ?? 0
     const fixedOverhead = imagesHeight + 140
 
-    // textarea 最大高度 = 页面 40% 减去固定开销，至少保留 80px
-    const maxH = Math.max(window.innerHeight * 0.4 - fixedOverhead, 80)
+    const height = window.visualViewport?.height ?? window.innerHeight
+    const maxH = Math.max(height * 0.4 - fixedOverhead, height < 540 ? 48 : 80)
 
     // 1. 关闭过渡动画，设高度为 0 以获取真实的文本内容高度
     el.style.transition = 'none'
@@ -1310,8 +1310,21 @@ export default function InputBar() {
   }, [inputImages.length, Boolean(maskDraft), maskPreviewUrl, adjustTextareaHeight])
 
   useEffect(() => {
-    window.addEventListener('resize', adjustTextareaHeight)
-    return () => window.removeEventListener('resize', adjustTextareaHeight)
+    const viewport = window.visualViewport
+    const layout = cardRef.current?.closest<HTMLElement>('.home-workspace')
+    const resize = () => {
+      if (viewport && viewport.scale === 1) layout?.style.setProperty('--visible-height', `${viewport.height}px`)
+      else layout?.style.removeProperty('--visible-height')
+      adjustTextareaHeight()
+    }
+    resize()
+    window.addEventListener('resize', resize)
+    viewport?.addEventListener('resize', resize)
+    return () => {
+      window.removeEventListener('resize', resize)
+      viewport?.removeEventListener('resize', resize)
+      layout?.style.removeProperty('--visible-height')
+    }
   }, [adjustTextareaHeight])
 
   const toggleMobileCollapsed = useCallback(() => {
@@ -1695,7 +1708,7 @@ export default function InputBar() {
 
   const renderImageThumbs = () => {
     return (
-      <div ref={imagesRef} aria-busy={isSubmittingTask}>
+      <div ref={imagesRef} aria-busy={isSubmittingTask} className="input-reference-list tiny-scrollbar">
         <fieldset disabled={isSubmittingTask} className="m-0 min-w-0 border-0 p-0">
           <div className="mb-3 grid grid-cols-[repeat(auto-fill,52px)] justify-between gap-x-2 gap-y-3">
             {inputImages.map((img) => renderImageThumb(img))}
@@ -2144,7 +2157,7 @@ export default function InputBar() {
       {markupEditorImageId && inputImages.some(image => image.id === markupEditorImageId) && <MarkupEditorModal source={inputImages.find(image => image.id === markupEditorImageId)!.dataUrl} initial={maskDraft?.kind === 'markup' && maskDraft.targetImageId === markupEditorImageId ? maskDraft.maskDataUrl : undefined} onClose={() => setMarkupEditorImageId(null)} onSave={maskDataUrl => useStore.getState().setMaskDraft({ kind: 'markup', targetImageId: markupEditorImageId, maskDataUrl, updatedAt: Date.now() })} />}
       {renderMobileActionSheet()}
 
-      <div data-input-bar className={`safe-bottom-floating sm:safe-bottom-floating-sm fixed left-1/2 -translate-x-1/2 z-30 w-full max-w-4xl px-3 sm:px-4 transition-all duration-300 ${detailTaskId ? 'max-md:hidden' : ''}`}>
+      <div data-input-bar className={`home-composer relative z-30 mx-auto w-full min-w-0 max-w-4xl px-3 sm:px-4 ${detailTaskId ? 'max-md:hidden' : ''}`}>
         {selectedTaskIds.length > 0 && (
           <div className="flex justify-center mb-3">
             <div className="bg-gray-800/90 dark:bg-gray-800/90 backdrop-blur shadow-lg rounded-full flex items-center p-1 border border-white/10 pointer-events-auto">

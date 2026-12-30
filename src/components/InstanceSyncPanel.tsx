@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '../lib/i18n'
-import { checkSyncConnection, mergeFromInstance, syncChannelError, syncChannelRecovery, syncSlots, type SyncConfig, type SyncInterval, type SyncSlot, type SyncSlotUpdate } from '../lib/backendBackup'
+import { checkSyncConnection, mergeFromInstance, refreshSyncPolicy, syncChannelError, syncChannelRecovery, syncSlots, type SyncConfig, type SyncInterval, type SyncSlot, type SyncSlotUpdate } from '../lib/backendBackup'
 import { refreshAuthStatus, useStore } from '../store'
 import Switch from './Switch'
-import SyncGrantPanel, { Fingerprint, ScheduleSummary } from './SyncGrantPanel'
+import SyncGrantPanel, { cadence, Fingerprint } from './SyncGrantPanel'
+import { localHours, localZone } from '../lib/syncTime'
 import { ReservationList, syncDate } from './SyncReservations'
 
 const field = 'mt-1.5 block w-full rounded-xl border border-gray-200/80 bg-gray-50/60 px-3 py-2 text-sm text-gray-800 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-400/15 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-100'
@@ -81,6 +82,9 @@ export default function InstanceSyncPanel({ disabled }: { disabled: boolean }) {
   const code = useRef<HTMLInputElement>(null)
   const [renew, setRenew] = useState(false)
   const saved = slots?.find(s => s.slot === slot)
+  const sourcePlan = saved?.scheduleUtc ?? saved?.schedule
+  const hoursFromSource = sourcePlan?.window && localHours(sourcePlan)
+  const [readingPolicy, setReadingPolicy] = useState(false)
   // Discard the old plan once on automatic shutdown, not on every poll while offline.
   useEffect(() => {
     if (saved?.channelUnavailable || saved?.automatic === false) setDraft(null)
@@ -99,7 +103,7 @@ export default function InstanceSyncPanel({ disabled }: { disabled: boolean }) {
   const manualBlocked = saved?.reservation?.manual || coolingDown
   const planChanged = canReuse && (saved.enabled !== enabled || !sameInterval(saved.interval, interval))
   const stalePlan = canReuse && planRevision !== saved.planRevision
-  const canSavePlan = planChanged && !invalid && !stalePlan && Boolean(planRevision)
+  const canSavePlan = planChanged && !invalid && !stalePlan && Boolean(planRevision) && saved.automatic !== false
   const scope = canReuse ? (saved.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')) : t('以来源端签发的配对码为准，可能包含使用码及用户作品')
   const showToast = useStore(s => s.showToast)
   const confirm = useStore(s => s.setConfirmDialog)
@@ -140,6 +144,17 @@ export default function InstanceSyncPanel({ disabled }: { disabled: boolean }) {
     }, Math.min(15000, Math.max(5000, next - Date.now() + 1000)))
     return () => { alive = false; window.clearTimeout(timer) }
   }, [open, sender, active, slots, busy])
+
+  async function refreshHours() {
+    if (disabled || busy || !canReuse) return
+    setBusy(true); setReadingPolicy(true); setError('')
+    try {
+      setSlots(await refreshSyncPolicy(savedConfig(saved)))
+      showToast(t('已刷新发送端时段'), 'success')
+    } catch (err) {
+      showToast(t('未能刷新，仍显示上次获取的时段。') + ' ' + (err instanceof Error ? t(err.message) : ''), 'error')
+    } finally { setReadingPolicy(false); setBusy(false) }
+  }
 
   async function save(action: 'pair' | 'plan' | 'clear') {
     if (busy || disabled) return
@@ -235,6 +250,62 @@ export default function InstanceSyncPanel({ disabled }: { disabled: boolean }) {
           {slots.some(s => s.slot === id && s.latest?.status === 'failed') && <span className="ml-1 text-red-600 dark:text-red-400">{t('失败')}</span>}
         </button>)}
       </div>
+      {canReuse && <section aria-live="polite" className="space-y-1 rounded-xl border border-blue-400/25 bg-blue-500/5 px-3 py-2.5 text-blue-900 dark:text-blue-100">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <h4 className="text-sm font-medium">{t('发送端允许的定时同步时段')}</h4>
+          <button type="button" className="rounded-lg px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-500/10 disabled:opacity-50 dark:text-blue-300" onClick={() => void refreshHours()}>{readingPolicy ? t('读取中...') : t('刷新时段')}</button>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <strong className="select-text text-base font-semibold tabular-nums">{hoursFromSource?.start && hoursFromSource.end
+            ? `${hoursFromSource.start} – ${hoursFromSource.start > hoursFromSource.end ? t('次日 {0}', hoursFromSource.end) : hoursFromSource.end}`
+            : t('暂时无法读取同步时段，请稍后再试。')}</strong>
+          <span className="text-xs">{localZone()}</span>
+        </div>
+        <p className="text-xs leading-5">{saved.automatic === false ? t('发送端已关闭自动同步，以上时段暂不生效。') : t('仅限制定时任务的开始时间，不含结束时刻。手动同步不受此限制。')}</p>
+        <div className="mt-2 space-y-1 border-t border-blue-400/20 pt-2">
+          <p className="font-medium">{t('本机当前生效：{0}', cadence(saved.enabled && saved.automatic !== false ? saved.interval : undefined))}</p>
+          {saved.enabled && saved.automatic !== false && !!saved.nextAt && <p className="text-xs">{t('下次计划：{0}', syncDate(saved.nextAt))}</p>}
+        </div>
+      </section>}
+      {canReuse && <>
+      <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
+        <div className="flex items-center justify-between gap-2 font-medium">{t('本机定时同步')}<Switch disabled={saved.automatic === false} checked={enabled && saved.automatic !== false} onChange={value => editPlan({ enabled: value })} label={t('本机定时同步')} /></div>
+        {saved.automatic === false && <p className={muted}>{t('被同步端已禁止自动同步，仅允许手动同步')}</p>}
+        {(planChanged || invalid) && <p className="text-sm font-medium text-amber-700 dark:text-amber-300" role="status">{t('待保存：{0}', invalid ? t('请检查间隔') : enabled ? cadence(interval) : t('关闭定时同步'))}</p>}
+        {enabled && saved.automatic !== false && <>
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1 dark:bg-white/[0.06]">
+            {(['hours', 'days'] as const).map(id => <button type="button" key={id} aria-pressed={unit === id} onClick={() => { if (unit !== id) editPlan({ unit: id }) }}
+              className={`rounded-lg px-1 py-2 text-xs font-medium ${unit === id ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-700 dark:text-blue-300' : 'text-gray-500 dark:text-gray-400'}`}>
+              {id === 'hours' ? t('按小时和分钟') : t('按天数')}
+            </button>)}
+          </div>
+          {unit === 'days' ? <label className={`block ${muted}`}>{t('间隔天数')}
+            <input type="number" inputMode="numeric" min={1} max={365} step={1} className={field} value={days} onChange={e => editPlan({ days: e.target.value })} /></label>
+            : <div className={`grid grid-cols-2 gap-2 ${muted}`}>
+              <label>{t('间隔小时数')}<input type="number" inputMode="numeric" min={0} max={8760} step={1} className={field} value={hours} onChange={e => editPlan({ hours: e.target.value })} /></label>
+              <label>{t('分钟')}<input type="number" inputMode="numeric" min={0} max={59} step={1} className={field} value={mins} onChange={e => editPlan({ mins: e.target.value })} /></label>
+            </div>}
+          <details className={muted}><summary className="cursor-pointer">{t('最短间隔 15 分钟。定时同步只在来源端允许的时段内开始。')}</summary>
+            <p>{t('来源端有任务时先等待，满 30 分钟、到下一周期或时段结束时跳过本次，以最早者为准。')}</p>
+            <p>{t('每日按 UTC 固定，夏令时切换后本地时刻会变化。')}</p>
+          </details>
+          {invalid && <p role="alert" className="text-xs text-red-500">{invalid}</p>}
+        </>}
+        {stalePlan && <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{t('计划已在别处修改，请恢复已保存配置后再编辑。')}</p>}
+        {canSavePlan && saved.reservation && <p className="text-xs leading-5 text-amber-700 dark:text-amber-300">{t('保存新计划会撤销此槽位的旧定时预约，不影响等待中的手动同步。')}</p>}
+        {(planChanged || invalid || stalePlan) && <div className="grid grid-cols-2 gap-2">
+          <button type="button" className="rounded-xl border border-gray-200 px-2 py-2 dark:border-white/15" onClick={() => select(slot, slots)}>{stalePlan ? t('恢复已保存配置') : t('取消修改')}</button>
+          <button type="button" disabled={!canSavePlan} onClick={() => void save('plan')} className="rounded-xl bg-blue-500 px-2 py-2 font-medium text-white hover:bg-blue-600 disabled:opacity-50">{t('保存计划')}</button>
+        </div>}
+        {!!saved.lastAt && saved.result && <p className={muted}>{t('上次定时或预约同步：{0} · {1}', syncDate(saved.lastAt), t(status[saved.result]))}</p>}
+      </div>
+      <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
+        <button type="button" disabled={manualBlocked} onClick={start} className="w-full rounded-xl bg-blue-500 py-2.5 font-medium text-white transition hover:bg-blue-600 disabled:opacity-60">{saved.reservation?.manual ? t('手动同步等待中') : t('手动同步')}</button>
+        {coolingDown && <p role="status" className="text-xs font-medium tabular-nums text-blue-700 dark:text-blue-300">{t('下次可手动同步：{0}', syncDate(cooldownUntil, true))}</p>}
+        <p className={muted}>{t('双方均需升级至 0.3.66.30 或更高版本。手动同步不受时段限制，来源端忙时最多等待 30 分钟。')}</p>
+        <p className={muted}>{t('手动同步成功、增量保存成功或提交待确认后冷却 15 分钟。失败、中止或丢弃不新增冷却。')}</p>
+      </div>
+      </>}
       {saved?.latest && <div className={`select-text break-words rounded-lg px-3 py-2 text-xs leading-5 ${saved.latest.status === 'failed' ? 'bg-red-500/10 text-red-700 dark:text-red-300' : 'bg-gray-500/5'}`}>
         <p>{t('槽位 {0}', saved.slot)} · {syncDate(saved.latest.at, true)} · {t(saved.latest.trigger === 'manual' ? '手动同步' : saved.latest.trigger === 'manual-wait' ? '手动等待' : saved.latest.trigger === 'reserved' ? '自动预约' : '定时同步')}</p>
         <p>{t(saved.latest.message)}</p><code>{saved.latest.id}</code>
@@ -265,46 +336,12 @@ export default function InstanceSyncPanel({ disabled }: { disabled: boolean }) {
         <p className={muted}>{scope}</p>
         {canReuse && saved.includeUsers && <p className={muted}>{t('保留作品原归属。只导入有作品的使用码，默认停用且未授权节点。')}</p>}
       </div>
-      {!canReuse ? <div className="space-y-2">
+      {!canReuse && <div className="space-y-2">
         <p className={muted}>{t('配对成功后，可手动同步或设置定时计划。')}</p>
         <button type="button" onClick={() => void save('pair')} className="w-full rounded-xl bg-blue-500 py-2.5 font-medium text-white transition hover:bg-blue-600 disabled:opacity-60">{t('配对并保存')}</button>
-      </div> : <>
-      <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
-        <button type="button" disabled={manualBlocked} onClick={start} className="w-full rounded-xl bg-blue-500 py-2.5 font-medium text-white transition hover:bg-blue-600 disabled:opacity-60">{saved.reservation?.manual ? t('手动同步等待中') : t('手动同步')}</button>
-        {coolingDown && <p role="status" className="text-xs font-medium tabular-nums text-blue-700 dark:text-blue-300">{t('下次可手动同步：{0}', syncDate(cooldownUntil, true))}</p>}
-        <p className={muted}>{t('双方均需升级至 0.3.66.30 或更高版本。手动同步不受时段限制，来源端忙时最多等待 30 分钟。')}</p>
-        <p className={muted}>{t('手动同步成功、增量保存成功或提交待确认后冷却 15 分钟。失败、中止或丢弃不新增冷却。')}</p>
-      </div>
-      <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
-        <div className="flex items-center justify-between gap-2 font-medium">{t('定时同步')}<Switch disabled={saved.automatic === false} checked={enabled && saved.automatic !== false} onChange={value => editPlan({ enabled: value })} label={t('定时同步')} /></div>
-        {saved.automatic === false && <p className={muted}>{t('被同步端已禁止自动同步，仅允许手动同步')}</p>}
-        {enabled && <>
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1 dark:bg-white/[0.06]">
-            {(['hours', 'days'] as const).map(id => <button type="button" key={id} aria-pressed={unit === id} onClick={() => { if (unit !== id) editPlan({ unit: id }) }}
-              className={`rounded-lg px-1 py-2 text-xs font-medium ${unit === id ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-700 dark:text-blue-300' : 'text-gray-500 dark:text-gray-400'}`}>
-              {id === 'hours' ? t('每 N 小时') : t('每 N 天')}
-            </button>)}
-          </div>
-          {unit === 'days' ? <label className={`block ${muted}`}>{t('间隔天数')}
-            <input type="number" inputMode="numeric" min={1} max={365} step={1} className={field} value={days} onChange={e => editPlan({ days: e.target.value })} /></label>
-            : <div className={`grid grid-cols-2 gap-2 ${muted}`}>
-              <label>{t('间隔小时数')}<input type="number" inputMode="numeric" min={0} max={8760} step={1} className={field} value={hours} onChange={e => editPlan({ hours: e.target.value })} /></label>
-              <label>{t('分钟')}<input type="number" inputMode="numeric" min={0} max={59} step={1} className={field} value={mins} onChange={e => editPlan({ mins: e.target.value })} /></label>
-            </div>}
-          <p className={muted}>{t('最短间隔 15 分钟。定时同步只在来源端允许的时段内开始。')}</p>
-          <p className={muted}>{t('来源端有任务时先等待，满 30 分钟、到下一周期或时段结束时跳过本次，以最早者为准。')}</p>
-          {invalid && <p role="alert" className="text-xs text-red-500">{invalid}</p>}
-        </>}
-        {saved.schedule && <ScheduleSummary plan={saved.schedule} interval={interval} windowOnly={Boolean(invalid)} />}
-        {saved.nextAt && !planChanged && <p className={muted}>{t('下次计划：{0}', syncDate(saved.nextAt))}</p>}
-        {saved.lastAt && saved.result && <p className={muted}>{t('上次定时或预约同步：{0} · {1}', syncDate(saved.lastAt), t(status[saved.result]))}</p>}
-        {stalePlan && <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{t('计划已在别处修改，请恢复已保存配置后再编辑。')}</p>}
-        {canSavePlan && saved.reservation && <p className="text-xs leading-5 text-amber-700 dark:text-amber-300">{t('保存新计划会撤销此槽位的旧定时预约，不影响等待中的手动同步。')}</p>}
-        <button type="button" disabled={!canSavePlan} onClick={() => void save('plan')} className="w-full rounded-xl border border-gray-200/80 bg-gray-50/60 py-2.5 font-medium text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-gray-200">{t('保存计划')}</button>
-      </div>
-      </>}
+      </div>}
       {saved && <div className="flex flex-wrap justify-end gap-2">
-        {(!canReuse || planChanged || invalid || stalePlan) && <button type="button" className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs hover:bg-gray-100 dark:border-white/15 dark:bg-white/5" onClick={() => select(slot, slots)}>{t('恢复已保存配置')}</button>}
+        {!canReuse && <button type="button" className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs hover:bg-gray-100 dark:border-white/15 dark:bg-white/5" onClick={() => select(slot, slots)}>{t('恢复已保存配置')}</button>}
         {canReuse && <button type="button" className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs hover:bg-gray-100 dark:border-white/15 dark:bg-white/5" onClick={() => { setError(''); setRenew(true) }}>{t('重新配对')}</button>}
         <button type="button" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 hover:bg-red-100 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-300" onClick={() => confirm({ title: t('清空槽位'), message: t('移除本机地址、授权和定时计划，不删除作品。如需撤销对端授权，请在来源实例操作。'), tone: 'danger', confirmText: t('确认清空'), action: () => void save('clear') })}>{t('清空槽位')}</button></div>}
     </fieldset>}

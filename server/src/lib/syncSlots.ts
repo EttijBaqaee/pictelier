@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { decryptText, encryptText } from './crypto.js'
 import { sourceHomeUrl } from './instanceTransfer.js'
 import { appendManagementOperationLog, getBackupJobState, storageLock } from './maintenance.js'
-import { allowedAt, AutoBlocked, busyDeadline, nextOpening, nextSchedule, policySchema, SourceBusy, WindowClosed, type SyncPolicy } from './syncSchedule.js'
+import { allowedAt, AutoBlocked, busyDeadline, nextOpening, nextSchedule, policySchema, SourceBusy, utcSchedule, WindowClosed, type SyncPolicy } from './syncSchedule.js'
 import { channelIssue, notifySyncIssue, policyNotice, resolveSyncIssue } from './syncInbox.js'
 import { codeSchema, cooldownUntil, identity, invalid, maskedFingerprint, readGrant, receiverConfig, rejected, sameConfig, sameReceiver, slotConfig, SyncCooldown, type ReceiverConfig, type Context, type Grant } from './syncPairing.js'
 
@@ -80,6 +80,7 @@ export function slotList(app: Context, now = Date.now()) {
     return { ...visible, ...effective(slot), fingerprint: fingerprint ? maskedFingerprint(fingerprint) : undefined,
       cooldownUntil: until, reservation: grant ? visibleOrder : undefined, planRevision: grant ? revision(slot, grant) : undefined,
       paired: Boolean(grant), schedule: grant && (policy?.schedule ?? grant.schedule), automatic: policy?.automatic ?? true,
+      scheduleUtc: grant && utcSchedule(policy?.schedule ?? grant.schedule),
       nextAt: grant && slot.nextAt !== null ? opening(slot.nextAt) : null }
   })
 }
@@ -194,9 +195,9 @@ export function acceptPolicy(app: FastifyInstance, grant: Grant, policy?: SyncPo
   app.db.setAppSetting(key, slots)
   if (policy.revision > 0) {
     policyNotice(app, slot.slot)
-    const { start, end } = policy.schedule.window
+    const { start, end } = utcSchedule(policy.schedule).window
     appendManagementOperationLog(app, { operation: 'instance_sync_receive', status: 'completed', createdAt: new Date(now).toISOString(),
-      title: '来源端已修改同步策略', detail: `槽位 ${slot.slot} · ${maskedFingerprint(grant.source)} · ${start}–${end} UTC+8 · ${policy.automatic ? '允许自动同步' : '仅手动同步'}` })
+      title: '来源端已修改同步策略', detail: `本机接收槽位 ${slot.slot} · ${maskedFingerprint(grant.source)} · ${start}–${end} UTC · ${policy.automatic ? '允许自动同步' : '仅手动同步'}` })
   }
 }
 export function manualInput(app: Context, body: unknown) {

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { asUtc, localHours, localZone, syncDate, utcHours } from '../lib/syncTime'
+import { shortFingerprint } from '../lib/syncDisplay'
 import { changeSyncPolicy, issueSyncCode, revokeSyncGrant, setSyncUploadLimit, syncGrants, type SyncGrants, type SyncInterval, type SyncSchedule } from '../lib/backendBackup'
 import Switch from './Switch'
 import SyncSourcePause from './SyncSourcePause'
@@ -10,24 +12,22 @@ const muted = 'text-xs leading-5 text-gray-500 dark:text-gray-400'
 const button = 'min-h-10 rounded-xl border px-3 py-2 text-sm font-medium transition disabled:opacity-50'
 const danger = `${button} border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20`
 const neutral = `${button} border-gray-200 bg-white text-gray-700 hover:bg-gray-100 dark:border-white/15 dark:bg-white/5 dark:text-gray-200 dark:hover:bg-white/10`
-const date = (ms: number) => new Date(ms).toLocaleString()
+const date = (ms: number) => syncDate(ms, true)
 const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3))
 const field = 'block min-w-0 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm tabular-nums dark:border-white/15 dark:bg-gray-800'
 
-export function ScheduleSummary({ plan, interval, windowOnly }: { plan: SyncSchedule; interval?: SyncInterval; windowOnly?: boolean }) {
-  if (!plan.window) return <p className={muted}>{t('同步时间或允许时段无效')}</p>
-  const { start, end } = plan.window
-  const cadence = !interval ? t('仅手动同步') : interval.unit === 'days' ? t('每 {0} 天', interval.days)
+export function cadence(interval?: SyncInterval) {
+  return !interval ? t('仅手动同步') : interval.unit === 'days' ? t('每 {0} 天', interval.days)
     : interval.minutes < 60 ? t('每 {0} 分钟', interval.minutes) : interval.minutes % 60 === 0 ? t('每 {0} 小时', interval.minutes / 60)
     : t('每 {0} 小时 {1} 分钟', Math.floor(interval.minutes / 60), interval.minutes % 60)
-  return <p className={muted}>
-    {!windowOnly && `${cadence} · `}{t('定时同步时段：{0} 至 {1}', start, start > end ? t('次日 {0}', end) : end)} · UTC+8
-  </p>
 }
 
-function shortFingerprint(value: string) {
-  // Also mask replies from a server that has not yet been upgraded.
-  return /^[a-f0-9]{8}(?:…|[a-f0-9]{48})[a-f0-9]{8}$/.test(value) ? `${value.slice(0, 8)}…${value.slice(-8)}` : '…'
+function ScheduleSummary({ plan }: { plan: SyncSchedule }) {
+  if (!plan.window) return <p className={muted}>{t('同步时间或允许时段无效')}</p>
+  const { start, end } = localHours(plan)
+  return <p className={muted}>
+    {t('定时同步时段：{0} 至 {1}', start, start > end ? t('次日 {0}', end) : end)} · {localZone()}
+  </p>
 }
 
 export function Fingerprint({ label, value }: { label: string; value: string }) {
@@ -45,8 +45,8 @@ function PolicyEditor({ grant, refresh }: { grant: SyncGrants['grants'][number];
   async function save(automatic: boolean, edit = false) {
     setBusy(true)
     try {
-      const window = edit && draft ? { start: draft.start, end: draft.end } : grant.schedule.window
-      await changeSyncPolicy(grant.id, edit && draft ? draft.revision : grant.revision, { window }, automatic)
+      const schedule = edit && draft ? utcHours(draft) : asUtc(grant.scheduleUtc ?? grant.schedule)
+      await changeSyncPolicy(grant.id, edit && draft ? draft.revision : grant.revision, schedule, automatic)
       setDraft(undefined)
       toast(t('已更新同步策略'), 'success')
     } catch (err) { toast(err instanceof Error ? t(err.message) : t('保存失败'), 'error') }
@@ -59,14 +59,14 @@ function PolicyEditor({ grant, refresh }: { grant: SyncGrants['grants'][number];
         <label className={muted}>{t('开始时间')}<input type="time" className={field} value={draft.start} onChange={e => setDraft({ ...draft, start: e.target.value })} /></label>
         <label className={muted}>{t('结束时间')}<input type="time" className={field} value={draft.end} onChange={e => setDraft({ ...draft, end: e.target.value })} /></label>
       </div>
-      <p className={muted}>UTC+8 · {t('每段 1 分钟至 12 小时，可跨午夜，不含结束时刻。时段外的定时同步会预约到下次开放。')}</p>
+      <p className={muted}>{localZone()} · {t('每日按 UTC 固定，夏令时切换后本地时刻会变化。')} {t('每段 1 分钟至 12 小时，可跨午夜，不含结束时刻。时段外的定时同步会预约到下次开放。')}</p>
       {draft.revision !== grant.revision && <p role="alert" className="text-xs text-red-500">{t('授权策略已变更，请取消后重新编辑')}</p>}
       <div className="grid grid-cols-2 gap-2">
         <button type="button" className={neutral} disabled={!draft.start || !draft.end || !duration || duration > 720 || draft.revision !== grant.revision} onClick={() => void save(grant.automatic, true)}>{t('保存')}</button>
         <button type="button" className={neutral} onClick={() => setDraft(undefined)}>{t('取消')}</button>
       </div>
     </> : <div className="grid grid-cols-2 gap-2">
-      <button type="button" className={neutral} onClick={() => setDraft({ ...grant.schedule.window, revision: grant.revision })}>{t('修改同步时段')}</button>
+      <button type="button" className={neutral} onClick={() => setDraft({ ...localHours(grant.scheduleUtc ?? grant.schedule), revision: grant.revision })}>{t('修改同步时段')}</button>
       <button type="button" className={neutral} onClick={() => confirm({ title: toggle, message: note, confirmText: toggle, action: () => void save(!grant.automatic) })}>{toggle}</button>
     </div>}
   </fieldset>
@@ -85,7 +85,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
   const [includeUsers, setUsers] = useState(false)
   const [start, setStart] = useState('01:00')
   const [end, setEnd] = useState('02:00')
-  const schedule: SyncSchedule = { window: { start, end } }
+  const schedule = utcHours({ start, end })
   const duration = (minutes(end) - minutes(start) + 1440) % 1440
   const invalid = !start || !end || !duration ? t('请设置不同的开始和结束时间')
     : duration > 720 ? t('允许同步时段不能超过 12 小时') : ''
@@ -189,7 +189,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         <span>{t('限制定时同步时段')} <span className={muted}>{t('始终开启')}</span></span>
         <Switch checked disabled onChange={() => {}} label={t('限制定时同步时段')} />
       </div>
-      <p className={muted}>{t('北京时间（UTC+8）')}</p>
+      <p className={muted}>{localZone()} · {t('每日按 UTC 固定，夏令时切换后本地时刻会变化。')}</p>
       <div className="grid grid-cols-2 gap-2">
         <label className="min-w-0 space-y-1"><span className={muted}>{t('开始时间')}</span><input type="time" required className={field} value={start} onChange={e => setStart(e.target.value)} /></label>
         <label className="min-w-0 space-y-1"><span className={muted}>{t('结束时间')}</span><input type="time" required className={field} value={end} onChange={e => setEnd(e.target.value)} /></label>
@@ -204,7 +204,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         {t('一次性配对码')}<span className="tabular-nums">{t('剩余 {0} 秒', seconds)}</span>
       </div>
       <p className="text-xs font-medium">{t('本码授权：{0}', pending.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品'))}</p>
-      <ScheduleSummary plan={pending.schedule} windowOnly />
+      <ScheduleSummary plan={pending.scheduleUtc ?? pending.schedule} />
       {issued?.id === pending.id ? <>
         <code className="block text-center font-mono text-lg font-semibold tracking-wide select-all sm:text-xl">{issued.code}</code>
         <div className="grid grid-cols-2 gap-2">
@@ -218,8 +218,8 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
       <div className="flex items-center justify-between gap-2 font-medium">{t('已授权的接收端')}<button type="button" className={`${neutral} min-h-8! py-1! text-xs!`} onClick={() => void refresh()}>{t('刷新')}</button></div>
       {data?.grants.length === 0 && <p className={muted}>{t('暂无同步授权')}</p>}
       {data?.grants.map(g => <div key={g.id} className="space-y-1 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
-        <div className="flex flex-wrap items-center justify-between gap-1 font-medium"><span>{t('槽位 {0}', g.slot)}</span>
-          <ScheduleSummary plan={g.schedule} windowOnly /></div>
+        <div className="flex flex-wrap items-center justify-between gap-1 font-medium"><span>{t('对方接收槽位 {0}', g.slot)}</span>
+          <ScheduleSummary plan={g.scheduleUtc ?? g.schedule} /></div>
         <Fingerprint label={t('接收端指纹')} value={g.fingerprint} />
         {g.receiverVersion && <p className={muted}>{t('接收端版本：{0}', g.receiverVersion)}</p>}
         <p className={muted}>{g.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')}</p>

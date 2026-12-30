@@ -81,7 +81,7 @@ export interface SyncConfig {
   enabled: boolean
   interval?: SyncInterval
 }
-export type SyncSchedule = { window: { start: string; end: string } }
+export type SyncSchedule = { timeZone?: 'UTC'; window: { start: string; end: string } }
 export type SyncInterval = { unit: 'hours'; minutes: number } | { unit: 'days'; days: number }
 export type SyncReservation = { id: string; at: number; busyUntil?: number; manual?: boolean }
 export interface SyncSlot extends SyncConfig {
@@ -93,6 +93,7 @@ export interface SyncSlot extends SyncConfig {
   includeUsers: boolean
   paired: boolean
   schedule?: SyncSchedule
+  scheduleUtc?: SyncSchedule
   reservation?: SyncReservation
   paused?: boolean
   channelUnavailable?: boolean
@@ -130,8 +131,8 @@ export interface SyncGrants {
   homePath: string
   syncServerPath: string
   fingerprint: string
-  pending: { id: string; remainingMs: number; schedule: SyncSchedule; includeUsers: boolean } | null
-  grants: Array<Omit<SyncConfig, 'address'> & { automatic: boolean; revision: number; includeUsers: boolean; schedule: SyncSchedule; id: string; fingerprint: string; receiverVersion?: string; issuedAt: number; lastUsedAt: number | null }>
+  pending: { id: string; remainingMs: number; schedule: SyncSchedule; scheduleUtc?: SyncSchedule; includeUsers: boolean } | null
+  grants: Array<Omit<SyncConfig, 'address'> & { automatic: boolean; revision: number; includeUsers: boolean; schedule: SyncSchedule; scheduleUtc?: SyncSchedule; id: string; fingerprint: string; receiverVersion?: string; issuedAt: number; lastUsedAt: number | null }>
 }
 export async function changeSyncPolicy(id: string, revision: number, schedule: SyncSchedule, automatic: boolean) {
   return readResponseJson<{ ok: boolean }>(await appFetch('/api/admin/instance-sync/policy', {
@@ -168,6 +169,13 @@ export async function syncSlots(update?: SyncSlotUpdate) {
   return readResponseJson<SyncSlot[]>(await appFetch('/api/admin/instance-sync/slots', {
     method: update ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
     headers: update ? { 'Content-Type': 'application/json' } : undefined, body: update && JSON.stringify(update),
+  }))
+}
+
+export async function refreshSyncPolicy(config: SyncConfig) {
+  return readResponseJson<SyncSlot[]>(await appFetch('/api/admin/instance-sync/refresh-policy', {
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
   }))
 }
 

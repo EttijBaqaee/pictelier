@@ -151,6 +151,7 @@ export async function readManifest(response: Response, signal: AbortSignal, dige
 export type DeltaTransfer = {
   manifest: unknown
   requestMedia: (indexes: number[], retry?: boolean) => Promise<Response>
+  renew?: (ordinal: number) => Promise<void>
   announce?: (plan: WirePlan) => Promise<void>
   wire?: (files: number, bytes: number, retry: number) => void
   canRetry?: boolean
@@ -230,7 +231,8 @@ export async function stageDelta(db: AppDatabase, mediaDir: string, transfer: De
       while (end < needed.length && end - done < 128 && size < 8 * 1024 * 1024) size += files[needed[end++]].bytes
       // Only a suffix of the last batch is eligible for bounded replay. Never
       // re-read or replace verified files, nor retry a failed hash or disk write.
-      for (let attempt = 0; done < end; attempt++) {
+      let attempt = 0, lastFailure = -1, consecutive = 0
+      while (done < end) {
         active.throwIfAborted()
         if (attempt) transfer.wire?.(done, bytes, attempt)
         const stream = await openStream(await transfer.requestMedia(needed.slice(done, end), attempt > 0), active)
@@ -255,12 +257,19 @@ export async function stageDelta(db: AppDatabase, mediaDir: string, transfer: De
         } catch (error) {
           active.throwIfAborted()
           if (!(error instanceof MediaTruncated) || done === end) throw error
-          if (!transfer.canRetry || attempt >= 2) throw new MediaTruncated(`${error.message} · 清单第 ${needed[done] + 1} 项`)
+          consecutive = lastFailure === done ? consecutive + 1 : 1
+          lastFailure = done
+          if (!transfer.canRetry || consecutive >= 3 || (attempt >= 2 && !transfer.renew)) throw new MediaTruncated(`${error.message} · 清单第 ${needed[done] + 1} 项`)
           // The exclusive writer has closed. Only its fresh staging file can be removed.
           const partial = path.resolve(target(files[needed[done]]))
           if (!partial.startsWith(path.resolve(root) + path.sep)) throw error
           await fs.rm(partial, { force: true })
-          await delay(300 * (attempt + 1), undefined, { signal: active })
+          // A single lease accepts only two replay requests. If the verified
+          // prefix grew, renew and re-pin the manifest before the next suffix.
+          if (attempt >= 2) {
+            await transfer.renew!(needed[done] + 1)
+            attempt = 0
+          } else await delay(300 * ++attempt, undefined, { signal: active })
         } finally { await stream.close() }
       }
     }

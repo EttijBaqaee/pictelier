@@ -2,10 +2,8 @@ import { useEffect, useState } from 'react'
 import { cancelSyncReservation, syncSlots, type SyncSlot } from '../lib/backendBackup'
 import { t } from '../lib/i18n'
 
-export const syncDate = (ms: number, showSeconds = false) => new Date(ms).toLocaleString(undefined, {
-  timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  second: showSeconds ? '2-digit' : undefined,
-}) + ' UTC+8'
+import { syncDate } from '../lib/syncTime'
+export { syncDate }
 
 export function ReservationList({ slots, onChange, disabled, onBusy }: {
   slots: SyncSlot[]

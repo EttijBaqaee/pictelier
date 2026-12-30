@@ -1,4 +1,6 @@
 import { t, useLocale } from './lib/i18n'
+import { localHours, localZone } from './lib/syncTime'
+import { shortFingerprint, syncPercent } from './lib/syncDisplay'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { clearAllData, clearLocalTaskCache, initStore, refreshAuthStatus, refreshTasksFromServer } from './store'
 import { useStore } from './store'
@@ -140,26 +142,39 @@ function SyncBar({ job, admin }: { job: MaintenanceStatus; admin: boolean }) {
   const [view, setView] = useState<'summary' | 'details' | 'compact'>('summary')
   const info = job.sync, plan = info?.plan
   const receive = job.operation === 'instance_sync_receive'
-  const panel = 'mx-3 my-2 rounded-xl border border-blue-500/20 bg-blue-50 px-3 py-2 text-sm text-blue-900 dark:bg-blue-950/40 dark:text-blue-100'
+  const panel = 'my-3 rounded-xl border border-blue-500/20 bg-blue-50 px-3 py-2 text-sm text-blue-900 dark:bg-blue-950/40 dark:text-blue-100'
   if (!admin) return <p role="status" className={panel}>{t('服务器正在同步数据，暂时无法提交新任务，浏览和下载不受影响。')}</p>
   const button = 'rounded-lg px-2 py-1 font-medium hover:bg-blue-500/10 focus-visible:ring-2'
+  const direction = receive ? t('正在从发送端接收作品') : t('正在向接收端发送作品')
+  const peer = info && shortFingerprint(info.peer)
+  const trigger = info && t(({ manual: '手动同步', 'manual-wait': '手动等待', reserved: '自动预约', scheduled: '定时同步' })[info.trigger])
+  const progress = syncPercent(job.progressPercent, info?.files ?? 0, info?.bytes ?? 0, plan?.neededBytes ?? 0)
+  const stage = info && plan && ['发送媒体', '接收媒体'].includes(info.stage) ? '' : t(info?.stage || job.message)
   if (view === 'compact') return <div className="mx-3 my-1 text-xs text-blue-600 dark:text-blue-300">
-    <button type="button" className={button} onClick={() => setView('summary')}>{t('同步中 · 展开进度')} {plan && `${job.progressPercent}%`}</button></div>
+    <button type="button" className={button} onClick={() => setView('summary')}>{direction} {plan && progress.label} · {t('展开进度')}</button></div>
   return <section className={panel} aria-label={t('跨实例同步')}>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="font-medium">{receive ? t('跨实例同步 · 接收端') : t('跨实例同步 · 发送端')}{info && ` · ${t('槽位 {0}', info.slot)}`}</span>
-      <span className="flex-1 tabular-nums">{info ? t(info.stage) : t(job.message)} {info && plan && `${job.progressPercent}% · ${info.files}/${plan.neededFiles} · ${formatBytes(info.bytes)}/${formatBytes(plan.neededBytes)}`}</span>
+      <span className="font-medium">{direction}{peer && peer !== '…' && <span className="ml-1.5 font-mono text-xs" title={peer}>…{peer.slice(-8)}</span>}</span>
+      {trigger && <span className="text-xs">{trigger}</span>}
+      <span className="order-last min-w-0 basis-full break-words tabular-nums md:order-none md:flex-1">{stage} {info && plan && <>{progress.label} · {t('文件 {0}/{1}', info.files, plan.neededFiles)} · {formatBytes(info.bytes)} / {formatBytes(plan.neededBytes)}</>}</span>
       <button type="button" className={button} aria-expanded={view === 'details'} onClick={() => setView(view === 'details' ? 'summary' : 'details')}>{view === 'details' ? t('关闭详情') : t('查看详情')}</button>
       <button type="button" className={button} onClick={() => setView('compact')}>{t('收起')}</button>
     </div>
-    {plan && <progress className="mt-1 block h-1 w-full accent-blue-500" max={100} value={job.progressPercent} aria-label={t('跨实例同步')} />}
-    {view === 'details' && <div className="mt-2 space-y-1 break-words border-t border-blue-500/20 pt-2 text-xs leading-5">
-      <p>{t('同步在后台运行，关闭页面不会停止。原有手动暂停状态将保留。')}</p>
-      {info && <p>{t(({ manual: '手动同步', 'manual-wait': '手动同步等待中', reserved: '自动预约', scheduled: '定时同步' })[info.trigger])} · {info.peer} · {t('已校验 {0} 件完整作品', job.readyTasks ?? 0)}</p>}
-      {plan && <p>{t('清单 {0} 个文件 · 需传输 {1} · 复用 {2} · 跳过 {3}', plan.allFiles, plan.neededFiles, plan.reusedFiles, plan.skippedFiles)}</p>}
-      <p className="select-all font-mono">{t('同步编号')} · {job.syncId}</p>
-      {job.canStop && job.jobId && job.syncId && <BackupStop key={job.jobId} jobId={job.jobId} syncId={job.syncId} receiver={receive} ready={job.readyTasks ?? 0} />}
-      {!receive && <SyncSourcePause />}
+    {plan && <progress className="mt-1 block h-1 w-full accent-blue-500" max={100} value={progress.value} aria-valuetext={progress.label} aria-label={direction} />}
+    {view === 'details' && <div className="mt-2 break-words border-t border-blue-500/20 pt-3 text-xs leading-5">
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,42%)]">
+        <div className="min-w-0 space-y-1">
+          <p>{t('同步在后台运行，关闭页面不会停止。原有手动暂停状态将保留。')}</p>
+          {info && <p>{receive ? t('发送端指纹') : t('接收端指纹')} <code>{peer}</code> · {receive ? t('本机接收槽位 {0}', info.slot) : t('对方接收槽位 {0}', info.slot)}</p>}
+          {info && <p>{t(info.stage)} · {t('重试 {0} 次', info.retries)}{receive && ` · ${t('已校验 {0} 件完整作品', job.readyTasks ?? 0)}`}</p>}
+          {plan && <p>{t('清单 {0} 个文件 · 需传输 {1} · 复用 {2} · 跳过 {3}', plan.allFiles, plan.neededFiles, plan.reusedFiles, plan.skippedFiles)}</p>}
+          <p className="select-all break-all font-mono opacity-80">{t('同步编号')} · {job.syncId}</p>
+        </div>
+        <div className="sync-actions min-w-0">
+          {job.canStop && job.jobId && job.syncId && <BackupStop key={job.jobId} jobId={job.jobId} syncId={job.syncId} receiver={receive} ready={job.readyTasks ?? 0} />}
+          {!receive && <SyncSourcePause />}
+        </div>
+      </div>
       <MaintenanceReservations />
     </div>}
   </section>
@@ -491,21 +506,23 @@ export default function App() {
 
   return (
     <>
+      <div className="home-workspace">
       <Header onOpenAnnouncements={openAnnouncementList} />
-      <main data-home-main className="safe-area-x safe-main-bottom max-w-7xl mx-auto">
+      <div className="home-gallery">
+      <main data-home-main className="safe-area-x max-w-7xl mx-auto">
         {authStatus.syncActive && maintenance && <SyncBar key={maintenance.syncId} job={maintenance} admin={authStatus.role === 'admin'} />}
         {authStatus?.submissionsPaused && !maintenance?.active && <div role="status" className="mx-3 my-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">{t('维护准备中：暂停接收新任务，已有任务继续运行，仍可浏览和下载。')}</div>}
         <SearchBar />
         <TaskGrid />
         {authStatus.role === 'user' && authStatus.syncPrivacyNotice && (
           <footer className="mx-3 space-y-2 border-t border-gray-200/80 py-4 text-center text-xs leading-5 text-gray-600 dark:border-white/10 dark:text-gray-300">
-            <h2 className="font-medium text-gray-800 dark:text-gray-100">{t('使用码作品定时同步时段')} · {t('北京时间（UTC+8）')}</h2>
+            <h2 className="font-medium text-gray-800 dark:text-gray-100">{t('使用码作品定时同步时段')} · {localZone()}</h2>
             {authStatus.syncSourcePaused && <p className="font-medium text-amber-700 dark:text-amber-300">{t('当前已暂停新的同步，已有授权时段保留。')}</p>}
             {authStatus.userSyncWindows == null ? <p>{t('暂时无法读取同步时段，请稍后再试。')}</p>
               : authStatus.userSyncWindows.length === 0 ? <p>{t('当前没有使用码作品的自动同步时段。已授权的手动同步仍可能进行。')}</p>
               : <>
                 <ul className="flex flex-wrap justify-center gap-2 tabular-nums">
-                  {authStatus.userSyncWindows.map(({ start, end }) => (
+                  {authStatus.userSyncWindows.map(window => localHours({ window })).sort((a, b) => a.start.localeCompare(b.start)).map(({ start, end }) => (
                     <li key={`${start}-${end}`} className="rounded-lg bg-gray-100 px-3 py-1 font-medium dark:bg-white/10">
                       {start} – {end < start ? t('次日 {0}', end) : end}
                     </li>
@@ -516,7 +533,9 @@ export default function App() {
           </footer>
         )}
       </main>
+      </div>
       <InputBar />
+      </div>
       <DetailModal />
       <Lightbox />
       <SettingsModal />

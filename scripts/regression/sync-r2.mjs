@@ -25,6 +25,7 @@ const large = process.argv.includes('--large')
 const groupSize = large && process.argv.includes('--grouped') ? 4 : 1
 const proxy = http.createServer(), count = large ? 10647 : 529
 let glitch = true, slow = 0, hops = 0, cuts = [], dropped = 0, mutate
+let hold = 0, conflicts = 0
 const deadline = AbortSignal.timeout(large ? 265000 : 168000)
 async function listen(server, host = local) {
   server.listen(0, host); await once(server, 'listening'); return server.address().port
@@ -40,11 +41,12 @@ async function until(check, ms = 12000) {
   throw Error('Timed out: ' + check.toString().slice(0, 130))
 }
 function image(i) {
-  const buf = Buffer.alloc(large ? (i >= count-400 ? 2*1024*1024 : 2048) : i === 0 ? 625 * 1024 : i === 1 ? 10 * 1024 * 1024 : 49152, i % 251)
+  const buf = Buffer.alloc(large ? (i >= count-400 ? 2*1024*1024 : 2048) : i === 0 ? 625 * 1024 : i === count-1 ? 10 * 1024 * 1024 : 49152, i % 251)
   buf.writeUInt32BE(i); return buf
 }
 function insert(db, id, owner, size, digest, task = id, order = 0) {
-  const now = new Date().toISOString()
+  // Put the same 10 MiB file first in the bounded no-progress case.
+  const now = new Date(!large && id === 'art' + (count-1) ? Date.now() + 10000 : Date.now()).toISOString()
   if (order === 0) db.sqlite.prepare(`INSERT INTO tasks(id,prompt,status,progress_percent,current_step,params_json,created_at,updated_at,owner_kind,owner_usage_code_id)
     VALUES (?,?,'succeeded',100,'succeeded','{}',?,?,?,?)`).run(id, 'synthetic ' + id, now, now, owner ? 'usage_code' : 'admin', owner)
   db.sqlite.prepare(`INSERT INTO task_images(id,task_id,kind,file_path,mime_type,bytes,sha256,created_at,sort_order)
@@ -198,18 +200,29 @@ try {
     if (media) hops++
     if (media && glitch) { glitch = false; client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return }
     const upstream = net.connect(source.port, sourceHost)
+    let stranded = false
     for (const s of [client,upstream]) {
-      sockets.add(s); s.on('error', () => s.destroy()); s.on('close', () => { sockets.delete(s); client.destroy(); upstream.destroy() })
+      sockets.add(s); s.on('error', () => s.destroy()); s.on('close', () => {
+        sockets.delete(s); client.destroy(); if (!stranded || s === upstream) upstream.destroy()
+      })
     }
     upstream.write(`GET ${req.url} HTTP/1.1\r\n` + Object.entries(req.headers).map(([k,v]) => `${k}: ${v}`).join('\r\n') + '\r\n\r\n')
     if (head.length) upstream.write(head)
     client.pipe(upstream)
     let total = 0
     upstream.pipe(new Transform({ transform(bytes, _, next) {
+      if (!total && bytes.toString('ascii',0,12) === 'HTTP/1.1 409') conflicts++
       total += bytes.length
       if (media && total > cuts[0]) {
         if (large) console.log('Forced disconnection, tunnel bytes',total)
-        cuts.shift(); dropped++; client.destroy(); upstream.destroy(); mutate?.(); next(); return
+        cuts.shift(); dropped++
+        if (hold) {
+          // A proxy may close the receiver-facing leg well before the source
+          // sees EOF. Leave its socket open, without forwarding any heartbeats.
+          stranded = true; client.unpipe(upstream); upstream.unpipe(); upstream.pause()
+          setTimeout(() => upstream.destroy(), hold).unref(); hold = 0
+        } else upstream.destroy()
+        client.destroy(); mutate?.(); next(); return
       }
       // Limit bytes/ms, not chunks/ms: Linux can coalesce into 64 KiB reads.
       if (media && slow && total > 200000) setTimeout(next, Math.ceil(bytes.length / slow), null, bytes)
@@ -220,9 +233,19 @@ try {
   const schedule = { window: { start: '23:59', end: '00:01' } }
   const initial = { slot: 2, address, enabled: true, interval: { unit: 'hours', minutes: 30 } }
   const manual = { slot: 2, address, enabled: false }
-  const { code } = await source.read('issue', { schedule, includeUsers: false })
+  const tagged = { timeZone: 'UTC', window: { start: '15:59', end: '16:01' } }
+  await source.read('issue', { schedule: { ...tagged, timeZone: 'local' } }, 400)
+  const { code } = await source.read('issue', { schedule: tagged, includeUsers: false })
+  assert.deepEqual((await source.read('grants')).pending.scheduleUtc, tagged)
   const [paired] = await receiver.read('slots', { ...initial, code })
   assert(paired.paired && paired.enabled && !paired.channelUnavailable && hops === 2)
+  assert.deepEqual(paired.schedule, schedule)
+  assert.deepEqual(paired.scheduleUtc, tagged)
+  const atPair = hops
+  await receiver.read('refresh-policy', { ...initial, address: address + 'draft/' }, 400)
+  const [checked] = await receiver.read('refresh-policy', initial)
+  assert.deepEqual(checked.schedule, schedule); assert.equal(checked.planRevision,paired.planRevision)
+  assert.equal(hops, atPair); assert(!checked.cooldownUntil && !checked.latest)
   assert.deepEqual(await receiver.read('inbox'), []); assert.deepEqual(await source.read('inbox'), [])
   console.log(`PASS IPv4 proxy to ${sourceHost === local ? 'IPv4' : 'IPv6'} source; first data hop 502, fresh pass, single-use pairing retained`)
   const { grants: [grant], uploadMiB } = await source.read('grants')
@@ -231,11 +254,19 @@ try {
   assert.equal((await source.read('upload-limit',{uploadMiB:0})).uploadMiB,0)
   await source.read('upload-limit',{uploadMiB:5})
   const update = { id: grant.id, revision: 0, automatic: false, schedule: { window: { start: '21:00', end: '03:00' } } }
-  await source.read('policy', update); await source.read('policy', update, 400)
+  assert.deepEqual(grant.scheduleUtc, tagged)
+  const overnightUtc = { timeZone: 'UTC', window: { start: '13:00', end: '19:00' } }
+  await source.read('policy', { ...update, schedule: overnightUtc }); await source.read('policy', update, 400)
   let unexpected
   const live = async () => { if (unexpected) throw unexpected; const s = await receiver.state(); return s.active && s.sync?.bytes > 1000000 && s }
   async function interruptedRuns() {
-    const failed = await receiver.read('start', initial, 400)
+    const [policy] = await receiver.read('refresh-policy', initial)
+    assert.deepEqual(policy.schedule.window,{start:'21:00',end:'03:00'})
+    assert.deepEqual(policy.scheduleUtc, overnightUtc)
+    assert(!policy.automatic && !policy.enabled && !policy.latest && !policy.cooldownUntil)
+    assert.equal(hops, atPair); assert(!(await source.state()).active)
+    console.log('PASS receiver reads overnight source window with timers off, no media hop, lease or cooldown')
+    const failed = await receiver.read('start', manual, 400)
     assert.match(failed.message, /来源媒体文件缺失.*清单第/, failed.message)
     const [blocked] = await receiver.read('slots')
     assert(!blocked.automatic && !blocked.enabled && !blocked.cooldownUntil && !blocked.nextAt)
@@ -263,6 +294,16 @@ try {
     mutate = undefined; assert.match(changed.message,/来源清单已变化/)
     assert.equal((await readdir(receiver.media)).length,2)
     console.log('PASS changed snapshot after disconnection rejected without import')
+    hold = 4500; cuts = [1500000]
+    const stopped = receiver.read('start', manual, 400)
+    stopped.catch(e => { unexpected = e })
+    await until(async () => (await receiver.state()).sync?.stage === '等待来源释放连接')
+    const sender = await source.state()
+    await source.read('stop', { jobId: sender.jobId, syncId: sender.syncId, mode: 'force' }, 202)
+    assert.match((await stopped).message, /管理员已中止/)
+    assert.equal((await readdir(receiver.media)).length,2)
+    assert(!(await receiver.read('slots'))[0].cooldownUntil)
+    console.log('PASS source admin stop during a stranded tunnel blocks reopening the same sync ID')
     slow = 1350
     const pending = receiver.read('start', manual)
     pending.catch(e => { unexpected = e })
@@ -278,8 +319,10 @@ try {
     console.log('PASS interrupted tunnel and explicit discard release both leases without cooldown or staging residue')
   }
   if (!large) await interruptedRuns()
-  const before = dropped
-  cuts = large ? [720 * 1024 * 1024, 38 * 1024 * 1024] : [3500000, 9000000]
+  const before = dropped, priorConflicts = conflicts
+  hold = 4500
+  cuts = large ? [720 * 1024 * 1024, 38 * 1024 * 1024] : [3500000, 12500000, ...Array(12).fill(1400000)]
+  const expectedCuts = cuts.length
   const observer = new AbortController(), at = Date.now()
   const watching = receiver.read('start', large ? initial : manual, 200, observer.signal).catch(e => { if (!observer.signal.aborted) throw e })
   watching.catch(e => { unexpected = e })
@@ -308,11 +351,13 @@ try {
       files = s.sync.files + 1000
     }
     return !s.active && s
-  },large ? 210000 : 40000)
+  },large ? 210000 : 70000)
   assert.equal(completed.phase, 'completed', completed.message); assert.equal(completed.progressPercent,100)
   assert(completed.sync.committed && completed.sync.confirmed && completed.sync.cooldown)
   assert.equal(completed.syncId, state.syncId); assert.equal(cuts.length,0); assert(completed.sync.retries >= 2)
-  assert.equal(dropped - before,2)
+  assert.equal(dropped - before,expectedCuts)
+  assert(conflicts > priorConflicts, 'did not exercise a stale lease at the source')
+  console.log(`PASS ${expectedCuts} tunnel cuts, ${conflicts - priorConflicts} busy admissions, same sync ID and confirmed commit`)
   assert.equal(completed.processedBytes,completed.totalBytes); assert.equal(completed.processedFiles,completed.totalFiles)
   assert.equal((await source.state()).syncId,completed.syncId)
   assert((await receiver.read('/api/auth/status')).submissionsPaused)

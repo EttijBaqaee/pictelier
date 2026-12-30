@@ -33,6 +33,12 @@ const saltHeader = 'x-pictelier-sync-salt'
 const passHeader = 'x-pictelier-sync-pass'
 const unsupported = '来源不支持专用加密通道，请检查版本、反向代理和局域网权限'
 const busy = '来源正在维护、已停止或会话过期'
+// Only admission can be temporarily unavailable while the previous TLS leg
+// drains. Never turn a 409 for a session, media index or control into a retry.
+export class AdmissionBusy extends Error {
+  readonly statusCode = 400
+  constructor() { super('来源正在同步或维护，暂时无法建立新连接') }
+}
 export function transportLost(error: unknown) {
   return error instanceof Error && ([networkError, handshakeTimeout].includes(error.message) ||
     ['ERR_HTTP2_INVALID_SESSION', 'ERR_HTTP2_GOAWAY_SESSION', 'ERR_HTTP2_STREAM_CANCEL', 'ECONNRESET', 'EPIPE'].includes((error as NodeJS.ErrnoException).code ?? ''))
@@ -320,7 +326,7 @@ function tunnel(url: URL, signal: AbortSignal, pass?: string) {
     request.once('response', response => {
       const disabled = response.statusCode === 428 && response.headers[marker] === protocol
       response.destroy()
-      reject(disabled ? new SourceSyncDisabled() : invalid(response.statusCode === 409 && response.headers[marker] === protocol ? busy : unsupported))
+      reject(disabled ? new SourceSyncDisabled() : response.statusCode === 409 && response.headers[marker] === protocol ? new AdmissionBusy() : invalid(unsupported))
     })
     request.once('upgrade', (res, socket, head) => {
       detach()
@@ -364,6 +370,7 @@ function makeClient(socket: tls.TLSSocket, denied: string) {
         cancel()
         if (status === 422 && name === 'media' && h[marker] === protocol) throw MediaReadError.fromWire(h['x-media-error'], Number(h['x-media-index']))
         if (status === 410 && h[marker] === protocol) throw invalid('发送端管理员已中止发送或撤销授权')
+        if (status === 409 && name === 'hello' && h[marker] === protocol) throw new AdmissionBusy()
         if (status === 423 && name === 'session' && h[marker] === protocol) throw new WindowClosed(Number(h['retry-after']) * 1000)
         if (status === 425 && name === 'session' && h[marker] === protocol) throw new SourceBusy()
         if (status === 412 && name === 'session' && h[marker] === protocol) throw new AutoBlocked()
@@ -466,7 +473,7 @@ export async function connectChannel(app: Context, config: ReceiverConfig, crede
       return { ...home, channelUnavailable: false }
     } catch (error) {
       if (!sourceUnavailable(error) || signal.aborted) {
-        if (pairing && (error instanceof SourceSyncDisabled || (error instanceof Error && error.message === busy))) return { ...home, channelUnavailable: false }
+        if (pairing && (error instanceof SourceSyncDisabled || error instanceof AdmissionBusy || (error instanceof Error && error.message === busy))) return { ...home, channelUnavailable: false }
         throw error
       }
       if (again) {

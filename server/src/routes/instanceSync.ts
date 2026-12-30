@@ -11,8 +11,8 @@ import { acceptPolicy, cancelReservation, channelResult, manualInput, manualWait
 import { details, finishStatus, progress, reason } from '../lib/syncStatus.js'
 import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../lib/syncInbox.js'
 import { createPairing, invalid, marker, maskedFingerprint, pauseKey, protocol, recordCooldown, rejected, sessionSchema, SourcePaused, SourceSyncDisabled, SyncCooldown, type Grant } from '../lib/syncPairing.js'
-import { ChannelUnavailable, checkSource, connectChannel, registerChannel, sourceUnavailable, syncPaths, transportLost, type SyncGateway } from '../lib/syncChannel.js'
-import { AutoBlocked, SourceBusy, WindowClosed, scheduleSchema } from '../lib/syncSchedule.js'
+import { AdmissionBusy, ChannelUnavailable, checkSource, connectChannel, registerChannel, sourceUnavailable, syncPaths, transportLost, type SyncGateway } from '../lib/syncChannel.js'
+import { AutoBlocked, SourceBusy, WindowClosed, adminSchedule, utcSchedule } from '../lib/syncSchedule.js'
 import { encodeManifest, MediaReadError, MediaTruncated, readManifest, sendMedia, transferType, type DeltaTransfer, type WirePlan } from '../lib/instanceTransfer.js'
 import { appendManagementOperationLog, backupSignal, getBackupJobState, patchBackupJobState,
   DiscardCleanupError, DiscardSync, incrementalSaveSignal, requestBackupStop, sealBackup, storageLock, waitForBackupBoundary, withBackupLock } from '../lib/maintenance.js'
@@ -221,7 +221,7 @@ async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Se
   let committed = false, cancelled = false, checking = false, missed = 0, ready = 0
   const enhanced = Boolean(channel.policy)
   const first = channel
-  let admitted = true, preparing = false, retries = 0, reconnects = 0, digest = ''
+  let admitted = true, preparing = false, retries = 0, reconnects = 0, verified = 0, digest = ''
   let plan: WirePlan | undefined
   let heartbeat: NodeJS.Timeout | undefined
   const call = (name: string, data: object, timeout = 15_000, final = false) => channel.call(name, data,
@@ -234,22 +234,39 @@ async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Se
     return value
   }
   const sendPlan = (value: WirePlan) => call('control', { ...session, action: 'plan', plan: value, ready })
+  async function reopen(active: AbortSignal) {
+    // A proxy may outlive its downstream socket. The old source lease has a
+    // 90 s heartbeat TTL. Wait only during recovery, never evict another job.
+    const deadline = performance.now() + 105_000
+    for (let polls = 0; ; polls++) {
+      active.throwIfAborted()
+      try { return await connectChannel(app, input, grant, active) }
+      catch (error) {
+        if (!(error instanceof AdmissionBusy)) throw error
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) throw invalid('等待来源释放上次连接超时，请核对来源端同步和维护状态')
+        progress(app, { stage: '等待来源释放连接' }, '连接中断，等待来源端释放旧连接或结束维护，已校验文件将保留')
+        await delay(Math.min(remaining, 1000 * Math.min(8, 2 ** polls)), undefined, { signal: active })
+      }
+    }
+  }
   // A dead tunnel cannot serve a suffix retry. Authenticate both hops again,
   // acquire a fresh lease, then pin every index to the original snapshot. Never
   // retry a denial, a disk/hash error, or anything past the prepare barrier.
   async function reconnect(cause: unknown, ordinal?: number) {
     const active = AbortSignal.any([signal, save])
-    for (const backoff of [750, 2000, 5000]) {
+    active.throwIfAborted()
+    if (!enhanced || preparing || !(transportLost(cause) || cause instanceof MediaTruncated || cause instanceof ChannelUnavailable)) throw cause
+    const backoffs = [750, 2000, 5000]
+    while (reconnects < backoffs.length) {
       active.throwIfAborted()
-      if (!enhanced || preparing || !(transportLost(cause) || cause instanceof MediaTruncated || cause instanceof ChannelUnavailable)) throw cause
-      if (reconnects >= 12) break
-      reconnects++
+      const backoff = backoffs[reconnects++]
       admitted = false
       channel.close()
       progress(app, { stage: '重新连接', retries: ++retries }, `同步连接中断，正在重新验证来源（第 ${reconnects} 次）`)
       await delay(backoff, undefined, { signal: active })
       try {
-        channel = await connectChannel(app, input, grant, active)
+        channel = await reopen(active)
         acceptPolicy(app, grant, channel.policy)
         if (!channel.policy || channel.sourceVersion !== first.sourceVersion) throw invalid('重连后来源版本或同步能力已变化')
         if (!manual && !channel.policy.automatic) throw new AutoBlocked()
@@ -264,10 +281,9 @@ async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Se
         return fresh
       } catch (error) {
         if (!(transportLost(error) || error instanceof MediaTruncated || error instanceof ChannelUnavailable)) throw error
-        cause = error
       }
     }
-    throw invalid(`同步连接中断，已重连 ${reconnects} 次仍未恢复${ordinal ? ` · 清单第 ${ordinal} 项` : ''}`)
+    throw invalid(`同步连接中断，连续重连 ${reconnects} 次仍无校验进展${ordinal ? ` · 清单第 ${ordinal} 项` : ''}`)
   }
   try {
     patchBackupJobState(app, { sync: details(grant, false, manual, reserved), includeUsers: input.includeUsers, message: '已暂停接单和派发，等待在途操作结束' })
@@ -300,9 +316,13 @@ async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Se
         if (enhanced) await sendPlan(plan).catch(error => reconnect(error))
       },
       wire: (files, bytes, retry) => {
+        // Bytes can be re-read after a cut. Only a newly verified file resets
+        // the consecutive-failure budget; retain cumulative retries for the UI.
+        if (files > verified) { verified = files; reconnects = 0 }
         if (retry) retries++
         progress(app, { files, bytes, retries })
       },
+      renew: async ordinal => { await reconnect(new MediaTruncated('同批媒体多次截断'), ordinal) },
       requestMedia: async (indexes, retry) => {
         for (;;) {
           try { return await call('media', { ...session, indexes, ...(retry ? { retry } : {}) }, 45_000) }
@@ -363,6 +383,9 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
       "SELECT 1 FROM tasks WHERE status IN ('queued','submitted','processing','downloading') LIMIT 1").get())
   }
   let sending: { grantId: string; interrupt: () => void } | undefined
+  // A deliberate source stop must survive the old channel disappearing before
+  // its 410 can arrive. Only the stopped ID is barred, not a new manual sync.
+  const stopped = new Set<string>()
   registerChannel(syncGateway, pairing, hooks.requireLan, available, (grant, socket) => {
     // Exactly one transfer per authenticated channel. A lease from a different
     // connection is never sufficient to obtain a snapshot or any media.
@@ -372,6 +395,7 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
       if (path === '/session') {
         if (done || !available()) throw conflict()
         const { manual = false, reserved = false, ...session } = openSchema.parse(data)
+        if (stopped.has(session.syncId)) throw Object.assign(new Error('发送端已停止'), { statusCode: 410 })
         // Check and lock synchronously. Locking first would freeze the queue
         // that the receiver needs to drain before it can start syncing.
         pairing.use(grant, hasTasks, manual)
@@ -492,7 +516,10 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
   app.get('/api/admin/instance-sync/grants', async (request, reply) => {
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
-    return reply.header('Cache-Control', 'no-store').send({ sourceEnabled: app.config.allowSyncSource, uploadMiB: bandwidth.uploadMiB, ...syncPaths(app.config), ...pairing.list() })
+    const { pending, grants, fingerprint } = pairing.list()
+    return reply.header('Cache-Control', 'no-store').send({ sourceEnabled: app.config.allowSyncSource, uploadMiB: bandwidth.uploadMiB, ...syncPaths(app.config), fingerprint,
+      pending: pending && { ...pending, scheduleUtc: utcSchedule(pending.schedule) },
+      grants: grants.map(g => ({ ...g, scheduleUtc: utcSchedule(g.schedule) })) })
   })
   app.post('/api/admin/instance-sync/upload-limit', { bodyLimit: 128 }, async (request, reply) => {
     await requireAdmin(app, request, reply)
@@ -509,12 +536,12 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
     if (!app.config.allowSyncSource) throw new SourceSyncDisabled()
-    const input = z.object({ id: z.string().uuid(), revision: count, schedule: scheduleSchema, automatic: z.boolean() }).strict().parse(request.body)
+    const input = z.object({ id: z.string().uuid(), revision: count, schedule: adminSchedule, automatic: z.boolean() }).strict().parse(request.body)
     const grant = pairing.changePolicy(input.id, input.revision, input.schedule, input.automatic)
     if (grant) {
-      const { start, end } = input.schedule.window
+      const { start, end } = utcSchedule(input.schedule).window
       appendManagementOperationLog(app, { operation: 'instance_sync_send', status: 'completed', createdAt: new Date().toISOString(),
-        title: '已修改接收端同步策略', detail: `槽位 ${grant.config.slot} · ${maskedFingerprint(grant.receiver)} · ${start}–${end} UTC+8 · ${input.automatic ? '允许自动同步' : '仅手动同步'}` })
+        title: '已修改接收端同步策略', detail: `对方接收槽位 ${grant.config.slot} · ${maskedFingerprint(grant.receiver)} · ${start}–${end} UTC · ${input.automatic ? '允许自动同步' : '仅手动同步'}` })
     }
     return reply.header('Cache-Control', 'no-store').send({ ok: true })
   })
@@ -529,7 +556,7 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
     if (!app.config.allowSyncSource) return reply.code(403).send({ message: '被同步端未启用' })
-    const input = z.object({ schedule: scheduleSchema, includeUsers: z.boolean().default(false) }).strict().safeParse(request.body)
+    const input = z.object({ schedule: adminSchedule, includeUsers: z.boolean().default(false) }).strict().safeParse(request.body)
     if (!input.success) throw invalid('同步时间或允许时段无效')
     if (!available()) throw conflict()
     return reply.header('Cache-Control', 'no-store').send(pairing.issue(input.data.schedule, input.data.includeUsers))
@@ -549,6 +576,23 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
     return reply.header('Cache-Control', 'no-store').send(slotList(app))
+  })
+  app.post('/api/admin/instance-sync/refresh-policy', { bodyLimit: 8192 }, async (request, reply) => {
+    await requireAdmin(app, request, reply)
+    hooks.requireLan(request, reply)
+    if (!available()) throw conflict()
+    // Match the stored pairing and plan, never probe a draft address. A policy
+    // read does not acquire a remote lease, sync files or start a cooldown.
+    const grant = manualInput(app, request.body)
+    connecting = true
+    try {
+      const peer = await connectChannel(app, grant.config, grant, AbortSignal.timeout(12_000), true)
+      peer.close()
+      if (!peer.policy) throw invalid('发送端不支持刷新时段，请升级发送端')
+      if (hooks.busy() || storageLock.active || getBackupJobState(app).active) throw conflict()
+      acceptPolicy(app, grant, peer.policy)
+      return reply.header('Cache-Control', 'no-store').send(slotList(app))
+    } finally { connecting = false }
   })
   app.post('/api/admin/instance-sync/slots', { bodyLimit: 32768 }, async (request, reply) => {
     await requireAdmin(app, request, reply)
@@ -593,6 +637,10 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     if (!input.success) return reply.code(400).send({ message: '停止方式无效' })
     const { jobId, syncId, mode } = input.data
     requestBackupStop(app, jobId, syncId, mode)
+    if (sending) {
+      stopped.add(syncId)
+      setTimeout(() => stopped.delete(syncId), 15 * 60_000).unref()
+    }
     return reply.code(202).send({ stopping: true })
   })
 }

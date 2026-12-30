@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { syncChannelError, syncChannelRecovery, syncMessages, type SyncMessage } from '../lib/backendBackup'
 import { t } from '../lib/i18n'
+import { syncDate } from '../lib/syncTime'
 import { refreshAuthStatus } from '../store'
 
 function messageText(reason: SyncMessage['reason']) {
@@ -50,11 +51,11 @@ export default function SyncInbox({ unread }: { unread: number }) {
       {!items.length && !error && <p className="py-6 text-center text-gray-500">{busy ? t('读取中...') : t('暂无站内信')}</p>}
       {items.map(item => <article key={item.id} className="space-y-1.5 border-t border-gray-200 py-3 dark:border-white/10">
         <div className="flex flex-wrap justify-between gap-1 font-medium">
-          <h3>{item.reason === 'channel-source' ? t('跨实例同步 · 接收端槽位 {0}', item.slot) : t('跨实例同步 · 槽位 {0}', item.slot)}</h3>
+          <h3>{t('跨实例同步')} · {item.reason === 'channel-source' ? t('对方接收槽位 {0}', item.slot) : t('本机接收槽位 {0}', item.slot)}</h3>
           {!item.read && <button type="button" disabled={busy} className="text-xs text-blue-600 dark:text-blue-300" onClick={() => void load([item.id])}>{t('标为已读')}</button>}
         </div>
         <p className="text-xs leading-5">{messageText(item.reason)}</p>
-        <p className="text-xs text-gray-500 dark:text-gray-400">{new Date(item.createdAt).toLocaleString()}{item.resolved && ` · ${t('已处理')}`}</p>
+        <p className="text-xs text-gray-500 dark:text-gray-400">{syncDate(item.createdAt, true)}{item.resolved && ` · ${t('已处理')}`}</p>
       </article>)}
     </dialog>
   </>

@@ -43,9 +43,9 @@ export function finishStatus(app: FastifyInstance, phase: Result, message: strin
     progressPercent: phase === 'completed' && sync.confirmed ? 100 : Math.min(99, state.progressPercent) }
   const elapsed = startedAt ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)) : 0
   const detail = [`Pictelier-Sync/2`, syncId, operation === 'instance_sync_send' ? '发送端' : '接收端',
-    `槽位 ${sync.slot}`, triggers[sync.trigger], sync.peer, includeUsers ? '含使用码作品' : '仅管理员作品',
+    `${operation === 'instance_sync_send' ? '对方接收槽位' : '本机接收槽位'} ${sync.slot}`, triggers[sync.trigger], sync.peer, includeUsers ? '含使用码作品' : '仅管理员作品',
     `${startedAt} → ${finishedAt} (${elapsed} ms)`, sync.stage, `${sync.files}/${status.totalFiles} 文件`,
-    `${sync.bytes}/${status.totalBytes} B`, `已校验 ${readyTasks ?? 0} 件`, `重试 ${sync.retries} 次`,
+    `${sync.bytes}/${status.totalBytes} B`, ...(operation === 'instance_sync_receive' ? [`已校验 ${readyTasks ?? 0} 件`] : []), `重试 ${sync.retries} 次`,
     sync.committed ? sync.confirmed ? '已入库并确认' : '已入库，待确认' : sync.confirmed === false ? '入库状态待核对' : '未入库',
     sync.cooldown ? '手动冷却 15 分钟，冷却后可重试' : '本次未新增冷却，条件允许时可重试',
     ...(sync.plan ? [`清单 ${sync.plan.allFiles} · 复用 ${sync.plan.reusedFiles} · 跳过 ${sync.plan.skippedFiles}`] : [])].join(' · ')
