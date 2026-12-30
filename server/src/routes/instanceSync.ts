@@ -5,26 +5,30 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { requireAdmin } from '../lib/auth.js'
 import { receiving } from '../lib/submissions.js'
-import { cancelReservation, channelResult, manualInput, manualWait, pairingInProgress, pauseSlot, rememberVersion, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../lib/syncSlots.js'
+import { acceptPolicy, cancelReservation, channelResult, manualInput, manualWait, pairingInProgress, pauseSlot, policyCandidates, rememberVersion, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../lib/syncSlots.js'
+import { details, finishStatus, progress, reason } from '../lib/syncStatus.js'
 import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../lib/syncInbox.js'
-import { createPairing, invalid, marker, pauseKey, protocol, recordCooldown, rejected, sessionSchema, SourcePaused, SourceSyncDisabled, SyncCooldown, type Grant } from '../lib/syncPairing.js'
+import { createPairing, invalid, marker, maskedFingerprint, pauseKey, protocol, recordCooldown, rejected, sessionSchema, SourcePaused, SourceSyncDisabled, SyncCooldown, type Grant } from '../lib/syncPairing.js'
 import { ChannelUnavailable, checkSource, connectChannel, registerChannel, sourceUnavailable, syncPaths, type SyncGateway } from '../lib/syncChannel.js'
-import { SourceBusy, WindowClosed, scheduleSchema } from '../lib/syncSchedule.js'
-import { encodeManifest, readManifest, sendMedia, transferType, type DeltaTransfer } from '../lib/instanceTransfer.js'
-import { appendManagementOperationLog, backupSignal, getBackupJobState, getDefaultBackupJobState, patchBackupJobState,
-  DiscardCleanupError, DiscardSync, incrementalSaveSignal, requestBackupStop, sealBackup, setBackupJobState, storageLock, waitForBackupBoundary, withBackupLock } from '../lib/maintenance.js'
+import { AutoBlocked, SourceBusy, WindowClosed, scheduleSchema } from '../lib/syncSchedule.js'
+import { encodeManifest, MediaReadError, readManifest, sendMedia, transferType, type DeltaTransfer } from '../lib/instanceTransfer.js'
+import { appendManagementOperationLog, backupSignal, getBackupJobState, patchBackupJobState,
+  DiscardCleanupError, DiscardSync, incrementalSaveSignal, requestBackupStop, sealBackup, storageLock, waitForBackupBoundary, withBackupLock } from '../lib/maintenance.js'
 
 // Only a previously paired, authenticated channel may open a transfer. Legacy
 // requests without a trigger are always subject to the scheduled window.
-const openSchema = sessionSchema.extend({ manual: z.literal(true).optional() }).strict()
+const openSchema = sessionSchema.extend({ manual: z.literal(true).optional(), reserved: z.boolean().optional() }).strict()
 function supportsManual(version: string) {
   const [major, minor, patch, build = 0] = version.split('-')[0].split('.').map(Number)
   if (major !== 0) return major > 0
   if (minor !== 3) return minor > 3
   return patch > 66 || (patch === 66 && build >= 29)
 }
-const controlSchema = sessionSchema.extend({ action: z.enum(['heartbeat', 'prepare', 'prepare-partial', 'commit', 'cancel']) }).strict()
-const batchSchema = sessionSchema.extend({ indexes: z.array(z.number().int().nonnegative()).min(1).max(128) }).strict()
+const count = z.number().int().nonnegative()
+const planSchema = z.object({ allFiles: count, allBytes: count, neededFiles: count, neededBytes: count, reusedFiles: count, skippedFiles: count }).strict()
+const controlSchema = sessionSchema.extend({ action: z.enum(['heartbeat', 'plan', 'prepare', 'prepare-partial', 'commit', 'cancel']),
+  ready: count.optional(), plan: planSchema.optional(), cause: z.enum(['discard','force','failed','lost']).optional() }).strict()
+const batchSchema = sessionSchema.extend({ indexes: z.array(count).min(1).max(128), retry: z.boolean().optional() }).strict()
 const stopIds = z.object({ jobId: z.string().uuid(), syncId: z.string().uuid() })
 const stopSchema = z.union([
   stopIds.extend({ mode: z.enum(['force', 'save', 'discard']) }).strict(),
@@ -43,21 +47,13 @@ type Hook = {
 
 function conflict() { return Object.assign(new Error('同步会话已过期或阶段不匹配'), { statusCode: 409 }) }
 
-function finishStatus(app: FastifyInstance, phase: 'completed' | 'cancelled' | 'failed', message: string) {
-  const { operation, startedAt, syncId, includeUsers } = getBackupJobState(app)
-  const finishedAt = new Date().toISOString()
-  try {
-    setBackupJobState(app, { ...getDefaultBackupJobState(), startedAt, finishedAt, operation, syncId, includeUsers, phase, message,
-      error: phase === 'failed' ? message : null, progressPercent: phase === 'completed' ? 100 : 0 })
-    appendManagementOperationLog(app, { operation: operation!, status: phase, createdAt: finishedAt,
-      title: message, detail: `${protocol} · ${syncId} · ${operation === 'instance_sync_send' ? '发送端' : '接收端'} · ${includeUsers ? '含使用码作品' : '仅管理员作品'}` })
-  } catch { app.log.warn('同步状态记录失败') }
-}
-
-// A lease authorizes one frozen manifest and strictly increasing indexes into it.
-function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, includeUsers: boolean) {
+// A lease authorizes one snapshot. Retry can only repeat an exact suffix of
+// the immediately preceding batch, at most twice, before the prepare barrier.
+function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, grant: Grant, manual: boolean, reserved: boolean) {
+  const { includeUsers } = grant.config
   const signal = backupSignal(app)
-  patchBackupJobState(app, { includeUsers, message: '等待同步接收端就绪' })
+  patchBackupJobState(app, { includeUsers, sync: details(grant, true, manual, reserved), message: '等待同步接收端就绪' })
+  progress(app, { stage: '等待接收端' })
   let phase: Phase = 'locked'
   let outcome: Outcome | undefined
   let resolve!: () => void
@@ -66,10 +62,14 @@ function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, incl
   let images: Parameters<typeof sendMedia>[0] = []
   let last = -1, partial = false
   let batch: AbortController | undefined
-  const timeout = setTimeout(() => close('expired'), 30_000).unref()
+  let readFailure: MediaReadError | undefined
+  let failure = '', cancelledBy = '发送端管理员已中止发送', uncertain = false
+  let previous: number[] = [], retries = 0, sentBytes = 0, sentFiles = 0
+  const timeout = setTimeout(() => close('expired'), 90_000).unref()
   function close(result: Outcome) {
     if (outcome) return
     outcome = result
+    uncertain = phase === 'prepared' && result === 'expired'
     clearTimeout(timeout)
     if (phase !== 'prepared' && !signal.aborted) requestBackupStop(app, getBackupJobState(app).jobId!, session.syncId)
     phase = 'closed'
@@ -84,6 +84,7 @@ function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, incl
     await waitForBackupBoundary(app, receiving)
     signal.throwIfAborted()
     const manifest = hooks.snapshot(includeUsers)
+    progress(app, { stage: '发送清单' })
     const totalBytes = manifest.taskImages.reduce((sum, item) => sum + item.bytes, 0)
     images = manifest.taskImages
     patchBackupJobState(app, { phase: 'running', message: '两端已锁定，正在发送快照', totalFiles: images.length, totalBytes })
@@ -92,51 +93,80 @@ function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, incl
     await pipeline(buffers, reply, { signal })
     signal.throwIfAborted()
     phase = 'sent'
-    patchBackupJobState(app, { message: '等待接收端比对清单', progressPercent: 10 })
+    progress(app, { stage: '比对清单' }, '等待接收端比对清单')
   }
   async function media(input: z.infer<typeof batchSchema>, reply: ServerHttp2Stream) {
     check(input)
-    if (phase !== 'sent') throw conflict()
+    if (phase === 'streaming') { await streaming?.catch(() => undefined); check(input) }
     const indexes = input.indexes
-    if (indexes.some((n, i) => n >= images.length || n <= (i ? indexes[i - 1] : last))) throw conflict()
+    if (readFailure) throw readFailure
+    if (input.retry) {
+      const offset = previous.length - indexes.length
+      if ((phase !== 'sent' && phase !== 'interrupted') || failure || retries >= 2 || offset < 0 || indexes.some((n, i) => n !== previous[i + offset])) throw conflict()
+      retries++
+      const sync = getBackupJobState(app).sync!
+      progress(app, { retries: sync.retries + 1 })
+      sentFiles -= indexes.length
+      sentBytes -= indexes.reduce((sum, i) => sum + images[i].bytes, 0)
+    } else {
+      if (phase !== 'sent' || indexes.some((n, i) => n >= images.length || n <= (i ? indexes[i - 1] : last))) throw conflict()
+      retries = 0
+    }
+    previous = indexes
     last = indexes.at(-1)!
     const files = indexes.map(n => images[n])
     const controller = batch = new AbortController()
     const active = AbortSignal.any([signal, controller.signal])
     phase = 'streaming'
     reply.respond({ ':status': 200, 'content-type': transferType, 'cache-control': 'no-store', [marker]: protocol })
-    const previous = getBackupJobState(app)
-    streaming = pipeline(sendMedia(files, app.config.mediaDir, active, progress => {
-      const count = indexes[progress.processedFiles - 1] + 1
-      patchBackupJobState(app, { message: '正在发送增量媒体', processedFiles: count, processedBytes: previous.processedBytes + progress.processedBytes,
-        progressPercent: 10 + Math.floor(80 * count / images.length) })
-    }), reply, { signal: active })
+    const baseFiles = sentFiles, baseBytes = sentBytes
+    sentFiles += indexes.length
+    sentBytes += files.reduce((sum, file) => sum + file.bytes, 0)
+    progress(app, { stage: '发送媒体', files: baseFiles, bytes: baseBytes }, '正在发送增量媒体')
+    streaming = pipeline(sendMedia(files, app.config.mediaDir, active, p => {
+      progress(app, { files: baseFiles + p.processedFiles, bytes: baseBytes + p.processedBytes })
+    }, indexes), reply, { signal: active })
     try {
       await streaming
       if (!outcome) phase = 'sent'
-    } catch {
+    } catch (error) {
       // Cancelling the in-flight body may race prepare-partial. No ordinary
       // commit is allowed after a truncated stream, even with a valid lease.
+      if (!active.aborted && error instanceof MediaReadError) { readFailure = error; failure = error.message }
+      if (!active.aborted && !failure) cancelledBy = reason(error, '媒体发送流被中断')
       if (!outcome) phase = 'interrupted'
     } finally { batch = undefined }
   }
   return {
     media,
-    interrupt() { if (phase !== 'prepared') close('cancelled') },
+    interrupt(revoked = false) {
+      if (outcome) return
+      if (phase === 'prepared') {
+        if (!revoked) close('expired')
+        return
+      }
+      if (revoked) cancelledBy = '发送端管理员已撤销授权并中止发送'
+      else failure ||= '同步连接断开，发送未完成'
+      close('cancelled')
+    },
     async wait() {
       await closed
       await streaming?.catch(() => undefined)
       signal.removeEventListener('abort', stopped)
-      if (outcome === 'committed') finishStatus(app, 'completed', partial ? '接收端已增量保存并停止' : '跨实例同步完成，接收端已确认')
-      else if (outcome === 'expired') finishStatus(app, 'failed', '同步连接超时，未收到提交确认，请核对接收端记录')
-      else finishStatus(app, 'cancelled', '跨实例同步已取消')
+      const committed = outcome === 'committed', cooldown = manual && (committed || uncertain)
+      if (cooldown) try { recordCooldown(app, grant.receiver) } catch { app.log.warn('发送端冷却记录写入失败') }
+      progress(app, { committed, confirmed: uncertain ? false : undefined, cooldown, ...(committed ? { confirmed: true } : {}) })
+      if (committed) finishStatus(app, 'completed', partial ? '接收端已增量保存并停止' : '跨实例同步完成，接收端已确认')
+      else if (failure || outcome === 'expired') finishStatus(app, 'failed', failure || '同步连接超时，未收到提交确认，请核对接收端记录')
+      else finishStatus(app, 'cancelled', cancelledBy)
     },
     async snapshot(input: Session, reply: ServerHttp2Stream) {
       check(input)
       if (phase !== 'locked') throw conflict()
       phase = 'streaming'
       streaming = stream(reply)
-      try { await streaming } catch {
+      try { await streaming } catch (error) {
+        if (!signal.aborted) failure = reason(error, '发送同步清单失败')
         close('cancelled')
         if (!reply.headersSent) throw conflict()
       }
@@ -144,8 +174,20 @@ function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, incl
     async control(input: z.infer<typeof controlSchema>) {
       check(input)
       timeout.refresh()
+      if (input.ready !== undefined) patchBackupJobState(app, { readyTasks: input.ready })
       if (input.action === 'heartbeat') return
-      if (input.action === 'cancel') return close('cancelled')
+      if (input.action === 'plan') {
+        const plan = input.plan
+        if (!plan || phase !== 'sent' || last >= 0 || plan.allFiles !== images.length || plan.allBytes !== images.reduce((sum, i) => sum + i.bytes, 0)
+          || plan.neededBytes > plan.allBytes || plan.neededFiles + plan.reusedFiles + plan.skippedFiles !== plan.allFiles) throw conflict()
+        progress(app, { plan, stage: '等待媒体请求' })
+        return
+      }
+      if (input.action === 'cancel') {
+        if (input.cause === 'failed' || input.cause === 'lost') failure ||= input.cause === 'lost' ? '接收端报告心跳失联' : phase === 'interrupted' ? cancelledBy : '接收端处理失败，请核对接收端记录'
+        else cancelledBy = input.cause === 'discard' ? '接收端已丢弃本次下载' : input.cause === 'force' ? '接收端管理员已中止同步' : '接收端取消了本次传输'
+        return close('cancelled')
+      }
       if (input.action === 'prepare-partial' && batch) {
         batch.abort()
         await streaming?.catch(() => undefined)
@@ -155,7 +197,7 @@ function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, incl
         sealBackup(app)
         partial = input.action === 'prepare-partial'
         phase = 'prepared'
-        patchBackupJobState(app, { message: '接收端正在提交，等待最终确认', progressPercent: 97 })
+        progress(app, { stage: '等待提交确认' }, '接收端正在提交，等待最终确认')
         return
       }
       if (input.action === 'commit' && phase === 'prepared') return close('committed')
@@ -165,61 +207,82 @@ function sourceSession(app: FastifyInstance, session: Session, hooks: Hook, incl
 }
 
 type Channel = Awaited<ReturnType<typeof connectChannel>>
-async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Session, channel: Channel) {
+async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Session, channel: Channel, manual: boolean, reserved: boolean) {
   const input = grant.config
   const { syncId } = session
   const lost = new AbortController()
   const local = backupSignal(app)
   const save = incrementalSaveSignal(app)
   const signal = AbortSignal.any([local, lost.signal])
-  let committed = false, cancelled = false, checking = false
+  let committed = false, cancelled = false, checking = false, missed = 0, ready = 0
+  const enhanced = Boolean(channel.policy)
   let heartbeat: NodeJS.Timeout | undefined
-  const call = (name: string, data: object, timeout = 8000, final = false) => channel.call(name, data,
+  const call = (name: string, data: object, timeout = 15_000, final = false) => channel.call(name, data,
     final ? AbortSignal.timeout(timeout) : name === 'media' ? AbortSignal.any([signal, save]) : signal, timeout)
   try {
-    patchBackupJobState(app, { includeUsers: input.includeUsers, message: '已暂停接单和派发，等待在途操作结束' })
+    patchBackupJobState(app, { sync: details(grant, false, manual, reserved), includeUsers: input.includeUsers, message: '已暂停接单和派发，等待在途操作结束' })
+    progress(app, { stage: '等待在途操作' })
     heartbeat = setInterval(async () => {
       if (checking || committed || signal.aborted) return
       checking = true
-      try { await call('control', { ...session, action: 'heartbeat' }, 6000) }
-      catch { lost.abort() }
+      try {
+        await call('control', { ...session, action: 'heartbeat', ...(enhanced ? { ready } : {}) }, enhanced ? 12_000 : 6000)
+        missed = 0
+      } catch {
+        if (!committed && !signal.aborted && ++missed >= 3) lost.abort()
+      }
       finally { checking = false }
     }, 4000).unref()
     await waitForBackupBoundary(app, receiving, signal)
-    patchBackupJobState(app, { message: '两端已锁定，等待来源快照' })
+    progress(app, { stage: '接收清单' }, '两端已锁定，等待来源快照')
+    const manifest = await readManifest(await call('snapshot', session, 285_000), signal)
+    progress(app, { stage: '比对清单' }, '正在比对清单与本机媒体')
+    let retries = 0
     const snapshot: DeltaTransfer = {
-      manifest: await readManifest(await call('snapshot', session, 285_000), signal), save, ready: new Set(),
-      notify: readyTasks => patchBackupJobState(app, { readyTasks }),
-      requestMedia: indexes => call('media', { ...session, indexes }, 30_000),
+      manifest, save, ready: new Set(), canRetry: enhanced,
+      notify: readyTasks => { ready = readyTasks; patchBackupJobState(app, { readyTasks }) },
+      announce: async plan => {
+        progress(app, { plan, stage: '接收媒体' }, '正在接收并校验来源媒体')
+        if (enhanced) await call('control', { ...session, action: 'plan', plan, ready })
+      },
+      wire: (files, bytes, retry) => {
+        if (retry) retries++
+        progress(app, { files, bytes, retries })
+      },
+      requestMedia: (indexes, retry) => call('media', { ...session, indexes, ...(retry ? { retry } : {}) }, 45_000),
     }
     const result = await hooks.merge(snapshot, input.includeUsers, async () => {
       signal.throwIfAborted()
       sealBackup(app)
-      await call('control', { ...session, action: save.aborted ? 'prepare-partial' : 'prepare' })
+      progress(app, { stage: '合并入库' })
+      await call('control', { ...session, action: save.aborted ? 'prepare-partial' : 'prepare', ...(enhanced ? { ready } : {}) })
       signal.throwIfAborted()
     })
     committed = true
-    const confirmed = await call('control', { ...session, action: 'commit' }, 6000, true).then(() => true, () => false)
-    finishStatus(app, 'completed', confirmed ? save.aborted ? '已增量保存并停止' : '跨实例同步已完成' : '本机已合并，来源确认未收到，请核对双方记录')
+    if (manual) try { recordCooldown(app, grant.source) } catch { app.log.warn('接收端冷却记录写入失败') }
+    const confirmed = await call('control', { ...session, action: 'commit' }, 12_000, true).then(() => true, () => false)
+    progress(app, { stage: '提交确认', committed, confirmed, cooldown: manual })
+    finishStatus(app, 'completed', confirmed ? save.aborted ? '已增量保存并停止' : '跨实例同步已完成' : '本机已合并，来源确认未收到，请核对双方记录', grant)
     return { ...result, confirmed, syncId, partial: save.aborted, discarded: false }
   } catch (error) {
     if (local.reason instanceof DiscardSync) {
       if (error instanceof DiscardCleanupError) {
-        finishStatus(app, 'failed', error.message)
+        finishStatus(app, 'failed', reason(error), grant)
         throw Object.assign(error, { statusCode: 500 })
       }
       clearInterval(heartbeat)
-      const confirmed = await call('control', { ...session, action: 'cancel' }, 4000, true).then(() => true, () => false)
+      const confirmed = await call('control', { ...session, action: 'cancel', ...(enhanced ? { cause: 'discard' } : {}) }, 4000, true).then(() => true, () => false)
       cancelled = true
-      finishStatus(app, 'cancelled', confirmed ? '已丢弃本次下载' : '本次下载已丢弃，未收到发送端取消回执')
+      finishStatus(app, 'cancelled', confirmed ? '已丢弃本次下载' : '本次下载已丢弃，未收到发送端取消回执', grant)
       return { ok: true, discarded: true, confirmed, syncId, partial: false, importedTasks: 0, importedImages: 0, skippedTasks: 0 }
     }
-    const message = local.aborted ? '跨实例同步已停止' : lost.signal.aborted ? '与来源失联，已取消同步' : error instanceof Error ? error.message : '跨实例同步失败'
-    finishStatus(app, local.aborted ? 'cancelled' : 'failed', message)
+    const message = local.aborted ? '跨实例同步已停止（接收端管理员中止）' : lost.signal.aborted ? '连续三次心跳失败，与来源失联，已取消同步' : reason(error)
+    finishStatus(app, local.aborted ? 'cancelled' : 'failed', message, grant)
     throw Object.assign(new Error(message), { statusCode: local.aborted ? 409 : 400 })
   } finally {
     clearInterval(heartbeat)
-    if (!committed && !cancelled) await call('control', { ...session, action: 'cancel' }, 4000, true).catch(() => undefined)
+    const cause = local.aborted ? 'force' : lost.signal.aborted ? 'lost' : 'failed'
+    if (!committed && !cancelled) await call('control', { ...session, action: 'cancel', ...(enhanced ? { cause } : {}) }, 4000, true).catch(() => undefined)
   }
 }
 
@@ -242,22 +305,24 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     return async (path, data, stream) => {
       if (path === '/session') {
         if (done || !available()) throw conflict()
-        const { manual, ...session } = openSchema.parse(data)
+        const { manual = false, reserved = false, ...session } = openSchema.parse(data)
         // Check and lock synchronously. Locking first would freeze the queue
         // that the receiver needs to drain before it can start syncing.
         pairing.use(grant, hasTasks, manual)
         done = withBackupLock(app, 'instance_sync_send', async () => {
-          if (manual) recordCooldown(app, grant.receiver)
-          active = sourceSession(app, session, hooks, grant.config.includeUsers)
-          sending = { grantId: grant.id, interrupt: active.interrupt }
+          active = sourceSession(app, session, hooks, grant, manual, reserved)
+          const current = active
+          sending = { grantId: grant.id, interrupt: () => current.interrupt(true) }
           try { await active.wait() } finally {
             active = undefined; sending = undefined
-            if (manual) recordCooldown(app, grant.receiver)
           }
         }, hooks.busy(), session.syncId).catch(() => { app.log.warn('发送端同步会话异常终止') })
         return
       }
-      if (!active) throw conflict()
+      if (!active) {
+        if (done && getBackupJobState(app).phase === 'cancelled') throw Object.assign(new Error('发送端已停止'), { statusCode: 410 })
+        throw conflict()
+      }
       if (path === '/snapshot') return active.snapshot(sessionSchema.parse(data), stream)
       if (path === '/media') return active.media(batchSchema.parse(data), stream)
       if (path !== '/control') throw conflict()
@@ -266,33 +331,38 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
       if (input.action === 'commit' || input.action === 'cancel') await done
     }
   })
-  async function start(input: Grant, begin: () => void, check: (() => void) | undefined, manual: boolean) {
+  async function start(input: Grant, begin: () => void, check: (() => void) | undefined, manual: boolean, reserved = false) {
     if (!available()) throw conflict()
     connecting = true
     const session = { syncId: randomUUID(), lease: randomUUID() }
+    const startedAt = new Date().toISOString()
+    let admitted = false
     let channel: Channel | undefined
     try {
       // Do not pause local generation while probing a busy source. A closed
       // channel releases any remote lease if local admission loses a race.
-      const signal = AbortSignal.timeout(12_000)
+      const signal = AbortSignal.timeout(82_000)
       const peer = await connectChannel(app, input.config, input, signal)
       channel = peer
       channelResult(app, input, false)
       rememberVersion(app, input, peer.sourceVersion)
+      acceptPolicy(app, input, peer.policy)
+      if (!manual && peer.policy?.automatic === false) throw new AutoBlocked()
       check?.()
       // Older sources reject extra fields as an authentication failure. Use
       // the version from the verified hello, never the cached display value.
-      await peer.call('session', manual && supportsManual(peer.sourceVersion) ? { ...session, manual: true } : session, signal)
+      await peer.call('session', { ...session, ...(manual && supportsManual(peer.sourceVersion) ? { manual: true } : {}),
+        ...(peer.policy && reserved ? { reserved: true } : {}) }, signal)
       resolveSyncIssue(app, input.config.slot)
       return await withBackupLock(app, 'instance_sync_receive', async () => {
         begin()
-        // Persist at admission for interruption safety, then measure the full
-        // 15 minutes from the end. Failed probes and busy replies never enter.
-        if (manual) recordCooldown(app, input.source)
-        try { return await pull(app, hooks, input, session, peer) }
-        finally { if (manual) recordCooldown(app, input.source) }
+        admitted = true
+        return await pull(app, hooks, input, session, peer, manual, reserved)
       }, hooks.busy(), session.syncId)
     } catch (error) {
+      if (!admitted && !(error instanceof SourceBusy || error instanceof WindowClosed || error instanceof AutoBlocked || error instanceof SyncCooldown)) {
+        finishStatus(app, 'failed', reason(error), input, { startedAt, syncId: session.syncId, sync: details(input, false, manual, reserved) })
+      }
       if (error instanceof ChannelUnavailable) channelResult(app, input, true)
       else if (error instanceof Error && error.message === rejected) pauseSlot(app, input)
       else if (error instanceof SyncCooldown) recordCooldown(app, input.source, Date.now(), error.waitMs)
@@ -307,10 +377,25 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     }
   }
   let running = false
+  let nextPolicyRead = Date.now() + 15_000, cursor = 0
   const timer = setInterval(async () => {
     if (running || connecting || hooks.busy()) return
     running = true
-    try { await runDueSlot(app, start) }
+    try {
+      await runDueSlot(app, start)
+      if (Date.now() < nextPolicyRead || !available()) return
+      nextPolicyRead = Date.now() + 30_000
+      const candidates = policyCandidates(app)
+      if (!candidates.length) return
+      const grant = candidates[cursor++ % candidates.length]
+      // Poll even disabled plans so an administrator learns of a later change.
+      // This read must never start a lease, re-enable scheduling or mark an outage.
+      try {
+        const peer = await connectChannel(app, grant.config, grant, AbortSignal.timeout(12_000), true)
+        peer.close()
+        if (available()) acceptPolicy(app, grant, peer.policy)
+      } catch { /* offline or old source: re-check on the next real attempt */ }
+    }
     catch { app.log.warn('定时同步调度失败') }
     finally { running = false }
   }, 5_000).unref()
@@ -342,6 +427,19 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
     return reply.header('Cache-Control', 'no-store').send({ sourceEnabled: app.config.allowSyncSource, ...syncPaths(app.config), ...pairing.list() })
+  })
+  app.post('/api/admin/instance-sync/policy', { bodyLimit: 1024 }, async (request, reply) => {
+    await requireAdmin(app, request, reply)
+    hooks.requireLan(request, reply)
+    if (!app.config.allowSyncSource) throw new SourceSyncDisabled()
+    const input = z.object({ id: z.string().uuid(), revision: count, schedule: scheduleSchema, automatic: z.boolean() }).strict().parse(request.body)
+    const grant = pairing.changePolicy(input.id, input.revision, input.schedule, input.automatic)
+    if (grant) {
+      const { start, end } = input.schedule.window
+      appendManagementOperationLog(app, { operation: 'instance_sync_send', status: 'completed', createdAt: new Date().toISOString(),
+        title: '已修改接收端同步策略', detail: `槽位 ${grant.config.slot} · ${maskedFingerprint(grant.receiver)} · ${start}–${end} UTC+8 · ${input.automatic ? '允许自动同步' : '仅手动同步'}` })
+    }
+    return reply.header('Cache-Control', 'no-store').send({ ok: true })
   })
   app.post('/api/admin/instance-sync/check', { bodyLimit: 4096 }, async (request, reply) => {
     await requireAdmin(app, request, reply)
@@ -380,9 +478,9 @@ export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGate
     hooks.requireLan(request, reply)
     if (!available()) throw conflict()
     return reply.header('Cache-Control', 'no-store').send(await updateSlot(app, request.body, async (config, code) => {
-      const channel = await connectChannel(app, config, code, AbortSignal.timeout(12_000))
+      const channel = await connectChannel(app, config, code, AbortSignal.timeout(82_000))
       channel.close()
-      return { ...channel.grant, sourceVersion: channel.sourceVersion, channelUnavailable: channel.channelUnavailable }
+      return { ...channel.grant, sourcePolicy: channel.policy, sourceVersion: channel.sourceVersion, channelUnavailable: channel.channelUnavailable }
     }))
   })
   app.post('/api/admin/instance-sync/start', { bodyLimit: 32768 }, async (request, reply) => {

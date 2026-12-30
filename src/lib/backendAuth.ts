@@ -2,6 +2,11 @@ import { appFetch } from './appUrl'
 export type AuthRole = 'admin' | 'user'
 
 export interface MaintenanceStatus {
+  sync?: {
+    slot: number; peer: string; trigger: 'manual' | 'scheduled' | 'reserved' | 'manual-wait'; stage: string
+    files: number; bytes: number; retries: number; committed?: boolean; confirmed?: boolean; cooldown?: boolean
+    plan?: { allFiles: number; allBytes: number; neededFiles: number; neededBytes: number; reusedFiles: number; skippedFiles: number }
+  }
   readyTasks?: number
   saving?: boolean
   syncId?: string
@@ -77,6 +82,7 @@ export interface AuthStatus {
   role: AuthRole | null
   distributionEnabled: boolean
   syncPrivacyNotice?: boolean
+  syncActive?: boolean
   syncSourcePaused?: boolean
   unreadSyncMessages?: number
   userSyncWindows?: { start: string; end: string }[] | null

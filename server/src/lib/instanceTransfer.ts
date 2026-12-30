@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import { constants, createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { extractMedia } from './restoreMedia.js'
 import { reuseVerifiedFile } from './incrementalBackup.js'
@@ -30,20 +31,45 @@ export function encodeManifest(manifest: { taskImages: Media[] }) {
   return [size, json]
 }
 
-export async function* sendMedia(files: Media[], root: string, signal: AbortSignal, progress: Progress) {
+const readFailures = { missing: '来源媒体文件缺失', access: '来源媒体读取权限不足', size: '来源媒体长度不符',
+  path: '来源媒体路径无效', read: '来源媒体读取失败' }
+export class MediaReadError extends Error {
+  constructor(message: string, readonly kind: keyof typeof readFailures = 'read', readonly ordinal = 0) { super(message) }
+  static fromWire(kind: unknown, ordinal: number) {
+    const text = typeof kind === 'string' && Object.hasOwn(readFailures, kind) ? readFailures[kind as keyof typeof readFailures] : readFailures.read
+    return new MediaReadError(Number.isSafeInteger(ordinal) && ordinal > 0 ? `${text} · 清单第 ${ordinal} 项` : text)
+  }
+}
+export class MediaTruncated extends Error {}
+export type WirePlan = { allFiles: number; allBytes: number; neededFiles: number; neededBytes: number; reusedFiles: number; skippedFiles: number }
+export async function* sendMedia(files: Media[], root: string, signal: AbortSignal, progress: Progress, indexes?: number[]) {
   let processedBytes = 0, processedFiles = 0
   for (const item of files) {
     signal.throwIfAborted()
     const file = path.resolve(root, item.filePath)
-    if (!file.startsWith(path.resolve(root) + path.sep) || await fs.realpath(file) !== file || !(await fs.lstat(file)).isFile()) throw new Error('来源媒体路径无效')
-    let remaining = item.bytes
-    for await (const chunk of createReadStream(file, { signal })) {
-      remaining -= chunk.length
-      if (remaining < 0) throw new Error('来源媒体长度不符')
-      yield chunk
+    const ordinal = (indexes?.[processedFiles] ?? processedFiles) + 1
+    try {
+      if (!file.startsWith(path.resolve(root) + path.sep) || await fs.realpath(file) !== file) throw new MediaReadError('来源媒体路径无效', 'path')
+      const stat = await fs.lstat(file)
+      if (!stat.isFile()) throw new MediaReadError('来源媒体不是普通文件', 'path')
+      if (stat.size !== item.bytes) throw new MediaReadError(`来源媒体长度不符（清单 ${item.bytes} B，实际 ${stat.size} B）`, 'size')
+      let remaining = item.bytes
+      for await (const chunk of createReadStream(file, { signal, highWaterMark: 128 * 1024 })) {
+        remaining -= chunk.length
+        if (remaining < 0) throw new MediaReadError('来源媒体长度不符', 'size')
+        yield chunk
+        processedBytes += chunk.length
+        progress({ processedFiles, processedBytes, currentFilePath: null, message: '正在发送增量媒体' })
+      }
+      if (remaining) throw new MediaReadError('来源媒体长度不符', 'size')
+    } catch (error) {
+      signal.throwIfAborted()
+      const code = (error as NodeJS.ErrnoException)?.code
+      const kind = error instanceof MediaReadError ? error.kind : code === 'ENOENT' ? 'missing'
+        : code === 'EACCES' || code === 'EPERM' ? 'access' : 'read'
+      const reason = error instanceof MediaReadError ? error.message : readFailures[kind]
+      throw new MediaReadError(`${reason} · 清单第 ${ordinal} 项${code && /^[A-Z0-9_]+$/.test(code) ? ` · ${code}` : ''}`, kind, ordinal)
     }
-    if (remaining) throw new Error('来源媒体长度不符')
-    processedBytes += item.bytes
     progress({ processedFiles: ++processedFiles, processedBytes, currentFilePath: null, message: '正在向其他实例传输数据' })
   }
 }
@@ -61,26 +87,31 @@ async function openStream(response: Response, signal: AbortSignal) {
     const timer = setTimeout(() => {
       stalled = true
       void reader.cancel().catch(() => undefined)
-    }, 30_000).unref()
+    }, 75_000).unref()
     try {
       const next = await reader.read()
-      if (stalled) throw new Error('同步数据流超时，已取消本次同步')
+      if (stalled) throw new MediaTruncated('同步数据流超时')
       return next
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof MediaTruncated) throw error
+      throw new MediaTruncated('来源媒体流连接中断')
     } finally { clearTimeout(timer) }
   }
   let chunk: Uint8Array = new Uint8Array()
-  async function* take(bytes: number) {
+  async function* take(bytes: number, report?: (bytes: number) => void) {
     if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error('传输长度无效')
     while (bytes) {
       signal.throwIfAborted()
       if (!chunk.length) {
         const next = await readChunk()
-        if (next.done) throw new Error('来源数据传输不完整')
+        if (next.done) throw new MediaTruncated(`来源数据传输不完整，缺少 ${bytes} B`)
         chunk = next.value
       }
       const piece = chunk.subarray(0, bytes)
       chunk = chunk.subarray(piece.length)
       bytes -= piece.length
+      report?.(piece.length)
       yield piece
     }
   }
@@ -114,7 +145,10 @@ export async function readManifest(response: Response, signal: AbortSignal) {
 
 export type DeltaTransfer = {
   manifest: unknown
-  requestMedia: (indexes: number[]) => Promise<Response>
+  requestMedia: (indexes: number[], retry?: boolean) => Promise<Response>
+  announce?: (plan: WirePlan) => Promise<void>
+  wire?: (files: number, bytes: number, retry: number) => void
+  canRetry?: boolean
   save: AbortSignal
   ready: Set<string>
   notify: (count: number) => void
@@ -169,36 +203,60 @@ export async function stageDelta(db: AppDatabase, mediaDir: string, transfer: De
     return false
   }
   try {
-    for (let i = 0; i < files.length;) {
-      const batch: number[] = [], repeats: Media[] = []
-      const queued = new Set<string>()
-      let bytes = 0
-      const limit = Math.min(i + 128, files.length)
-      for (; i < limit && bytes < 8 * 1024 * 1024; i++) {
+    const needed: number[] = [], repeats = new Map<string, Media[]>()
+    let neededBytes = 0, allBytes = 0, skippedFiles = 0
+    for (const [index, file] of files.entries()) {
+      active.throwIfAborted()
+      allBytes += file.bytes
+      if (!paths.has(file.filePath)) { skippedFiles++; continue }
+      const key = signature(file), duplicates = repeats.get(key)
+      if (duplicates) { duplicates.push(file); continue }
+      if (await reuse(file)) { complete(file, true); continue }
+      repeats.set(key, [])
+      neededBytes += file.bytes
+      needed.push(index)
+    }
+    active.throwIfAborted()
+    await transfer.announce?.({ allFiles: files.length, allBytes, neededFiles: needed.length, neededBytes,
+      skippedFiles, reusedFiles: files.length - skippedFiles - needed.length })
+    let done = 0, bytes = 0
+    while (done < needed.length) {
+      let end = done, size = 0
+      while (end < needed.length && end - done < 128 && size < 8 * 1024 * 1024) size += files[needed[end++]].bytes
+      // Only a suffix of the last batch is eligible for bounded replay. Never
+      // re-read or replace verified files, nor retry a failed hash or disk write.
+      for (let attempt = 0; done < end; attempt++) {
         active.throwIfAborted()
-        const file = files[i]
-        if (!paths.has(file.filePath)) continue
-        if (queued.has(signature(file))) { repeats.push(file); continue }
-        if (await reuse(file)) { complete(file, true); continue }
-        queued.add(signature(file))
-        bytes += file.bytes
-        batch.push(i)
-      }
-      if (!batch.length) continue
-      const stream = await openStream(await transfer.requestMedia(batch), active)
-      try {
-        for (const index of batch) {
-          const file = files[index]
-          await extractMedia(Readable.from(stream.take(file.bytes)), target(file), file, active)
-          verified.set(signature(file), target(file))
-          complete(file, false)
-        }
-        await stream.end()
-      } finally { await stream.close() }
-      for (const file of repeats) {
-        active.throwIfAborted()
-        if (!await reuse(file)) throw new Error('无法复用已接收的媒体')
-        complete(file, true)
+        if (attempt) transfer.wire?.(done, bytes, attempt)
+        const stream = await openStream(await transfer.requestMedia(needed.slice(done, end), attempt > 0), active)
+        try {
+          while (done < end) {
+            const file = files[needed[done]]
+            let current = 0
+            const source = stream.take(file.bytes, n => transfer.wire?.(done, bytes + (current += n), 0))
+            await extractMedia(Readable.from(source, { objectMode: false }), target(file), file, active)
+            verified.set(signature(file), target(file))
+            bytes += file.bytes
+            done++
+            transfer.wire?.(done, bytes, 0)
+            complete(file, false)
+            for (const duplicate of repeats.get(signature(file))!) {
+              active.throwIfAborted()
+              if (!await reuse(duplicate)) throw new Error('无法复用已接收的媒体')
+              complete(duplicate, true)
+            }
+          }
+          await stream.end()
+        } catch (error) {
+          active.throwIfAborted()
+          if (!(error instanceof MediaTruncated) || done === end) throw error
+          if (!transfer.canRetry || attempt >= 2) throw new MediaTruncated(`${error.message} · 清单第 ${needed[done] + 1} 项`)
+          // The exclusive writer has closed. Only its fresh staging file can be removed.
+          const partial = path.resolve(target(files[needed[done]]))
+          if (!partial.startsWith(path.resolve(root) + path.sep)) throw error
+          await fs.rm(partial, { force: true })
+          await delay(300 * (attempt + 1), undefined, { signal: active })
+        } finally { await stream.close() }
       }
     }
   } catch (error) {

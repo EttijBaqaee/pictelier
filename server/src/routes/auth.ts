@@ -115,7 +115,8 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       reply.code(429)
       return { message: error instanceof Error ? error.message : '尝试次数过多，请稍后再试' }
     }
-    if (getBackupJobState(app).active) {
+    const state = getBackupJobState(app)
+    if (state.active && !state.operation?.startsWith('instance_sync_')) {
       reply.code(503)
       return { message: getMaintenanceMessage() }
     }

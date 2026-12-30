@@ -3769,11 +3769,11 @@ ${selectUsageCodeFields()}
       createdAt: string
     }>
     taskEvents: TaskEventRowRecord[]
-  }, mode: 'replace' | 'merge' = 'replace', origins?: Map<string, { sourceId: string; originalId: string }>) {
+  }, mode: 'replace' | 'merge' | 'sync' = 'replace', origins?: Map<string, { sourceId: string; originalId: string }>) {
     const tx = this.sqlite.transaction(() => {
       const paused = this.getAppSetting<boolean>('pause_submissions') === true
       const sourceId = this.getAppSetting<string>('backup_source_id')
-      const merge = mode === 'merge'
+      const merge = mode === 'merge' || mode === 'sync'
       if (!merge) {
         // Admin sessions belong to this installation. Users must verify again
         // against the replacement usage codes, but not on an append-only merge.
@@ -4084,7 +4084,9 @@ ${selectUsageCodeFields()}
         this.setAppSetting('pause_submissions', paused)
         if (sourceId) this.setAppSetting('backup_source_id', sourceId)
       }
-      this.setAppSetting('restore_generation', crypto.randomUUID())
+      // Sync only appends new immutable work IDs. Rotating the private cache
+      // would discard active editors, drafts and viewers on every client.
+      if (mode !== 'sync') this.setAppSetting('restore_generation', crypto.randomUUID())
       if (!merge) {
         const blankReferenceSettings = this.getGrokBlankReferenceSettings()
         for (const profile of input.providerProfiles) {

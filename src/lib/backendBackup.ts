@@ -85,6 +85,8 @@ export type SyncSchedule = { window: { start: string; end: string } }
 export type SyncInterval = { unit: 'hours'; minutes: number } | { unit: 'days'; days: number }
 export type SyncReservation = { id: string; at: number; busyUntil?: number; manual?: boolean }
 export interface SyncSlot extends SyncConfig {
+  automatic?: boolean
+  latest?: { id: string; at: number; trigger: string; message: string; status: string }
   planRevision?: string
   cooldownUntil?: number
   sourceVersion?: string
@@ -104,7 +106,7 @@ export const syncChannelError = '主页验证已通过，但无法访问同步�
 export const syncChannelRecovery = '配对已保留。修复后请手动同步，再按需开启定时同步。'
 export interface SyncMessage {
   id: string; slot: number; createdAt: number; read: boolean; resolved: boolean
-  reason: 'grant' | 'connection' | 'paused' | 'source-disabled' | 'channel-source' | 'channel-receiver'
+  reason: 'grant' | 'connection' | 'paused' | 'source-disabled' | 'channel-source' | 'channel-receiver' | 'policy'
 }
 export async function syncMessages(readIds?: string[]) {
   return readResponseJson<SyncMessage[]>(await appFetch('/api/admin/instance-sync/inbox' + (readIds ? '/read' : ''), {
@@ -128,7 +130,13 @@ export interface SyncGrants {
   syncServerPath: string
   fingerprint: string
   pending: { id: string; remainingMs: number; schedule: SyncSchedule; includeUsers: boolean } | null
-  grants: Array<Omit<SyncConfig, 'address'> & { includeUsers: boolean; schedule: SyncSchedule; id: string; fingerprint: string; receiverVersion?: string; issuedAt: number; lastUsedAt: number | null }>
+  grants: Array<Omit<SyncConfig, 'address'> & { automatic: boolean; revision: number; includeUsers: boolean; schedule: SyncSchedule; id: string; fingerprint: string; receiverVersion?: string; issuedAt: number; lastUsedAt: number | null }>
+}
+export async function changeSyncPolicy(id: string, revision: number, schedule: SyncSchedule, automatic: boolean) {
+  return readResponseJson<{ ok: boolean }>(await appFetch('/api/admin/instance-sync/policy', {
+    method: 'POST', cache: 'no-store', credentials: 'include', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, revision, schedule, automatic }),
+  }))
 }
 export async function setSourcePaused(paused: boolean) {
   return readResponseJson<{ paused: boolean }>(await appFetch('/api/admin/instance-sync/source-pause', {

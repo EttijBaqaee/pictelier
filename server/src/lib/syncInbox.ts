@@ -5,7 +5,7 @@ import type { Context, Grant } from './syncPairing.js'
 // never store a peer address, credentials or an exception in the inbox.
 const key = 'instance_sync_inbox'
 type SlotReason = 'grant' | 'connection' | 'paused' | 'source-disabled'
-type ChannelReason = 'channel-receiver' | 'channel-source'
+type ChannelReason = 'channel-receiver' | 'channel-source' | 'policy'
 type Notice = {
   id: string; slot: number; createdAt: number; reason: SlotReason | ChannelReason
   read: boolean; resolved: boolean; incident?: string
@@ -23,6 +23,10 @@ function save(app: Context, items: Notice[]) {
 }
 export function syncInbox(app: Context) {
   return records(app).slice(0, limit).map(({ incident: _, ...visible }) => visible)
+}
+
+export function policyNotice(app: Context, slot: number) {
+  save(app, [{ id: randomUUID(), slot, reason: 'policy', createdAt: Date.now(), read: false, resolved: true }, ...records(app)])
 }
 
 // A remote receiver's slot number is not a local slot. Keep incidents scoped

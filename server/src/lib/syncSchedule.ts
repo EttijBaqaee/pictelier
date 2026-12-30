@@ -17,6 +17,15 @@ function includes(window: z.infer<typeof windowSchema>, at: number) {
 
 // The source grants only a daily window. The receiver chooses the cadence.
 export const scheduleSchema = z.object({ window: windowSchema }).strict()
+// A source-owned overlay, delivered only inside the authenticated home channel.
+// The original grant and its signed receiver configuration never change.
+export const policySchema = z.object({ schedule: scheduleSchema, automatic: z.boolean(),
+  revision: z.number().int().nonnegative(), disabledRevision: z.number().int().nonnegative() }).strict()
+export type SyncPolicy = z.infer<typeof policySchema>
+export class AutoBlocked extends Error {
+  readonly statusCode = 409
+  constructor() { super('被同步端已禁止自动同步，仅允许手动同步') }
+}
 export const intervalSchema = z.discriminatedUnion('unit', [
   z.object({ unit: z.literal('hours'), minutes: z.number().int().min(15).max(365 * 1440) }).strict(),
   z.object({ unit: z.literal('days'), days: z.number().int().min(1).max(365) }).strict(),

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
+import type { WirePlan } from './instanceTransfer.js'
 
 export type BackupPhase = 'idle' | 'preparing' | 'running' | 'completed' | 'failed' | 'cancelled'
 export type MaintenanceOperation =
@@ -17,6 +18,10 @@ export type MaintenanceOperation =
   | null
 
 export interface BackupJobState {
+  sync?: {
+    slot: number; peer: string; trigger: 'manual' | 'scheduled' | 'reserved' | 'manual-wait'; stage: string
+    plan?: WirePlan; files: number; bytes: number; retries: number; committed?: boolean; confirmed?: boolean; cooldown?: boolean
+  }
   readyTasks?: number
   saving?: boolean
   syncId?: string
@@ -237,6 +242,19 @@ export function patchBackupJobState(app: FastifyInstance, patch: Partial<BackupJ
   const nextState = {
     ...getBackupJobState(app),
     ...patch,
+  }
+  // Restore jobs count reused files and use phase weights. For a sync the
+  // denominator is the negotiated wire delta, never a backup phase or index.
+  const sync = nextState.sync
+  if (sync && nextState.active) {
+    const total = sync.plan?.neededBytes ?? 0
+    nextState.progressPercent = total ? Math.min(99, Math.floor(sync.bytes * 100 / total)) : 0
+    if (sync.plan) {
+      nextState.totalFiles = sync.plan.neededFiles
+      nextState.totalBytes = total
+      nextState.processedFiles = sync.files
+      nextState.processedBytes = sync.bytes
+    }
   }
   setBackupJobState(app, nextState)
   return nextState

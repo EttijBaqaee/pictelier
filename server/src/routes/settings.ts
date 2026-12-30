@@ -1022,6 +1022,7 @@ function isLanAddress(ip: string) {
 
   const ipv4MappedMatch = normalizedIp.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/)
   const effectiveIp = ipv4MappedMatch?.[1] ?? normalizedIp
+  if (effectiveIp === '127.0.0.1') return true
 
   if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(effectiveIp)) return true
   if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(effectiveIp)) return true
@@ -3223,14 +3224,14 @@ async function restoreParsedBackupToServer(
       progressPercent: getRestoreProgressPercent('database', 0),
     })
     try {
-      if (plan) commitMergedMedia(app.config.mediaDir, stagingMediaDir, payload, () => app.db.replaceFullBackup(payload, 'merge', plan.origins))
+      if (plan) commitMergedMedia(app.config.mediaDir, stagingMediaDir, payload, () => app.db.replaceFullBackup(payload, sync ? 'sync' : 'merge', plan.origins))
       else commitRestoredMedia(app.config.mediaDir, stagingMediaDir, previousMediaDir, () => app.db.replaceFullBackup(payload, 'replace', parsed.relayed))
     } catch (error) {
       keepWorkspace = error instanceof MediaRollbackError
       throw error
     }
     if (!merge) app.taskWorker.configure(app.db.getDistributionSettings())
-    app.taskEvents.notifyMaintenance('restored')
+    if (!sync) app.taskEvents.notifyMaintenance('restored')
     if (!merge) {
       try {
         const inputStorage = await deduplicateStoredInputImages(app.db, app.config.mediaDir)
@@ -4238,7 +4239,8 @@ export const settingsRoutes: FastifyPluginAsync<{ syncGateway: SyncGateway }> = 
     }
 
     const filePath = path.join(getUsageCodeMediaExportDir(app, auth.usageCodeIds), target.fileName)
-    if (getBackupJobState(app).active) return reply.code(503).send({ message: '维护进行中，请稍后再下载' })
+    const maintenance = getBackupJobState(app)
+    if (maintenance.active && !maintenance.operation?.startsWith('instance_sync_')) return reply.code(503).send({ message: '维护进行中，请稍后再下载' })
     const downloadOwner = getUsageCodeMediaDownloadOwner(request)
     const lockResult = acquireUsageCodeMediaDownloadLock(auth.usageCodeIds, downloadOwner)
     if (!lockResult.ok) {

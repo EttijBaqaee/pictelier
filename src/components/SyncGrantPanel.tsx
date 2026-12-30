@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { issueSyncCode, revokeSyncGrant, syncGrants, type SyncGrants, type SyncInterval, type SyncSchedule } from '../lib/backendBackup'
+import { changeSyncPolicy, issueSyncCode, revokeSyncGrant, syncGrants, type SyncGrants, type SyncInterval, type SyncSchedule } from '../lib/backendBackup'
 import Switch from './Switch'
 import SyncSourcePause from './SyncSourcePause'
 import { copyTextToClipboard } from '../lib/clipboard'
@@ -32,6 +32,44 @@ function shortFingerprint(value: string) {
 
 export function Fingerprint({ label, value }: { label: string; value: string }) {
   return <p className={`min-w-0 py-1 ${muted}`}>{label} <span className="font-mono">{shortFingerprint(value)}</span></p>
+}
+
+function PolicyEditor({ grant, refresh }: { grant: SyncGrants['grants'][number]; refresh: () => Promise<void> }) {
+  const [draft, setDraft] = useState<{ start: string; end: string; revision: number }>()
+  const [busy, setBusy] = useState(false)
+  const toast = useStore(s => s.showToast)
+  const confirm = useStore(s => s.setConfirmDialog)
+  const duration = draft && (minutes(draft.end) - minutes(draft.start) + 1440) % 1440
+  const toggle = grant.automatic ? t('不允许自动同步') : t('允许自动同步')
+  const note = t('关闭会取消自动预约，保留手动同步和当前传输。恢复允许后，接收端需自行重新开启计划。')
+  async function save(automatic: boolean, edit = false) {
+    setBusy(true)
+    try {
+      const window = edit && draft ? { start: draft.start, end: draft.end } : grant.schedule.window
+      await changeSyncPolicy(grant.id, edit && draft ? draft.revision : grant.revision, { window }, automatic)
+      setDraft(undefined)
+      toast(t('已更新同步策略'), 'success')
+    } catch (err) { toast(err instanceof Error ? t(err.message) : t('保存失败'), 'error') }
+    finally { await refresh(); setBusy(false) }
+  }
+  return <fieldset className="min-w-0 space-y-2 pt-2" disabled={busy}>
+    <p className={muted}>{grant.automatic ? t('允许自动同步') : t('仅手动同步')}</p>
+    {draft ? <>
+      <div className="grid grid-cols-2 gap-2">
+        <label className={muted}>{t('开始时间')}<input type="time" className={field} value={draft.start} onChange={e => setDraft({ ...draft, start: e.target.value })} /></label>
+        <label className={muted}>{t('结束时间')}<input type="time" className={field} value={draft.end} onChange={e => setDraft({ ...draft, end: e.target.value })} /></label>
+      </div>
+      <p className={muted}>UTC+8 · {t('每段 1 分钟至 12 小时，可跨午夜，不含结束时刻。时段外的定时同步会预约到下次开放。')}</p>
+      {draft.revision !== grant.revision && <p role="alert" className="text-xs text-red-500">{t('授权策略已变更，请取消后重新编辑')}</p>}
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" className={neutral} disabled={!draft.start || !draft.end || !duration || duration > 720 || draft.revision !== grant.revision} onClick={() => void save(grant.automatic, true)}>{t('保存')}</button>
+        <button type="button" className={neutral} onClick={() => setDraft(undefined)}>{t('取消')}</button>
+      </div>
+    </> : <div className="grid grid-cols-2 gap-2">
+      <button type="button" className={neutral} onClick={() => setDraft({ ...grant.schedule.window, revision: grant.revision })}>{t('修改同步时段')}</button>
+      <button type="button" className={neutral} onClick={() => confirm({ title: toggle, message: note, confirmText: toggle, action: () => void save(!grant.automatic) })}>{toggle}</button>
+    </div>}
+  </fieldset>
 }
 
 export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
@@ -132,7 +170,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
       </div>
       <p className={muted}>{t('每段 1 分钟至 12 小时，可跨午夜，不含结束时刻。时段外的定时同步会预约到下次开放。')}</p>
       <p className="text-xs font-medium leading-5 text-amber-700 dark:text-amber-300">{t('已配对的接收端可在授权范围内手动同步，不受上述时段限制。')}</p>
-      <p className={muted}>{t('授权范围和允许时段仅对新配对码生效。更改已有授权需重新配对。')}</p>
+      <p className={muted}>{t('更改作品范围需重新配对。已有授权的时段和自动同步权限可在下方单独修改。')}</p>
       {invalid && <p role="alert" className="text-xs text-red-500">{invalid}</p>}
     </div>}
     {pending && <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/60 p-3 dark:border-blue-400/25 dark:bg-blue-500/10">
@@ -160,6 +198,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         {g.receiverVersion && <p className={muted}>{t('接收端版本：{0}', g.receiverVersion)}</p>}
         <p className={muted}>{g.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')}</p>
         <p className={muted}>{t('授权时间：{0}', date(g.issuedAt))}<br />{g.lastUsedAt ? t('最近连接：{0}', date(g.lastUsedAt)) : t('尚未连接')}</p>
+        {data.sourceEnabled && <PolicyEditor grant={g} refresh={refresh} />}
         <button type="button" className={`${danger} mt-2 w-full`} onClick={() => confirm({ title: t('撤销同步授权'), tone: 'danger', confirmText: t('确认撤销'),
           message: t('撤销指纹 {0} 的槽位 {1}？手动和定时同步都将停止，已入库的作品不受影响。', shortFingerprint(g.fingerprint), g.slot), action: () => void change(g.id) })}>{t('撤销授权')}</button>
       </div>)}

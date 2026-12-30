@@ -4757,7 +4757,7 @@ const hasUnreadEndedReminders = useMemo(
                   )}
                 </div>
               </div>
-              <InstanceSyncPanel disabled={isImporting || isExporting || isClearingRemote || Boolean(backupState?.active)} onRunning={setIsImporting} />
+              <InstanceSyncPanel disabled={isImporting || isExporting || isClearingRemote || Boolean(backupState?.active && backupState.operation !== 'instance_sync_send')} />
               <PreferenceRow title={t('增量备份')} description={t('首次建立基线，之后复用未变化的媒体分卷。每个备份目录均可独立恢复。')} checked={incremental} onChange={setIncremental} />
               <div className="grid grid-cols-2 gap-3">
                 <button

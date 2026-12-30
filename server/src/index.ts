@@ -137,7 +137,10 @@ app.addHook('preHandler', async (request, reply) => {
   const maintenance = getBackupJobState(app)
   const isReadOnlyMethod = request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS'
   const route = request.routeOptions.url ?? ''
+  const syncing = maintenance.active && maintenance.operation?.startsWith('instance_sync_') && !storageLock.active
   const isMaintenanceExempt = route === `${appConfig.apiBasePath}/api/auth/admin/login`
+    || (syncing && route === `${appConfig.apiBasePath}/api/auth/code/login`)
+    || (syncing && maintenance.operation === 'instance_sync_send' && route === `${appConfig.apiBasePath}/api/admin/instance-sync/policy`)
     || route === `${appConfig.apiBasePath}/api/auth/logout`
     || route === `${appConfig.apiBasePath}/api/admin/data/stop`
     || route === `${appConfig.apiBasePath}/api/admin/instance-sync/stop`

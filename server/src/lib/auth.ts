@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { UsageCodeRecord } from './db.js'
 import { decryptText } from './crypto.js'
-import { getBackupJobState, getUsageCodeMediaExportState } from './maintenance.js'
+import { getBackupJobState, getDefaultBackupJobState, getUsageCodeMediaExportState } from './maintenance.js'
 import { sourcePaused, userSyncWindows } from './syncPairing.js'
 import { syncInbox } from './syncInbox.js'
 
@@ -254,7 +254,9 @@ export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) 
     ? getUsageCodeMediaExportState(app, auth.usageCodeIds)
     : globalMaintenance
   const maintenance = auth?.role === 'admin' || (auth && state.operation === 'usage_code_media_export')
-    ? state : { ...state, syncId: undefined, includeUsers: undefined, readyTasks: undefined, saving: undefined, jobId: undefined, canStop: false, filePath: null, filename: null, error: null, message: '' }
+    ? state : state.operation?.startsWith('instance_sync_')
+      ? { ...getDefaultBackupJobState(), active: state.active, canStop: false }
+      : { ...state, sync: undefined, syncId: undefined, includeUsers: undefined, readyTasks: undefined, saving: undefined, jobId: undefined, canStop: false, filePath: null, filename: null, error: null, message: '' }
   const generation = auth ? app.db.getAppSetting<string>('restore_generation') : null
   const usageCodes = auth?.role === 'user' ? serializeUsageCodeList(auth.usageCodes, app.config.appSecret) : []
   const syncPrivacyNotice = auth?.role === 'user' && app.config.allowSyncSource === true
@@ -264,7 +266,8 @@ export function buildAuthStatus(app: FastifyInstance, auth: AuthContext | null) 
     role: auth?.role ?? null,
     distributionEnabled: distribution.enabled,
     syncPrivacyNotice,
-    syncSourcePaused: auth && app.config.allowSyncSource ? sourcePaused(app) : undefined,
+    syncActive: globalMaintenance.active && !!globalMaintenance.operation?.startsWith('instance_sync_'),
+    syncSourcePaused: auth?.role === 'admin' && app.config.allowSyncSource ? sourcePaused(app) : undefined,
     userSyncWindows: syncPrivacyNotice ? userSyncWindows(app) : undefined,
     unreadSyncMessages: auth?.role === 'admin' ? syncInbox(app).filter(item => !item.read).length : undefined,
     submissionsPaused: Boolean(auth && (globalMaintenance.active || app.db.getAppSetting<boolean>('pause_submissions'))),

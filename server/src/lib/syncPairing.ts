@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { decryptText, encryptText } from './crypto.js'
-import { allowedAt, intervalSchema, nextOpening, scheduleSchema, SourceBusy, WindowClosed, type SyncSchedule } from './syncSchedule.js'
+import { allowedAt, AutoBlocked, intervalSchema, nextOpening, policySchema, scheduleSchema, SourceBusy, WindowClosed, type SyncSchedule } from './syncSchedule.js'
 
 export const protocol = 'Pictelier-Sync/2'
 const versionSchema = z.string().max(48).regex(/^\d+(?:\.\d+){2,3}(?:-[\w.-]+)?$/)
@@ -32,7 +32,7 @@ export const slotConfig = receiverConfig.extend({ includeUsers: z.boolean() })
 export const sessionSchema = z.object({ syncId: z.string().uuid(), lease: z.string().uuid() }).strict()
 const digest = z.string().regex(/^[0-9a-f]{64}$/)
 const grantSchema = z.object({ id: z.string().uuid(), secret: digest, source: digest, receiver: digest, config: slotConfig, schedule: scheduleSchema,
-  scopeBySource: z.literal(true) }).strict()
+  scopeBySource: z.literal(true), policy: policySchema.optional() }).strict()
 export type Grant = z.infer<typeof grantSchema>
 export type ReceiverConfig = z.infer<typeof receiverConfig>
 export type Config = z.infer<typeof slotConfig>
@@ -115,7 +115,8 @@ export function userSyncWindows(app: Context) {
       const grant = unpackGrant(app, record)
       if (!grant?.config.includeUsers || grant.source !== local) continue
       // Show each grant's scheduled hours; paired manual transfers can start at any time.
-      const { start, end } = grant.schedule.window
+      if (grant.policy?.automatic === false) continue
+      const { start, end } = (grant.policy?.schedule ?? grant.schedule).window
       unique.set(`${start}-${end}`, { start, end })
     }
     const windows = [...unique.values()].sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end))
@@ -249,6 +250,20 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     return { grant, answer: { id: grant.id, schedule: grant.schedule, proof: answerProof, appVersion: syncVersion,
       ...(item.pendingId ? { includeUsers: grant.config.includeUsers } : {}) } }
   }
+  const policy = (grant: Grant) => grant.policy ?? { schedule: grant.schedule, automatic: true, revision: 0, disabledRevision: 0 }
+  function changePolicy(id: string, revision: number, schedule: SyncSchedule, automatic: boolean) {
+    const records = grants(), record = records.find(item => item.id === id)
+    const grant = record && unpack(record)
+    if (!grant || !record || grant.source !== identity(app).fingerprint) throw invalid('授权记录无效')
+    const current = policy(grant)
+    if (revision !== current.revision) throw invalid('授权策略已变更，请刷新后重试')
+    if (automatic === current.automatic && JSON.stringify(schedule) === JSON.stringify(current.schedule)) return
+    grant.policy = policySchema.parse({ schedule, automatic, revision: revision + 1,
+      disabledRevision: automatic ? current.disabledRevision : revision + 1 })
+    record.encrypted = encryptText(JSON.stringify(grant), app.config.appSecret)
+    app.db.setAppSetting(grantsKey, records)
+    return grant
+  }
   function use(grant: Grant, hasTasks: () => boolean, manual = false) {
     const records = grants(), record = records.find(g => g.id === grant.id)
     const saved = record && unpack(record)
@@ -257,7 +272,9 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     if (sourcePaused(app)) throw new SourcePaused()
     const until = cooldownUntil(app, saved.receiver, now)
     if (until) throw new SyncCooldown(until - now)
-    if (!manual && !allowedAt(saved.schedule, now)) throw new WindowClosed(nextOpening(saved.schedule, now) - now)
+    const current = policy(saved)
+    if (!manual && !current.automatic) throw new AutoBlocked()
+    if (!manual && !allowedAt(current.schedule, now)) throw new WindowClosed(nextOpening(current.schedule, now) - now)
     if (hasTasks()) throw new SourceBusy()
     record.lastUsedAt = now
     app.db.setAppSetting(grantsKey, records)
@@ -269,9 +286,10 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
       grants: grants().flatMap(record => {
         const grant = unpack(record)
         if (!grant) return []
-        const { config, receiver, schedule } = grant
+        const { config, receiver } = grant
+        const { schedule, automatic, revision } = policy(grant)
         return [{ id: record.id, receiverVersion: record.receiverVersion, fingerprint: maskedFingerprint(receiver), slot: config.slot, includeUsers: config.includeUsers,
-          enabled: config.enabled, interval: config.interval, schedule, issuedAt: record.issuedAt, lastUsedAt: record.lastUsedAt }]
+          enabled: config.enabled, interval: config.interval, schedule, automatic, revision, issuedAt: record.issuedAt, lastUsedAt: record.lastUsedAt }]
       }) }
   }
   function revoke(id: string) {
@@ -281,5 +299,5 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     app.db.setAppSetting(grantsKey, remaining)
     return true
   }
-  return { issue, challenge, ticket, failed, authorize, use, list, revoke }
+  return { issue, challenge, ticket, failed, authorize, use, list, revoke, policy, changePolicy }
 }

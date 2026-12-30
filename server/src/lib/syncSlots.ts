@@ -3,9 +3,9 @@ import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import { decryptText, encryptText } from './crypto.js'
 import { sourceHomeUrl } from './instanceTransfer.js'
-import { getBackupJobState, storageLock } from './maintenance.js'
-import { allowedAt, busyDeadline, nextOpening, nextSchedule, SourceBusy, WindowClosed } from './syncSchedule.js'
-import { channelIssue, notifySyncIssue, resolveSyncIssue } from './syncInbox.js'
+import { appendManagementOperationLog, getBackupJobState, storageLock } from './maintenance.js'
+import { allowedAt, AutoBlocked, busyDeadline, nextOpening, nextSchedule, policySchema, SourceBusy, WindowClosed, type SyncPolicy } from './syncSchedule.js'
+import { channelIssue, notifySyncIssue, policyNotice, resolveSyncIssue } from './syncInbox.js'
 import { codeSchema, cooldownUntil, identity, invalid, maskedFingerprint, readGrant, receiverConfig, rejected, sameConfig, sameReceiver, slotConfig, SyncCooldown, type ReceiverConfig, type Context, type Grant } from './syncPairing.js'
 
 const key = 'instance_sync_slots'
@@ -16,7 +16,8 @@ const localPlan = receiverConfig.pick({ enabled: true, interval: true }).strict(
 const reservationSchema = z.object({ id: z.string().uuid(), at: z.number(), busyUntil: z.number().optional() })
 const stored = slotConfig.extend({ version: z.literal(2).optional(), credential: z.string().optional(),
   sourceVersion: z.string().optional(), channelUnavailable: z.boolean().optional(),
-  plan: localPlan.optional(),
+  plan: localPlan.optional(), policy: policySchema.optional(),
+  latest: z.object({ id: z.string(), at: z.number(), trigger: z.string(), message: z.string(), status: z.string() }).optional(),
   reservation: reservationSchema.optional(),
   manualWait: reservationSchema.extend({ busyUntil: z.number(), manual: z.literal(true) }).optional(),
   fingerprint: z.string().optional(), paused: z.boolean().optional(), nextAt: z.number().nullable(), lastAt: z.number().nullable(),
@@ -31,9 +32,9 @@ function effective(slot: Slot): ReceiverConfig {
 }
 function revision(slot: Slot, grant: Grant) {
   // A stale tab cannot silently edit a replacement grant, even at the same URL.
-  return createHash('sha256').update(JSON.stringify([grant.id, effective(slot), !!slot.channelUnavailable])).digest('hex')
+  return createHash('sha256').update(JSON.stringify([grant.id, effective(slot), !!slot.channelUnavailable, slot.policy?.revision])).digest('hex')
 }
-type Pair = (config: ReceiverConfig, code: string) => Promise<Grant & { sourceVersion?: string; channelUnavailable?: boolean }>
+type Pair = (config: ReceiverConfig, code: string) => Promise<Grant & { sourceVersion?: string; channelUnavailable?: boolean; sourcePolicy?: SyncPolicy }>
 const updating = new WeakSet<Context['db']>()
 export const pairingInProgress = (app: Context) => updating.has(app.db)
 
@@ -66,10 +67,10 @@ function grantFor(app: Context, slot: Slot) {
 }
 export function slotList(app: Context, now = Date.now()) {
   return read(app).map(slot => {
-    const { credential: _, version: _v, fingerprint, reservation, manualWait, plan: _p, ...visible } = slot
+    const { credential: _, version: _v, fingerprint, reservation, manualWait, plan: _p, policy, ...visible } = slot
     const grant = grantFor(app, slot)
     const until = grant ? cooldownUntil(app, grant.source, now) : undefined
-    const opening = (at: number) => nextOpening(grant!.schedule, Math.max(at, until ?? at))
+    const opening = (at: number) => nextOpening(policy?.schedule ?? grant!.schedule, Math.max(at, until ?? at))
     const waiting = manualWait ?? reservation
     let visibleOrder = waiting
     if (grant && waiting && until && waiting.at < until) {
@@ -78,7 +79,7 @@ export function slotList(app: Context, now = Date.now()) {
     }
     return { ...visible, ...effective(slot), fingerprint: fingerprint ? maskedFingerprint(fingerprint) : undefined,
       cooldownUntil: until, reservation: grant ? visibleOrder : undefined, planRevision: grant ? revision(slot, grant) : undefined,
-      paired: Boolean(grant), schedule: grant?.schedule,
+      paired: Boolean(grant), schedule: grant && (policy?.schedule ?? grant.schedule), automatic: policy?.automatic ?? true,
       nextAt: grant && slot.nextAt !== null ? opening(slot.nextAt) : null }
   })
 }
@@ -100,6 +101,7 @@ export async function updateSlot(app: Context, body: unknown, pair: Pair, now = 
       if (!slot) throw invalid('请先完成配对')
       const grant = grantFor(app, slot)
       if (!grant) throw invalid(rejected)
+      if (input.enabled && slot.policy?.automatic === false) throw new AutoBlocked()
       if (slot.address !== input.address || input.planRevision !== revision(slot, grant)) throw invalid('槽位或计划已变更，请刷新后重试')
       if (!sameReceiver(effective(slot), input)) {
         slot.plan = { enabled: input.enabled, interval: input.interval }
@@ -113,12 +115,12 @@ export async function updateSlot(app: Context, body: unknown, pair: Pair, now = 
     const { code, ...config } = input
     updating.add(app.db)
     try {
-      const { sourceVersion, channelUnavailable, ...grant } = await pair(config, code)
+      const { sourceVersion, channelUnavailable, sourcePolicy, ...grant } = await pair(config, code)
       if (!sameReceiver(grant.config, config) || !grant.scopeBySource || grant.receiver !== identity(app).fingerprint) throw invalid(rejected)
       const credential = encryptText(JSON.stringify(grant), app.config.appSecret)
       // Reservations in other slots may have been cancelled while pairing.
       other = read(app).filter(s => s.slot !== input.slot)
-      const slot: Slot = { ...grant.config, version: 2, sourceVersion, credential, fingerprint: grant.source, paused: false,
+      const slot: Slot = { ...grant.config, version: 2, sourceVersion, credential, fingerprint: grant.source, paused: false, policy: sourcePolicy,
         nextAt: nextSchedule(config.interval, now()), lastAt: null, result: null }
       if (channelUnavailable) disableSchedule(slot)
       other.push(slot)
@@ -158,6 +160,44 @@ export function rememberVersion(app: Context, grant: Grant, version: string) {
   if (!slot || slot.sourceVersion === version || grantFor(app, slot)?.id !== grant.id) return
   slot.sourceVersion = version
   app.db.setAppSetting(key, slots)
+}
+export function rememberResult(app: Context, grant: Grant, latest: NonNullable<Slot['latest']>) {
+  const slots = read(app), slot = slots.find(s => s.slot === grant.config.slot)
+  if (!slot || grantFor(app, slot)?.id !== grant.id) return
+  slot.latest = latest
+  app.db.setAppSetting(key, slots)
+}
+
+export function policyCandidates(app: Context) {
+  return read(app).flatMap(slot => {
+    const grant = grantFor(app, slot)
+    return grant && !slot.channelUnavailable ? [grant] : []
+  })
+}
+
+export function acceptPolicy(app: FastifyInstance, grant: Grant, policy?: SyncPolicy, now = Date.now()) {
+  if (!policy) return
+  const slots = read(app), slot = slots.find(s => s.slot === grant.config.slot)
+  if (!slot || grantFor(app, slot)?.id !== grant.id || (slot.policy?.revision ?? -1) >= policy.revision) return
+  const previous = slot.policy
+  slot.policy = policy
+  // If disable + enable both happened offline, don't resurrect an old plan.
+  if (!policy.automatic || policy.disabledRevision > (previous?.disabledRevision ?? 0)) {
+    slot.plan = { enabled: false }
+    slot.nextAt = null
+    delete slot.reservation
+  } else if (slot.reservation) {
+    const at = nextOpening(policy.schedule, now)
+    if (slot.reservation.busyUntil && slot.reservation.busyUntil <= at) skip(slot, now)
+    else slot.reservation.at = at
+  }
+  app.db.setAppSetting(key, slots)
+  if (policy.revision > 0) {
+    policyNotice(app, slot.slot)
+    const { start, end } = policy.schedule.window
+    appendManagementOperationLog(app, { operation: 'instance_sync_receive', status: 'completed', createdAt: new Date(now).toISOString(),
+      title: '来源端已修改同步策略', detail: `槽位 ${slot.slot} · ${maskedFingerprint(grant.source)} · ${start}–${end} UTC+8 · ${policy.automatic ? '允许自动同步' : '仅手动同步'}` })
+  }
 }
 export function manualInput(app: Context, body: unknown) {
   if (pairingInProgress(app)) throw invalid('正在配对，请稍后再试')
@@ -243,7 +283,7 @@ export function waitForIdle(app: Context, grant: Grant, now = Date.now(), orderI
     const period = nextSchedule(effective(slot).interval, 0)
     slot.nextAt = period ? slot.nextAt + (Math.floor((now - slot.nextAt) / period) + 1) * period : null
   }
-  const busyUntil = slot.reservation?.busyUntil ?? busyDeadline(grant.schedule, now, slot.nextAt)
+  const busyUntil = slot.reservation?.busyUntil ?? busyDeadline(slot.policy?.schedule ?? grant.schedule, now, slot.nextAt)
   if (busyUntil <= now) skip(slot, now)
   else slot.reservation = { id: orderId ?? randomUUID(), at: Math.min(now + 20_000, busyUntil), busyUntil }
   app.db.setAppSetting(key, slots)
@@ -253,7 +293,7 @@ export function waitForIdle(app: Context, grant: Grant, now = Date.now(), orderI
 // Claim a probe in memory, but leave a waiting order cancellable and durable
 // until the source actually admits the transfer. Re-read after each await.
 const probing = new WeakSet<Context['db']>()
-export async function runDueSlot(app: FastifyInstance, run: (grant: Grant, begin: () => void, check: () => void, manual: boolean) => Promise<{ partial: boolean; confirmed: boolean; discarded: boolean }>, at?: number) {
+export async function runDueSlot(app: FastifyInstance, run: (grant: Grant, begin: () => void, check: () => void, manual: boolean, reserved: boolean) => Promise<{ partial: boolean; confirmed: boolean; discarded: boolean }>, at?: number) {
   if (probing.has(app.db) || getBackupJobState(app).active || storageLock.active || pairingInProgress(app)) return
   const clock = () => at ?? Date.now()
   const now = clock()
@@ -281,13 +321,14 @@ export async function runDueSlot(app: FastifyInstance, run: (grant: Grant, begin
     : Boolean(due.manualWait && due.manualWait.at <= scheduledAt(due))
   const keyOfOrder = manual ? 'manualWait' : 'reservation'
   const order = due[keyOfOrder]
-  if (order?.busyUntil && (order.busyUntil <= now || (!manual && !allowedAt(grant.schedule, now)))) {
+  const schedule = due.policy?.schedule ?? grant.schedule
+  if (order?.busyUntil && (order.busyUntil <= now || (!manual && !allowedAt(schedule, now)))) {
     skip(due, now, manual)
     app.db.setAppSetting(key, slots)
     return
   }
-  if (!manual && !allowedAt(grant.schedule, now)) {
-    reserve(due, nextOpening(grant.schedule, now))
+  if (!manual && !allowedAt(schedule, now)) {
+    reserve(due, nextOpening(schedule, now))
     app.db.setAppSetting(key, slots)
     return
   }
@@ -313,7 +354,7 @@ export async function runDueSlot(app: FastifyInstance, run: (grant: Grant, begin
   }
   probing.add(app.db)
   try {
-    const outcome = await run(grant, begin, check, manual)
+    const outcome = await run(grant, begin, check, manual, Boolean(order))
     if (started === undefined) begin()
     due.result = outcome.discarded ? 'discarded' : !outcome.confirmed ? 'unconfirmed' : outcome.partial ? 'partial' : 'completed'
   } catch (error) {

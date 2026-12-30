@@ -69,7 +69,7 @@ function planFields(saved?: SyncSlot): PlanFields {
   }
 }
 
-export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: boolean; onRunning: (running: boolean) => void }) {
+export default function InstanceSyncPanel({ disabled }: { disabled: boolean }) {
   const [open, setOpen] = useState(false)
   const [sender, setSender] = useState(false)
   const [slots, setSlots] = useState<SyncSlot[] | null>(null)
@@ -83,8 +83,8 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
   const saved = slots?.find(s => s.slot === slot)
   // Discard the old plan once on automatic shutdown, not on every poll while offline.
   useEffect(() => {
-    if (saved?.channelUnavailable) setDraft(null)
-  }, [slot, saved?.channelUnavailable, saved?.planRevision])
+    if (saved?.channelUnavailable || saved?.automatic === false) setDraft(null)
+  }, [slot, saved?.channelUnavailable, saved?.automatic, saved?.planRevision])
   // Polling can refresh a saved slot, but must never advance an edit's original revision.
   const plan = draft ?? planFields(saved)
   const { enabled, unit, hours, mins, days, planRevision } = plan
@@ -126,7 +126,7 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
     void syncSlots().then(list => {
       if (!alive) return
       setSlots(list)
-      select(1, list)
+      select(slot, list)
     }).catch(err => { if (alive) setError(t(err.message)) })
     return () => { alive = false }
   }, [open, sender])
@@ -180,7 +180,6 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
   async function syncNow(entry: SyncSlot) {
     setError('')
     setBusy(true)
-    onRunning(true)
     try {
       const result = await mergeFromInstance(savedConfig(entry))
       if ('reservation' in result) {
@@ -202,7 +201,6 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
         showToast(t(syncChannelError), 'error')
       } else setError(err instanceof Error ? t(err.message) : t('同步失败，请核对两端状态'))
     } finally {
-      onRunning(false)
       void refreshAuthStatus({ silent: true })
       await syncSlots().then(setSlots).catch(() => undefined)
       setBusy(false)
@@ -234,8 +232,13 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
         {[1, 2, 3].map(id => <button type="button" key={id} aria-label={t('槽位 {0}', id)} aria-pressed={id === slot} onClick={() => { if (id !== slot) select(id, slots) }}
           className={`rounded-lg px-1 py-2 text-xs font-medium transition sm:text-sm ${id === slot ? 'bg-white text-blue-500 shadow-sm dark:bg-gray-700 dark:text-blue-300' : 'text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white'}`}>
           {t('槽位 {0}', id)}{slots.some(s => s.slot === id && s.enabled && s.paired && !s.paused) && <span aria-label={t('定时同步')} className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-blue-500 align-middle" />}
+          {slots.some(s => s.slot === id && s.latest?.status === 'failed') && <span className="ml-1 text-red-600 dark:text-red-400">{t('失败')}</span>}
         </button>)}
       </div>
+      {saved?.latest && <div className={`select-text break-words rounded-lg px-3 py-2 text-xs leading-5 ${saved.latest.status === 'failed' ? 'bg-red-500/10 text-red-700 dark:text-red-300' : 'bg-gray-500/5'}`}>
+        <p>{t('槽位 {0}', saved.slot)} · {syncDate(saved.latest.at, true)} · {t(saved.latest.trigger === 'manual' ? '手动同步' : saved.latest.trigger === 'manual-wait' ? '手动等待' : saved.latest.trigger === 'reserved' ? '自动预约' : '定时同步')}</p>
+        <p>{t(saved.latest.message)}</p><code>{saved.latest.id}</code>
+      </div>}
       <div className="space-y-1.5">
         <label className="block font-medium">{t('被同步端主页地址')}
           <input type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={2048} value={address} onChange={e => { setError(''); setAddress(e.target.value) }} placeholder="https://example.com/web/" className={field} />
@@ -270,10 +273,11 @@ export default function InstanceSyncPanel({ disabled, onRunning }: { disabled: b
         <button type="button" disabled={manualBlocked} onClick={start} className="w-full rounded-xl bg-blue-500 py-2.5 font-medium text-white transition hover:bg-blue-600 disabled:opacity-60">{saved.reservation?.manual ? t('手动同步等待中') : t('手动同步')}</button>
         {coolingDown && <p role="status" className="text-xs font-medium tabular-nums text-blue-700 dark:text-blue-300">{t('下次可手动同步：{0}', syncDate(cooldownUntil, true))}</p>}
         <p className={muted}>{t('双方均需升级至 0.3.66.30 或更高版本。手动同步不受时段限制，来源端忙时最多等待 30 分钟。')}</p>
-        <p className={muted}>{t('手动同步后，同一来源至少间隔 15 分钟才能再次同步。期间到期的定时同步将顺延。')}</p>
+        <p className={muted}>{t('手动同步成功、增量保存成功或提交待确认后冷却 15 分钟。失败、中止或丢弃不新增冷却。')}</p>
       </div>
       <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
-        <div className="flex items-center justify-between gap-2 font-medium">{t('定时同步')}<Switch checked={enabled} onChange={value => editPlan({ enabled: value })} label={t('定时同步')} /></div>
+        <div className="flex items-center justify-between gap-2 font-medium">{t('定时同步')}<Switch disabled={saved.automatic === false} checked={enabled && saved.automatic !== false} onChange={value => editPlan({ enabled: value })} label={t('定时同步')} /></div>
+        {saved.automatic === false && <p className={muted}>{t('被同步端已禁止自动同步，仅允许手动同步')}</p>}
         {enabled && <>
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1 dark:bg-white/[0.06]">
             {(['hours', 'days'] as const).map(id => <button type="button" key={id} aria-pressed={unit === id} onClick={() => { if (unit !== id) editPlan({ unit: id }) }}

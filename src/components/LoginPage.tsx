@@ -10,7 +10,7 @@ type LoginMode = 'code' | 'admin'
 export default function LoginPage() {
   const authStatus = useStore((s) => s.authStatus)
   const showToast = useStore((s) => s.showToast)
-  const maintenanceActive = Boolean(authStatus?.maintenance.active)
+  const maintenanceActive = Boolean(authStatus?.maintenance.active && !authStatus.syncActive)
   const [mode, setMode] = useState<LoginMode>(
     authStatus?.distributionEnabled && !maintenanceActive ? 'code' : 'admin',
   )
@@ -92,6 +92,7 @@ export default function LoginPage() {
             {t("服务端未配置 ADMIN_PASSWORD。")}</div>
         )}
 
+        {authStatus?.syncActive && <p role="status" className="mb-4 text-sm text-blue-700 dark:text-blue-200">{t('服务器正在同步数据，暂时无法提交新任务，浏览和下载不受影响。')}</p>}
         {maintenanceActive && (
           <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-700 dark:border-blue-400/20 dark:bg-blue-500/10 dark:text-blue-200">
             {t("管理员正在维护服务器，请稍等几分钟。")}</div>
