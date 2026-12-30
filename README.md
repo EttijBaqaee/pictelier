@@ -24,6 +24,7 @@
 ## 0.3.66.30 更新说明
 
 - **[跨实例同步](#跨实例同步)只填被同步端主页地址**，例如 `https://image.example.com/web/`。接收端可先点「检查连接」查看对方是否启用同步，无需配对码。配对成功或复连时原授权验证通过后，来源端才加密下发当前通道路径，不回退到旧 API 路径。
+- **使用 Nginx / OpenResty？** 只给 `syncserver` 放行协议升级还不够。若「检查连接」成功但配对提示「来源不支持专用加密通道」，先检查[来源端主页的反代规则](#sync-nginx)。
 - **新增第七项 `SYNCSERVER_BASE_PATH`**：填 `/s/` 时通道为 `/s/syncserver`；留空等同于填 `/`，通道为 `/syncserver`，不继承 API 或主页前缀。仅改同步前缀时，更新来源端配置和[反代](#sync-nginx)即可，无需改接收端地址或重新配对。
 - **手动同步和定时同步分开**：配对不传作品。定时时段不限制手动同步；手动同步结束后，同一对实例至少间隔 15 分钟才能再次同步。升级前请核对已有授权，尤其是使用码用户作品的授权。如不希望接收端随时手动同步，请暂停被同步或撤销授权。
 - **升级时两端都要升到 `.30`**，包括 [Windows 版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest)。暂停接单、排空队列并停服备份，保留数据挂载、配置和 `APP_SECRET`，用[新版镜像](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30)先重建来源端，再重建接收端。旧地址与主页基础地址一致时沿用有效配对；不一致时改为主页地址并重新配对。
@@ -815,16 +816,20 @@ API 段关闭响应缓冲和缓存，确保 SSE 实时进度及时到达；不�
 
 ### 被同步端：Nginx / 1Panel OpenResty 怎么改
 
-**只改提供作品的来源站点。** 设 `ALLOW_SYNC_SOURCE: "yes"` 后重建容器。保留站点保护和普通 API/SSE 配置，移除旧版同步专用代理，不做路径改写。接收端无需新增入站端口。
+**只改提供作品的来源站点。** 来源端需开启 `ALLOW_SYNC_SOURCE=yes`。仅修改反代时，检查配置并重载 Nginx / OpenResty 即可，不用重建容器。修改了编排环境变量才需要重建容器。接收端无需新增入站端口。
 
-1. **主页所在的 `location`** 要允许接收端直接 `HEAD` 主页，并支持配对和复连时的 HTTP/1.1 升级。保留 `proxy_http_version 1.1;`，把 `proxy_set_header Connection "";` 换成下面两行。**七项共用前缀时改到这里即可**，上面的示例已包含这两行。
+**为什么「检查连接」成功，配对却提示「来源不支持专用加密通道」？** 检查连接只向主页发送 `HEAD`，读取同步开关。配对和复连还要在**同一个主页**发起 HTTP/1.1 `Upgrade: pictelier-sync-v2`，验证通过后才访问 `syncserver`。只改同步通道的反代，主页仍会拦住握手。
+
+**1. 先检查主页。** 例如 `APP_BASE_PATH=pictelier`，改的是 `location ^~ /pictelier/`，不是补斜杠的 `location = /pictelier`。允许 `HEAD`，保留 `proxy_http_version 1.1;`。把原来的 `proxy_set_header Connection "";` **替换**为下面两行，不要同时保留旧行或重复添加：
 
 ```nginx
 proxy_set_header Connection $http_connection;
 proxy_set_header Upgrade $http_upgrade;
 ```
 
-2. **通道独立时**，在同一个 `server` 中并列加下面[这一块](deploy/nginx-sync.conf.example)，上游沿用主页配置。`SYNCSERVER_BASE_PATH` 留空或填 `/` 用下例，填 `/s/` 就把首行改为 `location = /s/syncserver {`。
+**2. 再核对同步通道。** 如果主页和同步服务共用 `pictelier` 前缀且由同一规则代理，或独立通道已正确透传升级，只改上面的主页即可。不要全局替换其他 `location` 中的 `Connection`，普通 API、SSE、静态资源等保持原样。
+
+若通道独立且尚未配置，在同一个 `server` 中添加[同步专用规则](deploy/nginx-sync.conf.example)，替换旧同步规则。上游沿用主页配置，`proxy_pass` 末尾不加 `/`。`SYNCSERVER_BASE_PATH` 留空或填 `/` 用下例，填 `/s/` 就把首行改为 `location = /s/syncserver {`。
 
 ```nginx
 location = /syncserver {
@@ -845,7 +850,10 @@ location = /syncserver {
 
 **保护范围**：仅允许必要的内网接收端访问同步服务，不要把通道白名单套到整个主页。`TRUSTED_PROXIES` 只信任应用实际看到的可信代理，不填接收端或任意网段；不要把共享网关当作接收端放行。保留原始 `Upgrade`、`X-Pictelier-Sync` 和双向数据流，不要写死 `websocket` 或注入登录凭据。代理不支持时改用受限内网直连，不要关闭全站鉴权。
 
-**验证**：检测并重载 Nginx 后，在接收端填主页地址，点「检查连接」。这只确认来源端是否启用同步，不能证明实际通道可达。直接访问 `/syncserver` 等实际通道时，没有有效的一次性通行证明一律返回 Nginx 风格的 `404` 页面；不要在反代中手加凭证。
+**3. 验证。** 在 1Panel 检查配置，通过后重载 OpenResty。接收端仍只填主页（如 `https://image.example.com/pictelier/`）。未配对时，在来源端生成新码，30 秒内完成配对；已有有效配对时，直接尝试手动同步。
+
+- **仍提示「来源不支持专用加密通道」**：核对双端版本、来源端识别到的局域网客户端地址，以及每一层代理是否都允许主页透传自定义升级请求。
+- **提示「配对已保存，但无法访问同步服务」**：主页验证已通过。保留配对，检查实际通道路径和升级头。修好后先手动同步，按需重新开启定时同步。直接用浏览器打开通道返回 Nginx 风格的 `404` 属正常现象，不能用来判断配对是否成功。
 
 ### 反代资源 404 / 白屏检查
 

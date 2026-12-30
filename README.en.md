@@ -24,6 +24,7 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 ## What changes in 0.3.66.30
 
 - **[Instance sync](#backups-restores-and-instance-sync) needs only the source home URL**, e.g. `https://image.example.com/web/`. Use **Check connection** without a pairing code to see whether the source is enabled. The source sends the current channel path over an encrypted connection only after successful pairing or verification of an existing grant. There is no fallback to the old API path.
+- **Using Nginx or OpenResty?** Forwarding upgrades only on `syncserver` is not enough. If **Check connection** succeeds but pairing reports “Sync channel unavailable,” check the [source home location](#sync-nginx) first.
 - **Seventh prefix: `SYNCSERVER_BASE_PATH`.** Set `/s/` for `/s/syncserver`. Leave it blank or set `/` for `/syncserver`. It inherits neither the API nor the home prefix. Changing only this prefix requires updating the source and its [proxy](#sync-nginx), not the saved URL or pairing.
 - **Manual and scheduled sync are separate.** Pairing transfers no works. Manual sync can run outside scheduled hours. After a manual transfer ends, the same two instances must wait at least 15 minutes before syncing again. Review existing grants before upgrading, especially those covering access-code users’ works. Pause incoming sync or revoke grants to prevent manual requests.
 - **Update both peers to `.30`**, including [Windows installations](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest). Pause submissions, drain the queue, stop the app and back up the data and configuration. Keep the mount and `APP_SECRET`. Recreate the source first, then the receiver, with the [new image](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30). Keep a valid pairing if the saved address matches the source home base URL. Otherwise change it to the home URL and pair again.
@@ -305,17 +306,20 @@ Set `TRUSTED_PROXIES` to the actual proxy IP addresses or restricted CIDRs, comm
 
 ### Nginx / OpenResty on the sync source
 
-Only change the **source** if the receiver connects through a proxy. Remove any old sync-only route. Keep site protections and the normal API/SSE configuration. No rewrite or new port is needed.
+Only change the **source** if the receiver connects through a proxy. The source needs `ALLOW_SYNC_SOURCE=yes`. If only the proxy configuration changes, check and reload Nginx or OpenResty. Recreate the container only if its environment changes. The receiver needs no new inbound port.
 
-**Home location:** allow `HEAD` at the home URL and pass through HTTP/1.1 upgrades for pairing and grant checks. Replace any fixed `Connection` setting with the following, keeping only one copy of each directive. **If all seven prefixes are `pictelier`, this is the only change** to the existing `location ^~ /pictelier/`, which also covers `/pictelier/syncserver`.
+**Why does Check connection succeed while pairing reports “Sync channel unavailable”?** The check only sends `HEAD` to the home URL to read the sync switch. Pairing and reconnection require an HTTP/1.1 `Upgrade: pictelier-sync-v2` at **that same home URL** before the receiver can use `syncserver`.
+
+**1. Check the home location.** For `APP_BASE_PATH=pictelier`, edit `location ^~ /pictelier/`, not the redirect at `location = /pictelier`. Allow `HEAD` and keep `proxy_http_version 1.1;`. **Replace** `proxy_set_header Connection "";` with these two lines. Do not keep the old directive or add duplicates:
 
 ```nginx
-proxy_http_version 1.1;
 proxy_set_header Connection $http_connection;
 proxy_set_header Upgrade $http_upgrade;
 ```
 
-**Separate channel:** also add [this block](deploy/nginx-sync.conf.example) alongside the home location in the same `server`. Use the home upstream without a trailing slash. Leave the location as shown for a blank prefix or `/`. With `SYNCSERVER_BASE_PATH=/s/`, change the first line to `location = /s/syncserver {`.
+**2. Check the transfer location.** If one `pictelier` location covers both paths, or a separate channel already forwards upgrades correctly, only the home location needs fixing. Do not replace `Connection` globally. Leave API, SSE and static asset rules alone.
+
+If the channel is separate and not yet configured, add [this block](deploy/nginx-sync.conf.example) in the same `server` in place of any old sync-only rule. Use the home upstream without a trailing slash. Leave the location as shown for a blank prefix or `/`. With `SYNCSERVER_BASE_PATH=/s/`, change the first line to `location = /s/syncserver {`.
 
 ```nginx
 location = /syncserver {
@@ -336,7 +340,10 @@ location = /syncserver {
 
 Restrict sync to the required LAN receivers, not the entire home page. Never trust a receiver or shared gateway as a proxy. Preserve the original `Upgrade`, `X-Pictelier-Sync` and bidirectional stream; do not force `websocket` or inject credentials. If unsupported, use a private LAN connection instead of disabling site protections.
 
-Test and reload the proxy, then use **Check connection** with the home URL. This confirms only whether serving is enabled, not whether the actual sync channel is reachable. Direct requests to the channel without a valid one-time proof always get an Nginx-style `404` page, not a public status response.
+**3. Verify.** In 1Panel, check the configuration and reload OpenResty if it passes. On the receiver, enter only the home URL, e.g. `https://image.example.com/pictelier/`. For a new pairing, generate a fresh code on the source and use it within 30 seconds. For a valid existing pairing, try manual sync instead.
+
+- **Still seeing “Sync channel unavailable”?** Check both versions, the LAN client IP seen by the source and whether every proxy forwards the custom upgrade at the home URL.
+- **Pairing saved, but the sync service is unreachable?** Home verification succeeded. Keep the pairing and check the transfer path and upgrade headers. After fixing the route, try manual sync and re-enable scheduling if needed. Opening the channel directly in a browser normally returns an Nginx-style `404`; this does not test pairing.
 
 **Serving sync is off by default.** Only on the source, set `ALLOW_SYNC_SOURCE=yes` (or `ALLOW_SYNC_SOURCE: "yes"` under Compose `environment`) and recreate the container. Only literal lowercase `yes` enables it. Unset, empty, `YES`, `true` and `1` all disable issuing codes and accepting connections, including existing grants. Receiving works and revoking saved grants remain available. The switch preserves the identity and unrevoked grants across restarts. When enabled, access-code users see a red privacy notice above the gallery even before pairing. Administrators do not see this notice.
 
