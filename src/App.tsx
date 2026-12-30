@@ -467,7 +467,7 @@ export default function App() {
         <TaskGrid />
         {authStatus.role === 'user' && authStatus.syncPrivacyNotice && (
           <footer className="mx-3 space-y-2 border-t border-gray-200/80 py-4 text-center text-xs leading-5 text-gray-600 dark:border-white/10 dark:text-gray-300">
-            <h2 className="font-medium text-gray-800 dark:text-gray-100">{t('使用码作品允许同步时段')} · {t('北京时间（UTC+8）')}</h2>
+            <h2 className="font-medium text-gray-800 dark:text-gray-100">{t('使用码作品定时同步时段')} · {t('北京时间（UTC+8）')}</h2>
             {authStatus.syncSourcePaused && <p className="font-medium text-amber-700 dark:text-amber-300">{t('当前已暂停新的同步，已有授权时段保留。')}</p>}
             {authStatus.userSyncWindows == null ? <p>{t('暂时无法读取同步时段，请稍后再试。')}</p>
               : authStatus.userSyncWindows.length === 0 ? <p>{t('当前没有接收端获准同步使用码作品。')}</p>
@@ -479,7 +479,7 @@ export default function App() {
                     </li>
                   ))}
                 </ul>
-                <p>{t('仅限在上述时段内开始同步，不含结束时刻。已开始的同步可能在时段结束后继续。')}</p>
+                <p>{t('定时同步只能在上述时段内开始，不含结束时刻，开始后可能跨时段继续。已获授权的接收端可在时段外手动同步。')}</p>
               </>}
           </footer>
         )}

@@ -2,12 +2,14 @@
 # APP_BASE_PATH=pictelier
 # ASSETS_BASE_PATH=s
 # API_BASE_PATH=a  MEDIA_BASE_PATH=m  REFERENCE_BASE_PATH=r  HEALTH_BASE_PATH=h
+# SYNCSERVER_BASE_PATH=/s/；被同步端另加 nginx-sync.conf.example，将匹配路径改为 /s/syncserver。
 # APP_PORT=8787；proxy_pass 末尾不加 /，保留请求的完整路径。
 location = /pictelier {
     return 301 /pictelier/;
 }
 
-# 主页、图标、manifest 和 Service Worker
+# 主页照常开放：HEAD /pictelier/ 保留 X-Pictelier-Sync-Enabled（不含路径），配对和复连授权需要 Upgrade。
+# 不要将同步通道的 allow/deny 套到整个主页。TRUSTED_PROXIES 只填应用实际连接的可信代理。
 location ^~ /pictelier/ {
     proxy_pass http://127.0.0.1:8787;
     proxy_http_version 1.1;
@@ -15,7 +17,8 @@ location ^~ /pictelier/ {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Connection "";
+    proxy_set_header Connection $http_connection;
+    proxy_set_header Upgrade $http_upgrade;
     proxy_connect_timeout 300s;
     proxy_send_timeout 300s;
     proxy_read_timeout 300s;
@@ -36,7 +39,7 @@ location ^~ /s/assets/ {
     proxy_read_timeout 300s;
 }
 
-# API、上传和 SSE 任务进度
+# API、上传和 SSE 任务进度；普通 API 不强制 Upgrade。
 location ^~ /a/api/ {
     proxy_pass http://127.0.0.1:8787;
     proxy_http_version 1.1;

@@ -60,8 +60,8 @@ const run = async (invalid, callback, preflight = false, prefixes = {}) => {
 }
 try {
   await writeFile(path.join(work,'.env'), fake)
-  const fields = ['APP_BASE_PATH', 'ASSETS_BASE_PATH', 'API_BASE_PATH', 'MEDIA_BASE_PATH', 'HEALTH_BASE_PATH', 'REFERENCE_BASE_PATH']
-  const invalidValues = [` ${fake}`, `${fake} `, `p ${fake}`, ' ', `a\t${fake}`, `${fake}\u3000`]
+  const fields = ['APP_BASE_PATH', 'ASSETS_BASE_PATH', 'API_BASE_PATH', 'MEDIA_BASE_PATH', 'HEALTH_BASE_PATH', 'REFERENCE_BASE_PATH', 'SYNCSERVER_BASE_PATH']
+  const invalidValues = [` ${fake}`, `${fake} `, `p ${fake}`, ' ', `a\t${fake}`, `${fake}\u3000`, `s\u00a0${fake}`]
   const allInvalid = Object.fromEntries(fields.map((field,i) => [field, invalidValues[i]]))
   for (const prefixes of [...fields.map(field => ({ [field]: allInvalid[field] })), allInvalid]) {
     await run(false, async (page, get) => {
@@ -74,7 +74,7 @@ try {
       await assert.rejects(access(data))
     }, false, prefixes)
   }
-  console.log('PASS all six path prefixes: leading, trailing, embedded, whitespace-only, tab, Unicode; combined errors before SQLite')
+  console.log('PASS all seven path prefixes: leading, trailing, embedded, whitespace-only, tab, Unicode; combined errors before SQLite')
   await run(true, async (first,get) => {
     assert(first.includes('全新安装可能尚未建库') && first.includes('36 B'))
     await assert.rejects(access(data))

@@ -20,7 +20,7 @@ const configurationErrors = (['APP_SECRET', 'ADMIN_PASSWORD'] as const)
 
 // Report all prefix errors before opening SQLite. If the homepage is invalid,
 // the diagnostic listener must still be reachable at the root path.
-const prefixNames = ['APP_BASE_PATH', 'ASSETS_BASE_PATH', 'API_BASE_PATH', 'MEDIA_BASE_PATH', 'HEALTH_BASE_PATH', 'REFERENCE_BASE_PATH'] as const
+const prefixNames = ['APP_BASE_PATH', 'ASSETS_BASE_PATH', 'API_BASE_PATH', 'MEDIA_BASE_PATH', 'HEALTH_BASE_PATH', 'REFERENCE_BASE_PATH', 'SYNCSERVER_BASE_PATH'] as const
 let diagnosticBasePath = ''
 for (const name of prefixNames) {
   const value = process.env[name] ?? ''
@@ -51,6 +51,7 @@ const envSchema = z.object({
   MEDIA_BASE_PATH: z.string().optional(),
   REFERENCE_BASE_PATH: z.string().optional(),
   HEALTH_BASE_PATH: z.string().optional(),
+  SYNCSERVER_BASE_PATH: z.string().optional(),
   TRUSTED_PROXIES: z.string().default(''),
   ALLOW_SYNC_SOURCE: z.string().optional(),
   UPLOAD_MAX_FILE_MB: z.coerce.number().int().min(1).max(1024).default(32),
@@ -93,6 +94,7 @@ export function resolveBasePaths(env: {
   MEDIA_BASE_PATH?: string
   REFERENCE_BASE_PATH?: string
   HEALTH_BASE_PATH?: string
+  SYNCSERVER_BASE_PATH?: string
 }) {
   const homepage = env.APP_BASE_PATH ?? ''
   return {
@@ -102,6 +104,7 @@ export function resolveBasePaths(env: {
     mediaBasePath: normalizeBasePath(env.MEDIA_BASE_PATH ?? '', 'MEDIA_BASE_PATH'),
     referenceBasePath: normalizeBasePath(env.REFERENCE_BASE_PATH ?? '', 'REFERENCE_BASE_PATH'),
     healthBasePath: normalizeBasePath(env.HEALTH_BASE_PATH ?? '', 'HEALTH_BASE_PATH'),
+    syncServerBasePath: normalizeBasePath(env.SYNCSERVER_BASE_PATH ?? '', 'SYNCSERVER_BASE_PATH'),
   }
 }
 

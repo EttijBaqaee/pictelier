@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.28
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.30
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
@@ -13,11 +13,23 @@
 
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-28) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-30) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
-- **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8)
+- **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8) · [被同步端反代](#sync-nginx)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
+
+<a id="release-0-3-66-30"></a>
+
+## 0.3.66.30 更新说明
+
+- **[跨实例同步](#跨实例同步)只填被同步端主页地址**，例如 `https://image.example.com/web/`。接收端可先点「检查连接」查看对方是否启用同步，无需配对码。配对成功或复连时原授权验证通过后，来源端才加密下发当前通道路径，不回退到旧 API 路径。
+- **新增第七项 `SYNCSERVER_BASE_PATH`**：填 `/s/` 时通道为 `/s/syncserver`；留空等同于填 `/`，通道为 `/syncserver`，不继承 API 或主页前缀。仅改同步前缀时，更新来源端配置和[反代](#sync-nginx)即可，无需改接收端地址或重新配对。
+- **手动同步和定时同步分开**：配对不传作品。定时时段不限制手动同步；手动同步结束后，同一对实例至少间隔 15 分钟才能再次同步。升级前请核对已有授权，尤其是使用码用户作品的授权。如不希望接收端随时手动同步，请暂停被同步或撤销授权。
+- **升级时两端都要升到 `.30`**，包括 [Windows 版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest)。暂停接单、排空队列并停服备份，保留数据挂载、配置和 `APP_SECRET`，用[新版镜像](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30)先重建来源端，再重建接收端。旧地址与主页基础地址一致时沿用有效配对；不一致时改为主页地址并重新配对。
+
+<details>
+<summary>历史版本更新说明（0.3.66.15–0.3.66.28）</summary>
 
 <a id="release-0-3-66-28"></a>
 
@@ -29,9 +41,6 @@
 - **配对与隐私（同版本更新）**：使用码作品仅由来源端发码时授权，默认关闭。图库页底列出有效时段。双方交换应用版本，指纹仅显示首尾各 8 位。可暂停被同步而不中断当前传输；接收端管理员通过站内信区分来源关闭同步、暂停和配对授权停用或撤销。两端须重新拉取镜像、重建并重新配对。
 - **维护与大图库**：维护期间暂停接单和派发，等待在途任务结束。备份不再截断到 10 万条任务，使用码媒体导出不再限于最近 5,000 条任务。
 - **从 0.3.66.27 升级**：先暂停接单并排空队列，停服备份整个数据目录和配置。保留原挂载、路径和 `APP_SECRET`，使用[新版镜像](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.28)重建，核对历史、节点及额度后手动恢复接单。
-
-<details>
-<summary>历史版本更新说明（0.3.66.15–0.3.66.27）</summary>
 
 <a id="release-0-3-66-27"></a>
 
@@ -214,12 +223,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.28
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.30
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.28`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.30`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -232,12 +241,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.28 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.30 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.28 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.28) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.30 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 生产镜像使用干净的 Debian 运行层，仅携带 Node 运行程序、生产依赖与当前构建产物，不叠加旧版本补丁；构建工具、npm、Yarn 和 SQLite 编译中间文件不会进入最终镜像。FFmpeg 保留视频封面提取所需的软件编解码库，不携带桌面 GPU 驱动；数据目录权限初始化功能保留。
 
@@ -260,7 +269,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.28
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.30
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -269,13 +278,13 @@ services:
       # APP_PORT 可选，默认 8787：左侧为宿主机端口；右侧容器端口保持 8787。
       - "${APP_PORT:-8787}:8787"
     environment:
-      # 以下六项前缀可留空或填 web、/web/ 等，不允许任何空白字符（包括首尾空格）。
+      # 以下七项前缀可留空或填 web、/web/ 等，不允许任何空白字符（包括首尾空格）。
       # 主页前缀（含图标、manifest、Service Worker）：web → /web/；默认留空 → /。
       APP_BASE_PATH: "${APP_BASE_PATH:-}"
       # JS/CSS 等构建资源前缀：s → /s/assets/；留空沿用主页前缀；填 / → /assets/。
       # 可单独设置，不需要重新构建镜像。assets 末尾段保持不变。
       ASSETS_BASE_PATH: "${ASSETS_BASE_PATH:-}"
-      # 以下四个后端前缀互相独立，留空均不继承主页前缀。
+      # 以下五个后端前缀互相独立，留空均不继承主页前缀。
       # API 前缀：a → /a/api/…；默认留空 → /api/…。
       API_BASE_PATH: "${API_BASE_PATH:-}"
       # 媒体前缀：m → /m/media/…；默认留空 → /media/…。
@@ -285,6 +294,8 @@ services:
       REFERENCE_BASE_PATH: "${REFERENCE_BASE_PATH:-}"
       # 健康检查前缀：h → /h/health 和 /h/health/；默认留空 → /health 和 /health/。
       HEALTH_BASE_PATH: "${HEALTH_BASE_PATH:-}"
+      # 同步服务前缀：/s/ → /s/syncserver；默认留空（等同于 /）→ /syncserver。
+      SYNCSERVER_BASE_PATH: "${SYNCSERVER_BASE_PATH:-}"
       # 可选：默认留空，不信任转发 IP；只填实际反向代理 IP 或受限 CIDR，多个值用逗号分隔。
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
       # 被同步端默认关闭。只有明确设置小写 yes 才允许发码和被其他实例同步；主动接收不受影响。
@@ -365,6 +376,7 @@ API_BASE_PATH=
 MEDIA_BASE_PATH=
 REFERENCE_BASE_PATH=
 HEALTH_BASE_PATH=
+SYNCSERVER_BASE_PATH=
 CORS_ORIGIN=*
 
 # 使用绝对数据路径，避免把数据写到错误目录
@@ -386,7 +398,7 @@ UPLOAD_MAX_TOTAL_MB=128
 
 管理员在网页的“设置 → API 配置”中管理供应商。新库保留名为“环境变量默认节点”的空白表单，填写并保存后才创建可用节点。旧版已保存的节点继续保留。请从旧编排中移除供应商预设参数，服务不再从环境变量创建或更新节点。
 
-主页、资源、API、媒体、健康检查和公网参考图六项路径前缀均可留空，但不能包含首尾或中间的空白字符。出错时应用在开库前暂停，返回 HTTP 503 并列出有问题的变量名，不显示值。主页前缀本身无效时，可从应用根路径 `/` 或容器日志查看提示。修正后重新创建容器。
+主页、资源、API、媒体、公网参考图、健康检查和同步通道七项路径前缀均可留空，但不能包含首尾或中间的空白字符。出错时应用在开库前暂停，返回 HTTP 503 并列出有问题的变量名，不显示值。主页前缀本身无效时，可从应用根路径 `/` 或容器日志查看提示。修正后重新创建容器。
 
 ### 服务商与接口
 
@@ -471,8 +483,8 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.28`。
-4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。六项路径按第 6 节分别填写或留空。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.30`。
+4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。七项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
 
@@ -481,7 +493,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.28
+image: pictelier:0.3.66.30
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -518,13 +530,13 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.28`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.30`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
-## 6. 六项路径分别设置
+## 6. 七项路径分别设置
 
-所有参数都是**前缀**，不是完整 URL；`assets`、`api`、`media`、`references`、`health` 末尾段仍保留。`REFERENCE_BASE_PATH` 专用于供应商读取公网参考图。
+所有参数都是**前缀**，不是完整 URL；`assets`、`api`、`media`、`references`、`health`、`syncserver` 末尾段仍保留。`REFERENCE_BASE_PATH` 专用于供应商读取公网参考图。
 
 ```dotenv
 APP_BASE_PATH=web
@@ -533,6 +545,7 @@ API_BASE_PATH=a
 MEDIA_BASE_PATH=m
 REFERENCE_BASE_PATH=r
 HEALTH_BASE_PATH=h
+SYNCSERVER_BASE_PATH=/s/
 ```
 
 假设宿主机端口是 `8787`：
@@ -545,6 +558,9 @@ HEALTH_BASE_PATH=h
 | 媒体 | `/media/…` | `/m/media/…` |
 | 供应商公网参考图（临时签名） | `/references/…` | `/r/references/…` |
 | 健康检查 | `/health`、`/health/` | `/h/health`、`/h/health/` |
+| 跨实例同步通道 | `/syncserver` | `/s/syncserver` |
+
+上述示例中，接收端只填 `http://服务器IP:8787/web/`，不填 `/a/`、`/api` 或同步通道。静态资源和同步服务可共用 `/s/` 前缀，分别访问 `/s/assets/` 和 `/s/syncserver`。`SYNCSERVER_BASE_PATH` 留空等同于填 `/`，通道为 `/syncserver`。是否允许被同步由 `ALLOW_SYNC_SOURCE` 控制，默认关闭。
 
 `ASSETS_BASE_PATH` 可选：**不设置或留空时随 `APP_BASE_PATH`**；填 `/` 表示独立使用根路径 `/assets/`；填 `s` 或 `/s/` 则为 `/s/assets/`。例如主页是 `/web/` 且 assets 留空时，资源仍为 `/web/assets/`。此参数只控制构建资源，不移动图标、manifest 或 Service Worker，也不支持跨域 CDN URL。
 
@@ -557,11 +573,12 @@ API_BASE_PATH=
 MEDIA_BASE_PATH=
 REFERENCE_BASE_PATH=
 HEALTH_BASE_PATH=
+SYNCSERVER_BASE_PATH=
 ```
 
 ### environment 的两种正确写法
 
-若希望六项共用 `/pictelier/` 前缀，六项都填 `pictelier` 即可；填写 `/pictelier/` 也会归一化成同样的前缀。参考图仍是独立的 `/pictelier/references/…`，普通媒体是 `/pictelier/media/…`。下例只展示路径部分，合并到已有服务的 `environment` 中，保留密码、密钥等其他设置。
+若希望七项共用 `/pictelier/` 前缀，七项都填 `pictelier` 即可；填写 `/pictelier/` 也会归一化成同样的前缀。下例只展示路径部分，合并到已有服务的 `environment` 中，保留密码、密钥等其他设置。
 
 **映射格式（与第 2 节完整模板一致）：**
 
@@ -573,6 +590,7 @@ environment:
   MEDIA_BASE_PATH: "pictelier"  # 可选；图片、视频等媒体
   REFERENCE_BASE_PATH: "pictelier" # 可选；独立的供应商公网参考图
   HEALTH_BASE_PATH: "pictelier" # 可选；健康检查
+  SYNCSERVER_BASE_PATH: "pictelier" # 可选；同步通道
 ```
 
 **列表格式（已有 `environment` 全部采用 `- KEY=value` 时使用）：**
@@ -585,6 +603,7 @@ environment:
   - MEDIA_BASE_PATH=pictelier  # 可选；媒体
   - REFERENCE_BASE_PATH=pictelier # 可选；独立的供应商公网参考图
   - HEALTH_BASE_PATH=pictelier # 可选；健康检查
+  - SYNCSERVER_BASE_PATH=pictelier # 可选；同步通道
 ```
 
 一个 `environment` 中只能选择一种格式，其他变量也必须使用相同格式。不要在已有的 `environment` 旁再添加第二个同名块。`- APP_BASE_PATH:/pictelier/` 不会给 `APP_BASE_PATH` 正确赋值；列表中应使用等号，映射中应使用冒号加空格。
@@ -599,9 +618,10 @@ environment:
 | 媒体 | `/pictelier/media/…` |
 | 供应商公网参考图（临时签名） | `/pictelier/references/…` |
 | 健康检查 | `/pictelier/health`、`/pictelier/health/` |
+| 跨实例同步通道 | `/pictelier/syncserver` |
 | PWA 配置、图标、Service Worker | `/pictelier/manifest.webmanifest`、`/pictelier/pwa-icon.svg`、`/pictelier/sw.js` |
 
-前缀只允许字母、数字、下划线、短横线和路径分隔符；不能包含 `..`、查询参数、编码斜线或连续空路径段。四个后端前缀互相独立，未设置或留空都使用各自根路径，不继承主页前缀。修改 `REFERENCE_BASE_PATH` 后，网页中的公网访问地址须重新检测后保存。
+前缀只允许字母、数字、下划线、短横线和路径分隔符；不能包含 `..`、查询参数、编码斜线或连续空路径段。五个后端前缀互相独立，未设置或留空都使用各自根路径，不继承主页前缀。修改 `REFERENCE_BASE_PATH` 后，网页中的公网访问地址须重新检测后保存。
 
 修改后，在 1Panel 重新部署/重建容器；命令行等价操作：
 
@@ -626,18 +646,13 @@ docker compose up -d --force-recreate
 
 **我们推荐使用 Nginx（或 OpenResty）反代部署，由反向代理统一提供域名和 HTTPS。**
 
-### 六项统一使用 /pictelier/ 前缀的完整示例
+> 仅提供作品且经反代连接的站点需要配置同步。已有站点直接看[被同步端怎么改](#sync-nginx)；内网直连应用端口或只接收作品时无需改动。
 
-使用第 6 节六项同前缀的编排设置后，主页、assets 和四个后端路径可以共用一个 `location`。模板默认使用 `8787:8787`，下面的代理示例均连接宿主机端口 `8787`。
+### 七项统一使用 /pictelier/ 前缀
 
-将下面内容放入域名现有的 `server { ... }` 中，替换旧的同路径 `location`，不要与旧配置重复添加：
+第 6 节七项都填 `pictelier` 时，主页 `/pictelier/` 和通道 `/pictelier/syncserver` 共用一个 `location`。放在现有 `server` 中，已有同路径配置就直接修改，不重复添加：
 
 ```nginx
-location = /pictelier {
-    return 301 /pictelier/;
-}
-
-# 六项都设置为 pictelier；assets 也可留空以跟随主页。
 location ^~ /pictelier/ {
     # 末尾不加 /，完整保留 /pictelier/ 前缀。
     proxy_pass http://127.0.0.1:8787;
@@ -646,7 +661,8 @@ location ^~ /pictelier/ {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Connection "";
+    proxy_set_header Connection $http_connection;
+    proxy_set_header Upgrade $http_upgrade;
     proxy_connect_timeout 300s;
     proxy_send_timeout 300s;
     proxy_read_timeout 300s;
@@ -659,9 +675,9 @@ location ^~ /pictelier/ {
 }
 ```
 
-此配置同时覆盖 `/pictelier/health` 和 `/pictelier/health/`，也覆盖 JS/CSS、图标、PWA 文件及独立的 `/pictelier/references/`。无需再添加 API/媒体/参考图/健康检查反代。若六项设置为不同前缀，则使用下面的分别配置示例。
+保留现有站点保护和内网访问限制。此块覆盖全部七项，普通请求不会被强制升级，无需再加同步块或 `rewrite`。
 
-### 六项分别设置的路径示例
+### 七项分别设置的路径示例
 
 下面假设 Nginx 运行在 Docker 宿主机，应用映射到宿主机 `8787` 端口。先设置：
 
@@ -673,6 +689,7 @@ API_BASE_PATH=a
 MEDIA_BASE_PATH=m
 REFERENCE_BASE_PATH=r
 HEALTH_BASE_PATH=h
+SYNCSERVER_BASE_PATH=/s/
 CORS_ORIGIN=https://image.example.com
 ```
 
@@ -683,12 +700,14 @@ CORS_ORIGIN=https://image.example.com
 # APP_BASE_PATH=pictelier
 # ASSETS_BASE_PATH=s
 # API_BASE_PATH=a  MEDIA_BASE_PATH=m  REFERENCE_BASE_PATH=r  HEALTH_BASE_PATH=h
+# SYNCSERVER_BASE_PATH=/s/；被同步端另加 nginx-sync.conf.example，将匹配路径改为 /s/syncserver。
 # APP_PORT=8787；proxy_pass 末尾不加 /，保留请求的完整路径。
 location = /pictelier {
     return 301 /pictelier/;
 }
 
-# 主页、图标、manifest 和 Service Worker
+# 主页照常开放：HEAD /pictelier/ 保留 X-Pictelier-Sync-Enabled（不含路径），配对和复连授权需要 Upgrade。
+# 不要将同步通道的 allow/deny 套到整个主页。TRUSTED_PROXIES 只填应用实际连接的可信代理。
 location ^~ /pictelier/ {
     proxy_pass http://127.0.0.1:8787;
     proxy_http_version 1.1;
@@ -696,7 +715,8 @@ location ^~ /pictelier/ {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Connection "";
+    proxy_set_header Connection $http_connection;
+    proxy_set_header Upgrade $http_upgrade;
     proxy_connect_timeout 300s;
     proxy_send_timeout 300s;
     proxy_read_timeout 300s;
@@ -717,7 +737,7 @@ location ^~ /s/assets/ {
     proxy_read_timeout 300s;
 }
 
-# API、上传和 SSE 任务进度
+# API、上传和 SSE 任务进度；普通 API 不强制 Upgrade。
 location ^~ /a/api/ {
     proxy_pass http://127.0.0.1:8787;
     proxy_http_version 1.1;
@@ -783,13 +803,49 @@ location /h/health {
 }
 ```
 
-对应的公开地址为：主页 `https://image.example.com/pictelier/`、构建资源 `/s/assets/…`、API `/a/api/…`、媒体 `/m/media/…`、公网参考图 `/r/references/…`、健康检查 `/h/health` 或 `/h/health/`。
+此例接收端填 `https://image.example.com/pictelier/`。被同步端还需按下节代理独立通道 `/s/syncserver`。
 
-**每段 `proxy_pass` 末尾都不加 `/`，完整路径原样转发给应用。** 不同前缀需要匹配各自的 `location`；六项共用同一前缀时，可使用上一例中的单个 `location`。
+**每段 `proxy_pass` 末尾都不加 `/`，完整路径原样转发给应用。** 不同前缀需要匹配各自的 `location`；七项共用同一前缀时，可使用上一例中的单个 `location`。
 
-若 `ASSETS_BASE_PATH` 留空，assets 随主页路径，不需要单独的 assets 段；填 `/` 时将资源段改为 `location ^~ /assets/`。如果后端四项留空，保持主页前缀不变，把四段后端 `location` 分别改为 `/api/`、`/media/`、`/references/`、`/health`。如果修改任何一个参数，只改对应的 `location` 即可。若主页也留空，则删除补斜线重定向，把主页段改成 `location /`，API/媒体/参考图等更具体的段继续保留。
+若 `ASSETS_BASE_PATH` 留空，assets 随主页路径，不需要单独的 assets 段；填 `/` 时将资源段改为 `location ^~ /assets/`。后端五项留空时分别使用 `/api/`、`/media/`、`/references/`、`/health`、`/syncserver`。若主页也留空，则删除补斜线重定向，把主页段改成 `location /`，保留更具体的路径配置。
 
 API 段关闭响应缓冲和缓存，确保 SSE 实时进度及时到达；不强制发送 `Connection: upgrade`。后端是 HTTP，不需要 `proxy_ssl_server_name`、`proxy_ssl_name`。默认 `client_max_body_size 160m` 给 128 MiB 文件累计上限预留 multipart 和字段开销；应用仍检查单文件 32 MiB 和累计 128 MiB，调整应用上限时也要调整代理上限。
+
+<a id="sync-nginx"></a>
+
+### 被同步端：Nginx / 1Panel OpenResty 怎么改
+
+**只改提供作品的来源站点。** 设 `ALLOW_SYNC_SOURCE: "yes"` 后重建容器。保留站点保护和普通 API/SSE 配置，移除旧版同步专用代理，不做路径改写。接收端无需新增入站端口。
+
+1. **主页所在的 `location`** 要允许接收端直接 `HEAD` 主页，并支持配对和复连时的 HTTP/1.1 升级。保留 `proxy_http_version 1.1;`，把 `proxy_set_header Connection "";` 换成下面两行。**七项共用前缀时改到这里即可**，上面的示例已包含这两行。
+
+```nginx
+proxy_set_header Connection $http_connection;
+proxy_set_header Upgrade $http_upgrade;
+```
+
+2. **通道独立时**，在同一个 `server` 中并列加下面[这一块](deploy/nginx-sync.conf.example)，上游沿用主页配置。`SYNCSERVER_BASE_PATH` 留空或填 `/` 用下例，填 `/s/` 就把首行改为 `location = /s/syncserver {`。
+
+```nginx
+location = /syncserver {
+    # 可选：只允许指定接收端，取消注释前换成代理实际看到的内网 IP
+    # if ($remote_addr != 192.168.1.23) { return 404; }
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Connection $http_connection;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+```
+
+**保护范围**：仅允许必要的内网接收端访问同步服务，不要把通道白名单套到整个主页。`TRUSTED_PROXIES` 只信任应用实际看到的可信代理，不填接收端或任意网段；不要把共享网关当作接收端放行。保留原始 `Upgrade`、`X-Pictelier-Sync` 和双向数据流，不要写死 `websocket` 或注入登录凭据。代理不支持时改用受限内网直连，不要关闭全站鉴权。
+
+**验证**：检测并重载 Nginx 后，在接收端填主页地址，点「检查连接」。这只确认来源端是否启用同步，不能证明实际通道可达。直接访问 `/syncserver` 等实际通道时，没有有效的一次性通行证明一律返回 Nginx 风格的 `404` 页面；不要在反代中手加凭证。
 
 ### 反代资源 404 / 白屏检查
 
@@ -797,15 +853,15 @@ API 段关闭响应缓冲和缓存，确保 SSE 实时进度及时到达；不�
 
 例如访问 `/pictelier/`，页面却请求根路径 `/assets/index-….js`、`/manifest.webmanifest` 或 `/pwa-icon.svg` 并返回 404，应按顺序检查：
 
-1. 在浏览器查看页面源码中的 `<base href="…">` 和 `app-base-path`、`assets-base-path` 等 meta。六项统一配置时，base 应为 `/pictelier/`，原有五个 meta 的值应为 `/pictelier`；新增参考图路径由后端使用，不写入页面 meta。全部为空说明页面仍按默认根路径运行；只有 assets 为空也可能是显式配置了根路径 `/`，需对照实际设置。
+1. 在浏览器查看页面源码中的 `<base href="…">` 和 `app-base-path`、`assets-base-path` 等 meta。七项统一配置时，base 应为 `/pictelier/`，原有五个 meta 的值应为 `/pictelier`；参考图和同步通道路径不写入页面 meta。全部为空说明页面仍按默认根路径运行；只有 assets 为空也可能是显式配置了根路径 `/`，需对照实际设置。
 2. 核对 Compose 写法：映射用 `APP_BASE_PATH: "pictelier"`，列表用 `- APP_BASE_PATH=pictelier`，不要使用冒号列表。修改后重新创建容器，单纯重启不能更新环境变量。
-3. 核对 Nginx 的上游端口和路径：请求进入应用前必须保留已配置的前缀。六项共用前缀时可直接使用上面的完整示例；后端四项独立留空时，则仍需代理根路径 `/api/`、`/media/`、`/references/` 和 `/health`。
+3. 核对 Nginx 的上游端口和路径：请求进入应用前必须保留已配置的前缀。七项共用前缀时可直接使用上面的单块示例；后端留空时须代理对应的根路径。
 4. 在浏览器开发者工具的 Network 中核对入口 JS、CSS、动态加载的编辑器、manifest 和图标。JS/CSS 应返回对应资源，不能返回 404 或主页 HTML。修正后强制刷新页面；安装过旧 PWA 时，如仍加载旧内容，再注销该应用的旧 Service Worker 并重新打开。
 
-使用第 2 节模板时，可在编排目录执行以下命令，只查看六项路径变量，避免把含密钥的全部环境变量贴到公开日志：
+使用第 2 节模板时，可在编排目录执行以下命令，只查看七项路径变量，避免把含密钥的全部环境变量贴到公开日志：
 
 ```bash
-docker compose exec -T app node -e 'for (const k of ["APP_BASE_PATH","ASSETS_BASE_PATH","API_BASE_PATH","MEDIA_BASE_PATH","REFERENCE_BASE_PATH","HEALTH_BASE_PATH"]) console.log(k + "=" + JSON.stringify(process.env[k] ?? ""))'
+docker compose exec -T app node -e 'for (const k of ["APP_BASE_PATH","ASSETS_BASE_PATH","API_BASE_PATH","MEDIA_BASE_PATH","REFERENCE_BASE_PATH","HEALTH_BASE_PATH","SYNCSERVER_BASE_PATH"]) console.log(k + "=" + JSON.stringify(process.env[k] ?? ""))'
 ```
 
 其中 `app` 是模板服务名；若自行修改过服务名，应使用实际名称。容器内变量正确但公开页面 meta 仍为空时，还要检查 Nginx 是否转发到了旧容器、错误的端口或其他编排实例。
@@ -814,7 +870,7 @@ docker compose exec -T app node -e 'for (const k of ["APP_BASE_PATH","ASSETS_BAS
 
 修改路径并重新创建容器后，已经打开的标签页可能仍运行修改前的页面和路径配置。服务端新页面正确，并不代表旧标签页已经更新。若新窗口正常、原窗口仍请求根路径，应优先检查原标签页及其缓存；仅凭这个现象不能断定是 Service Worker 导致。
 
-以六项都设置为 `pictelier` 为例：
+以七项都设置为 `pictelier` 为例：
 
 | 浏览器现场请求 | 判断 |
 | --- | --- |
@@ -869,16 +925,16 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.28-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.30-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
-docker load -i pictelier-0.3.66.28-amd64.tar.gz
+docker load -i pictelier-0.3.66.30-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.28
+image: pictelier:0.3.66.30
 pull_policy: never
 ```
 
@@ -900,27 +956,34 @@ pull_policy: never
 
 ### 跨实例同步
 
+> 来源地址经过反向代理？先看[被同步端 Nginx / OpenResty 配置](#sync-nginx)。从旧版本升级请先核对[两端版本和已保存地址](#release-0-3-66-30)。
+
 **被同步端默认关闭**。仅在需要提供作品的来源实例中设置 `ALLOW_SYNC_SOURCE=yes`，或在编排的 `environment` 下填写 `ALLOW_SYNC_SOURCE: "yes"`，重新创建容器生效。只接受小写 `yes`；不填、留空、`YES`、`true`、`1` 都不启用。关闭时不开放同步通道，不能发码，旧授权也无法连接；本机仍可主动接收作品、查看和撤销旧授权。重新启用后尚未撤销的授权仍有效。仅修改此开关不改变身份指纹。
 
-启用被同步端后，使用码用户的作品列表上方会显示红色隐私提醒，即使尚未配对也会显示。页底按开始时间列出已授权同步使用码作品的时段，重复项合并，跨午夜标注「次日」。尚未配对的码及仅管理员作品的授权不计入。暂停时保留时段并标注暂停状态。这里不会显示对端信息。管理员界面不显示这条提醒。
+启用被同步端后，使用码用户的作品列表上方会显示红色隐私提醒，即使尚未配对也会显示。页底按开始时间列出涉及使用码作品的**定时同步时段**，重复项合并，跨午夜标注「次日」。**这些时段不限制已获授权的手动同步。** 尚未配对的码及仅管理员作品的授权不计入。暂停时保留时段并标注暂停状态。这里不会显示对端信息。管理员界面不显示这条提醒。
 
 在两端各自登录本机管理页面，打开「设置 → 数据管理 → 跨实例同步」。实例之间不再使用管理员码，不获取网页会话。请使用可信的管理网络或 HTTPS 操作页面，避免配对码被他人看到。
 
-1. 在主控端（接收端）「接收作品」选择槽位，填写来源 API 基础地址（含部署前缀，不含末尾 `/api`），选择是否参与定时同步。域名默认使用 HTTPS；内网直连可填 `http://192.168.1.20:端口/前缀`，不要求公网域名、证书或外部服务。
-2. 在被同步端（来源端）「发码与授权」设置作品范围和时间规则，再生成 16 位一次性配对码（大小写字母和数字，排除 `0oO1iIlLq9g47`）。区分大小写，**30 秒内完成配对**。成功使用、重新生成、手动作废、尝试次数用尽或服务重启后失效。核对「本码授权」，只发给可信的接收端。修改选项不会改变已生成的码或已有授权，需要重新发码并配对；如需立即停止旧授权，请先撤销。
-3. 接收端输入配对码，选择「配对并保存」或「配对并同步」。两者都保存授权，后者还会请求同步，时段外自动预约。三个槽位相互独立。旧测试版凭据、变更地址、槽位、范围、定时开关或时间规则均需重新配对。验证失败不会把未验证的配置用于同步。
+1. 在接收端「接收作品」选择三个槽位之一，只填**被同步端主页地址**（含 `APP_BASE_PATH`，不加 `/api` 或 `/syncserver`）。例如 `APP_BASE_PATH=web` 时填 `http://192.168.1.20:8787/web/`，留空时填 `http://192.168.1.20:8787/`。域名默认使用 HTTPS。可先点「检查连接」，无需配对码，只查看对方是否启用同步。
+2. 在被同步端（来源端）「发码与授权」设置作品范围和定时同步时段，再生成 16 位一次性配对码（大小写字母和数字，排除 `0oO1iIlLq9g47`）。区分大小写，**30 秒内完成配对**。成功使用、重新生成、手动作废、尝试次数用尽或服务重启后失效。核对「本码授权」，只发给可信的接收端。修改选项不会改变已生成的码或已有授权，需要重新发码并配对；如需立即停止旧授权，请先撤销。
+3. 接收端输入配对码。首次配对验证成功后，接收端立即检查实际同步通道，**不传输作品**。以后每次手动或定时同步复连时，也会在主页验证通过后检查通道。核对来源指纹和授权范围后，再点「手动同步」或单独设置「定时同步」并保存计划。新槽位默认关闭定时同步。更换地址、槽位或变更来源端授权范围、定时时段需重新配对；接收端改开关、间隔不需要新码。验证失败不会把未验证的配置用于同步。
 4. 来源端可以按接收端指纹和槽位撤销授权；发送时也可选择「撤销授权并中断发送」。停止尚未进入最终提交的传输，不回滚已提交作品。「清空槽位」只移除本机授权和计划，不联系来源端，不删除作品。
 5. 在「发码与授权」或发送进度页点 **暂停被同步**，只拦截新传输，已开始的同步照常完成，授权不变，重启后仍暂停。点「恢复被同步」后可重新发起。两端在配对及后续连接中交换应用版本，槽位和授权列表显示最近收到的对端版本。
-6. 接收端在尝试同步时发现来源关闭同步功能、暂停被同步、配对授权被停用或撤销，或暂时无法连接，会在管理员顶栏的 **信封** 中生成对应站内信。授权失效会停用槽位；来源关闭同步、暂停或暂时无法连接时保留授权和定时计划，来源重新启用后可重试。相同槽位的同一未解决问题不重复发信。可单条或全部标为已读。站内信仅本机管理员可见，不随备份或同步传出。
+6. 接收端管理员可在顶栏的 **信封** 中查看站内信。授权失效会停用槽位；来源关闭同步、暂停或主页暂时无法连接时保留授权和定时计划，恢复后可重试。上述问题在同一槽位未解决前不重复发信。可单条或全部标为已读。站内信仅本机管理员可见，不随备份或同步传出。
+
+**主页验证通过，但 `syncserver` 不可达**：有效配对保留，接收端关闭该槽位的定时同步，取消该槽位的定时预约和手动等待。两端各生成一封仅管理员可见的站内信；同一对实例的同一次故障，不会因标为已读、重试或重启而重复发信。修复后先试「手动同步」，再按需重新开启定时同步，**定时不会自动恢复**。
 
 **升级与指纹**：首次使用生成 Ed25519 身份密钥，双方固定对方公钥的 SHA-256 指纹，每次连接都核对签名及授权。升级镜像、修改编排、重建容器或更改管理员密码不会改变身份，前提是挂载原数据库所在目录（`APP_DATA_DIR`，容器内 `/app/data`）且沿用原 `APP_SECRET`。密钥解不开时不会自动替换，先检查挂载和密钥。换用空数据库、清空全部数据后会建立新身份。指纹不符或授权失效时拒绝连接，核对后重新配对。身份私钥和授权加密存放，不随应用备份导入导出，覆盖恢复保留本机身份。不要将原始数据卷连同密钥克隆给另一个运行中的实例。
 
 **时间规则与预约单（北京时间 UTC+8）**
 
-- **被同步端定时段**：「限制允许同步时段」始终开启，默认 `01:00–02:00`。每份授权每天 1 分钟至 12 小时，起止不能相同，支持跨午夜，含开始、不含结束。例如 `23:00–02:00`，凌晨 02:00 的新请求会预约到当晚 23:00。手动和自动同步开始时均由来源端核验，已开始的传输不因时段结束被打断。请保持两台主机时钟准确。
-- **接收端定间隔**：按小时（小时和分钟合计 15 分钟至 8760 小时，如 0 小时 15 分钟）或按天（1–365 整天）。从配对起算，实际开始同步后重新计时。不能指定时刻或修改来源端时段、作品范围。变更规则需重新配对。
-- **先让生成任务完成**：来源端正在接收任务、有排队、执行中或下载中的任务时，接收端保留可撤销的等待单，约每 20 秒重试，双方不进入维护。首次发现忙碌后满 30 分钟、下一计划到期或允许时段结束，哪个先到就放弃本次，不顺延、不关闭后续计划。例如每 15 分钟同步，01:00 开始忙等，01:15 就放弃旧单；只手动同步时没有周期限制，仍受 30 分钟和时段结束限制。
-- 主控端每个槽位的「定时同步」默认关闭，不影响手动预约。确认同步时若未开放，或自动任务在时段外到期，主控端保留一张预约单，同一槽位在开放前到期的请求合并处理。等待时不锁定双方，不提前传输。关闭浏览器或重启主控不丢单。服务器约每 5 秒检查一次，到点依次执行，本机维护时等到空闲；错过整个时段则顺延到下次开放，不连续补跑。
+- **手动同步**：使用当前已保存的有效配对，不受每日时段限制。不会保存未提交的计划、重置定时周期或替换定时预约。来源端仍须已开启、未暂停且授权有效；作品范围与定时同步相同。
+- **手动同步后的 15 分钟间隔**：从本次手动同步**结束时**起，同一对实例至少等满 15 分钟才能再次手动或定时同步。多个槽位共用这一限制；切换槽位、开关定时计划、正常重启或重新配对均不会提前解锁。仅等待来源空闲或未获准连接不计作一次手动同步。
+- **定时任务顺延**：等待满 15 分钟不会重置定时周期。期间到期的定时任务会顺延到间隔结束；若届时已不在定时时段内，则等到下次开放。例如时段为 `01:00–02:00`，手动同步在 01:50 结束，01:55 到期的定时任务最早要等到 02:05，此时已过允许时段，因此顺延到次日 01:00。02:05 起可再次手动同步。
+- **来源端定时段**：默认 `01:00–02:00`。每份授权每天 1 分钟至 12 小时，起止不能相同，支持跨午夜，含开始、不含结束。例如时段为 `23:00–02:00`，凌晨 02:00 到期的定时任务会预约到当晚 23:00。已经开始的传输不会因时段结束被打断。请保持两台主机时钟准确。
+- **接收端定间隔**：按小时（小时和分钟合计 15 分钟至 8760 小时，如 0 小时 15 分钟）或按天（1–365 整天）。启用或变更间隔后，保存时重新计算下次计划；实际开始定时同步后重新计时。修改或关闭计划会取消原定时预约，保留独立的手动等待单。不必重新配对，也不能借此改变来源端时段或作品范围。
+- **先让生成任务完成**：来源端有上传、排队、执行中或下载中的任务时，接收端约每 20 秒重试。手动请求独立等待，最长 30 分钟。定时请求则在满 30 分钟、下一周期到期或定时时段结束时放弃本次，以最早者为准。例如每 15 分钟同步，01:00 开始忙等，01:15 就放弃旧的定时请求，不关闭后续计划。
+- **等待与预约**：时段外到期的定时任务合并预约到下一次开放。一个槽位可同时有一张定时预约单和一张手动等待单。等待时不锁定双方，不提前传输。关闭浏览器或重启主控不丢单，也不延长等待期限。服务器约每 5 秒检查一次，到点依次执行，本机维护时等到空闲；错过整个定时时段则顺延到下次开放，不连续补跑。
 - 在主控端「接收作品」或管理员维护等待页点「撤销预约单」，开始前随时可撤，仅取消这一单，不关闭后续定时计划。清空槽位或成功重新配对会清除该槽旧预约。预约不是传输成功的保证：来源离线、忙碌或授权失效时请核对结果后重试或重新配对。
 
 双方应更新至支持增量传输的版本。先比对清单，按原始实例和任务编号跳过重复作品，输入图和输出图按 SHA-256 与字节数校验。相同文件只传一份，已校验的本机文件和本批文件可用硬链接复用，媒体记录、权限和路径各自独立。
@@ -931,11 +994,13 @@ pull_policy: never
 - **丢弃本次下载**：清理本轮全部下载，包括已校验但尚未入库的作品，等待发送端取消回执。清理失败和未收到回执会分别提示。下次同步仍可取回这些作品。
 - **紧急中断并清除本次下载**：仅在同步卡住时使用。立即中断传输，清理本轮下载，不保存已校验但尚未入库的作品。发送端的「紧急中断发送」不会删除来源文件。
 
-两端必须支持 `Pictelier-Sync/2`，来源端仍校验局域网访问权限。只需接收端能主动连接来源端。首次请求就在现有端口使用专用路径 `/api/instance-sync/v2/channel`（前置 API 前缀）和 HTTP/1.1 `Upgrade: pictelier-sync-v2`。反向代理需透传 `Connection: Upgrade`、`Upgrade`、`X-Pictelier-Sync` 和升级后的双向字节流；不支持时请用可达的内网直连地址。升级后使用独立 TLS 1.3 PSK 通道，首次由随机码认证，之后使用每份授权独有的密钥，签名绑定当前 TLS 连接。即使外层是 HTTP，握手证明、清单、媒体和控制消息仍在专用加密通道内。外层 HTTPS 仍验证证书，不回退到旧协议。不传供应商配置、API 密钥、代理、全局设置或管理日志。
+**连接与授权**：接收端向主页发送 `HEAD`（如 `HEAD /web/`），同步相关响应头只给出协议标志和 `X-Pictelier-Sync-Enabled: yes/no`，不含通道路径。配对在同一主页路径发起 HTTP/1.1 `Upgrade: pictelier-sync-v2`。每个新配对码使用独立的 16 字节随机盐，由 scrypt 派生密钥完成 TLS 1.3 PSK 验证，不传明码或可复用的哈希。手动和定时同步复连时先在主页验证原配对密钥与身份。
+
+只有验证成功后，来源端才在加密连接中下发当前同源通道路径和短时一次性通行证明。凭证有效才能读取通道状态或升级传输；作品只经该通道传输，不回退到 API。两端仍使用 `Pictelier-Sync/2`，校验局域网访问权限和绑定当前 TLS 连接的签名；外层 HTTPS 仍验证证书。供应商配置、API 密钥、代理、全局设置和管理日志不传输。
 
 默认**仅管理员作品**。只有来源端在发码前开启「同时同步使用码用户作品」，才会额外发送相关使用码本身、提示词、参考图和生成结果。接收端不能指定或扩大范围。系统分别保留管理员归属与各使用码归属；新码默认停用且没有本机节点授权。遇到与本机不同身份的重复登录码会中止，不自动合并两个身份。重复同步按来源和原始记录 ID 跳过已导入作品，不镜像后续修改或删除，不叠加额度。此选项与画廊的「显示使用码」无关。
 
-**同版本升级**：先更新来源端，再更新接收端。两端均需本次修订。旧 `.28` 的授权（包括仅管理员作品）和关联预约不再生效，须由来源端重新发码配对；此前已导入的内容不会删除。管理页面与管理接口仅展示指纹前后各 8 位，不可展开，实例间仍校验完整指纹。
+**从 `.28` 跨版本升级**：除[核对主页地址](#release-0-3-66-30)外，先检查来源端授权，尤其是涉及使用码作品的授权。不接受全天手动同步时，请先暂停被同步或撤销对应授权。未标明类型的旧预约仍受定时时段限制。已失效的授权不会恢复。管理页面与管理接口仅展示指纹前后各 8 位，实例间仍校验完整指纹。
 
 同步时双方显示相同的同步编号，分别锁定提交和派发。正在运行的任务先收尾，排队任务留在原实例。提交前断联会取消并清理；若最终回执丢失，接收端可能已合并，应先核对两端日志。失联时发送端在最后一次有效心跳后约 30 秒释放会话。不要把管理码或密钥放进地址。开发复核：构建服务端后运行 `npm run check:maintenance`。
 
@@ -961,7 +1026,7 @@ pull_policy: never
 - **1Panel 找不到 Dockerfile**：检查 `APP_SOURCE_DIR` 是否为绝对源码根目录，而不是 `deploy/` 或编排自身目录。
 - **要求设置 APP_SECRET / ADMIN_PASSWORD**：环境变量未保存或 `.env` 不在编排读取位置，填写后重新部署。
 - **路径变量填写了却不生效**：检查是否误写成 `- APP_BASE_PATH:/路径/`；列表应使用 `=`，映射应使用 `: ` 且不加 `-`。按第 6 节改正后重新创建容器。
-- **改前缀后 404**：分别核对六项参数和对应的 Nginx `location`，确认代理未剥掉前缀；网页入口只跟随 `APP_BASE_PATH`。公网参考图还需重新检测后保存。
+- **改前缀后 404**：分别核对七项参数和对应的 Nginx `location`，确认代理未剥掉前缀；网页入口只跟随 `APP_BASE_PATH`。公网参考图还需重新检测后保存。
 - **主页白屏，JS/CSS、manifest 或图标请求到了域名根路径**：按第 7 节检查页面 base/meta、容器环境变量和代理路径；确认没有沿用剥离子路径的旧 `proxy_pass`，也没有转发到旧容器。
 - **改前缀后无法登录，F12 仍请求 `/api/auth/status`**：先按实际 `API_BASE_PATH` 判断地址；若应带前缀，按第 7 节检查原标签页的 meta 和新请求记录，强制刷新或用无痕窗口对比，必要时仅清理本应用的 Service Worker 和缓存。
 - **健康检查失败**：检查容器日志；编排里的健康检查已经跟随 `HEALTH_BASE_PATH`，不要改回固定 `/health`。

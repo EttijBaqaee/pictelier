@@ -28,7 +28,7 @@ const app = spawn(process.execPath, ['/app/server/dist/index.js'], {
   env: {
     ...process.env, HOST: '127.0.0.1', PORT: port, DATA_DIR: data,
     APP_SECRET: randomUUID(), ADMIN_PASSWORD: randomUUID(),
-    APP_BASE_PATH: 'site', HEALTH_BASE_PATH: 'probe',
+    APP_BASE_PATH: 'site', API_BASE_PATH: 'manage', HEALTH_BASE_PATH: 'probe', SYNCSERVER_BASE_PATH: 'exchange',
   },
   stdio: ['ignore', 'ignore', 'inherit'],
 })
@@ -51,6 +51,13 @@ try {
   const index = await get('/site/')
   assert.equal(index.status, 200)
   assert.match(await index.text(), /<base href="\/site\/">/)
+  const head = await fetch(`http://127.0.0.1:${port}/site/`, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(2500) })
+  assert.equal(head.headers.get('x-pictelier-sync-enabled'), 'no')
+  assert.ok(!JSON.stringify([...head.headers]).includes('/exchange/syncserver'))
+  const hidden = await get('/exchange/syncserver')
+  assert.equal(hidden.status, 404)
+  assert.match(await hidden.text(), /404 Not Found[\s\S]*nginx/)
+  assert.equal((await get('/manage/api/auth/status')).status, 200)
   for (const name of ['favicon.ico', 'manifest.webmanifest', 'sw.js']) {
     const response = await get(`/site/${name}`)
     assert.equal(response.status, 200, name)

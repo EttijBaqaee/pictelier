@@ -14,14 +14,14 @@ import { iterateUsageOutputs, readBackupTasks, summarizeUsageOutputs, taskOrigin
 import { planArchive, writeArchive } from '../../server/dist/lib/archiveWriter.js'
 import { planIncremental, reuseVerifiedFile } from '../../server/dist/lib/incrementalBackup.js'
 import { commitMergedMedia, planMerge } from '../../server/dist/lib/mergeBackup.js'
-import { transferUrl, stageDelta, transferType } from '../../server/dist/lib/instanceTransfer.js'
-import { cancelReservation, manualInput, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../../server/dist/lib/syncSlots.js'
+import { sourceHomeUrl, stageDelta, transferType } from '../../server/dist/lib/instanceTransfer.js'
+import { cancelReservation, channelResult, manualInput, manualWait, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../../server/dist/lib/syncSlots.js'
 import { allowedAt, busyDeadline, intervalSchema, nextOpening, nextSchedule, outsideWindow, scheduleSchema, SourceBusy, WindowClosed } from '../../server/dist/lib/syncSchedule.js'
-import { pauseKey, SourcePaused, syncVersion } from '../../server/dist/lib/syncPairing.js'
+import { pairKey, pauseKey, recordCooldown, SourcePaused, SourceSyncDisabled, SyncCooldown, syncVersion } from '../../server/dist/lib/syncPairing.js'
 import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../../server/dist/lib/syncInbox.js'
 import { encryptText } from '../../server/dist/lib/crypto.js'
 import { codeSchema, createPairing, identity, invalidCode, rejected, userSyncWindows } from '../../server/dist/lib/syncPairing.js'
-import { connectChannel, registerChannel } from '../../server/dist/lib/syncChannel.js'
+import { ChannelUnavailable, checkSource, connectChannel, createSyncGateway, registerChannel } from '../../server/dist/lib/syncChannel.js'
 import { backupSettingIsPortable, DiscardSync, incrementalSaveSignal, patchBackupJobState } from '../../server/dist/lib/maintenance.js'
 import { commitRestoredMedia, extractMedia, groupBackupParts } from '../../server/dist/lib/restoreMedia.js'
 import { backupSignal, getBackupJobState, requestBackupStop, sealBackup, waitForBackupBoundary, withBackupLock, recoverInterruptedMaintenance } from '../../server/dist/lib/maintenance.js'
@@ -142,10 +142,11 @@ try {
     assert.equal(backupSignal(app).aborted, false)
   }, false, 'protected')
   console.log('PASS receiver-only discard, stale IDs, conflicting choices and sealed commit')
-  assert.equal(transferUrl('example.invalid/app/').pathname, '/app/api/instance-sync/v2/channel')
-  assert.equal(transferUrl('http://192.168.1.8:8080').protocol, 'http:')
-  assert.throws(() => transferUrl('file:///test'))
-  assert.throws(() => transferUrl('https://example.invalid/?secret=fixture'))
+  assert.equal(sourceHomeUrl('example.invalid/app/').href, 'https://example.invalid/app/')
+  assert.equal(sourceHomeUrl('example.invalid/app').href, 'https://example.invalid/app/')
+  assert.equal(sourceHomeUrl('http://192.168.1.8:8080').href, 'http://192.168.1.8:8080/')
+  assert.throws(() => sourceHomeUrl('file:///test'))
+  assert.throws(() => sourceHomeUrl('https://example.invalid/?secret=fixture'))
   console.log('PASS mutual exclusion, in-flight submission, frozen dispatch, failure release and interrupted lock')
 
   const text = 'a'.repeat(65535) + '🌊' + '绘坊'.repeat(50000)
@@ -292,13 +293,16 @@ try {
   assert.equal(codes.list().pending.remainingMs, 1)
   clock++
   assert.equal(codes.ticket('pair'), null)
-  const replaced = codes.issue(hourly), freshCode = codes.issue(hourly)
+  const replaced = codes.issue(hourly), oldSalt = codes.challenge(), freshCode = codes.issue(hourly)
+  assert.notEqual(oldSalt, codes.challenge())
+  assert.notDeepEqual(pairKey(freshCode.code, oldSalt), pairKey(freshCode.code, codes.challenge()))
+  assert.equal(codes.ticket('pair', oldSalt), null)
   assert.notEqual(replaced.id, freshCode.id)
   assert.equal(codes.revoke(replaced.id), false)
   assert.equal(codes.revoke(freshCode.id), true)
   assert.equal(codes.ticket('pair'), null)
   codes.issue(hourly)
-  for (let i = 0; i < 5; i++) codes.failed(codes.ticket('pair'))
+  for (let i = 0; i < 5; i++) codes.failed(codes.ticket('pair', codes.challenge()))
   assert.equal(codes.list().pending, null)
   const receiver = identity(app).fingerprint
   assert.equal(receiver, identity({ ...app, config: { ...app.config, adminPassword: randomUUID() } }).fingerprint)
@@ -389,24 +393,89 @@ try {
   console.log('PASS required 1–720 minute source windows, overnight boundaries, receiver minimum 15 minutes and whole days')
   const limited = { window: { start: '09:00', end: '11:00' } }
   const manual = { ...config, enabled: false, interval: undefined }
+  await save({ slot: 1, clear: true })
+  assert.throws(() => manualInput(app, manual), /请先完成配对/)
+  const edit = (args, now = zero) => updateSlot(app, args, () => assert.fail('plan edit attempted to pair'), () => now)
+  await assert.rejects(edit({ ...manual, planRevision: '0'.repeat(64) }), /请先完成配对/)
   await save({ ...manual, code: schedule.code }, zero, limited)
   const signed = manualInput(app, manual)
-  const order = reserveIfClosed(app, signed, zero)
+  assert.equal(manualWait(app, signed), undefined)
+  const credential = db.getAppSetting('instance_sync_slots')[0].credential
+  const change = { ...config, planRevision: slotList(app)[0].planRevision }
+  for (const extra of [{ address: config.address + '/new' }, { includeUsers: true }, { schedule: daily }, { code: schedule.code },
+    { interval: { unit: 'hours', minutes: 14 } }, { enabled: false }, { slot: 2 }]) await assert.rejects(edit({ ...change, ...extra }))
+  const [enabled] = await edit(change)
+  assert.ok(enabled.paired && enabled.enabled && enabled.planRevision !== change.planRevision)
+  await assert.rejects(edit(change), /刷新/)
+  assert.deepEqual(manualInput({ ...app }, config), signed)
+  assert.equal(db.getAppSetting('instance_sync_slots')[0].credential, credential)
+  const expectClosed = () => assert.fail('scheduled transfer started outside permitted hours')
+  await runDueSlot(app, expectClosed, zero + hour)
+  const order = slotList(app)[0].reservation
   assert.equal(order.at, zero + 9 * hour)
-  assert.deepEqual(reserveIfClosed(app, signed, zero + hour), order)
-  assert.deepEqual(slotList({ ...app })[0].reservation, order)
-  cancelReservation(app, order.id)
-  const replacement = reserveIfClosed(app, signed, zero + hour)
-  assert.notEqual(replacement.id, order.id)
+  const nextAt = slotList(app)[0].nextAt
+  const retry = waitForIdle(app, signed, zero + hour)
+  assert.ok(retry.manual && retry.busyUntil === zero + hour + 30 * minute)
+  assert.equal(manualWait(app, signed).id, retry.id)
+  let manualRuns = 0
+  await runDueSlot({ ...app }, async (grant, begin, check, isManual) => {
+    if (!isManual || grant.id !== signed.id) throw new Error('manual retry lost its trigger or original grant')
+    check(); begin(); manualRuns++; return { confirmed: true, partial: false }
+  }, retry.at)
+  assert.equal(manualRuns, 1)
+  assert.equal(slotList(app)[0].nextAt, nextAt)
+  assert.deepEqual(slotList(app)[0].reservation, order)
+  const retained = waitForIdle(app, signed, zero + 2 * hour)
+  const byDay = { ...config, interval: { unit: 'days', days: 2 } }
+  const [changed] = await edit({ ...byDay, planRevision: enabled.planRevision }, zero + 2 * hour)
+  assert.equal(changed.nextAt, zero + 2 * day + 9 * hour)
+  assert.deepEqual(changed.reservation, retained)
+  assert.deepEqual(manualInput(app, byDay), signed)
+  cancelReservation(app, retained.id)
+  assert.ok(!slotList(app)[0].reservation)
   assert.throws(() => cancelReservation(app, order.id))
+  const [disabled] = await edit({ ...manual, planRevision: changed.planRevision })
+  assert.equal(disabled.nextAt, null)
+  assert.ok(!disabled.enabled && !disabled.interval && disabled.paired)
+  assert.deepEqual(manualInput(app, manual), signed)
+  await runDueSlot(app, expectClosed, zero + 5 * day)
+  assert.equal(slotList(app)[0].result, 'completed')
+  console.log('PASS immutable grant, paired-only plan edits, stale and scope guards, independent manual retry and scheduled reservation')
+  const beforeOpen = zero + 9 * hour - minute
+  const end = beforeOpen + 15 * minute
+  recordCooldown(app, signed.source, beforeOpen)
+  const coolPlan = (await edit({ ...config, planRevision: disabled.planRevision }, zero + 8 * hour))[0]
+  assert.equal(coolPlan.cooldownUntil, end)
+  assert.equal(coolPlan.nextAt, end)
+  assert.throws(() => manualWait({ ...app }, signed, end - 1), { waitMs: 1 })
+  assert.equal(manualWait(app, signed, end), undefined)
+  let coolRuns = 0
+  const duringCooldown = async (_grant, _begin, _check, isManual) => {
+    coolRuns += isManual ? 10 : 1
+    return { confirmed: true, partial: false }
+  }
+  await runDueSlot(app, duringCooldown, end - 1)
+  assert.equal(coolRuns, 0)
+  await runDueSlot(app, duringCooldown, end)
+  assert.equal(coolRuns, 1)
+  const sibling = (await save({ ...manual, slot: 2, code: schedule.code }, end - minute, limited))[1]
+  assert.equal(sibling.cooldownUntil, end)
+  assert.equal(slotList(app, end)[1].cooldownUntil, undefined)
+  assert.ok(!backupSettingIsPortable('instance_sync_cooldowns'))
+  db.setAppSetting('instance_sync_cooldowns', {})
+  console.log('PASS peer-wide manual cooldown across plan edits and new slots, blocked at 899999 ms and admitted at 900000 ms')
+  await save(schedule, zero, limited)
+  await runDueSlot(app, expectClosed, zero + hour)
   let startsAtOpening = 0
   const take = async () => { startsAtOpening++; return { confirmed: true, partial: false } }
   await runDueSlot(app, take, order.at - 1)
   assert.equal(startsAtOpening, 0)
   await Promise.all([runDueSlot(app, take, order.at), runDueSlot(app, take, order.at)])
   assert.equal(startsAtOpening, 1)
-  assert.ok(!slotList(app)[0].reservation && !slotList(app)[0].nextAt)
-  const delayed = reserveIfClosed(app, signed, order.at, new WindowClosed(10000))
+  assert.ok(!slotList(app)[0].reservation && slotList(app)[0].nextAt === order.at + hour)
+  await save(schedule, order.at - hour, limited)
+  await runDueSlot(app, async () => { throw new WindowClosed(10000) }, order.at)
+  const delayed = slotList(app)[0].reservation
   assert.equal(delayed.at, order.at + 10000)
   cancelReservation(app, delayed.id)
   await save(schedule, zero, limited)
@@ -507,20 +576,46 @@ try {
   console.log('PASS replace restore retains local identity and encrypted paired slots')
 
   const sender = Fastify(), sourceDb = new AppDatabase(':memory:')
-  sender.decorate('config', { apiBasePath: '', appSecret: randomUUID(), allowSyncSource: true })
+  sender.decorate('config', { basePath: '/home', apiBasePath: '/a', syncServerBasePath: '/private/route', appSecret: randomUUID(), allowSyncSource: true })
   sender.decorate('db', sourceDb)
+  let blockTransfer = false
+  sender.addHook('onRequest', async (req, reply) => {
+    if (blockTransfer && req.url === '/private/route/syncserver') return reply.code(502).send()
+  })
+  const gateway = createSyncGateway(sender)
+  sender.get('/home/', { exposeHeadRoute: false }, async () => 'homepage')
+  const upgraded = []
+  sender.server.on('upgrade', req => upgraded.push(req.url))
   let sourceTime = zero
   const sourcePairing = createPairing(sender, () => performance.now(), () => sourceTime)
   const checkLoopback = req => assert.equal(req.ip, '127.0.0.1')
   let authorizedSessions = 0
-  registerChannel(sender, sourcePairing, checkLoopback, () => true, grant => async path => {
+  registerChannel(gateway, sourcePairing, checkLoopback, () => true, grant => async path => {
     assert.equal(path, '/session')
     sourcePairing.use(grant, () => false)
     authorizedSessions++
   })
   try {
-    const address = await sender.listen({ port: 0, host: '127.0.0.1' })
+    const origin = await sender.listen({ port: 0, host: '127.0.0.1' })
+    const address = origin + '/home'
     const settings = { ...config, address }
+    const path = '/private/route/syncserver'
+    const head = await fetch(address + '/', { method: 'HEAD' })
+    assert.equal(head.headers.get('x-pictelier-sync-enabled'), 'yes')
+    assert.ok(!JSON.stringify([...head.headers]).includes(path))
+    assert.equal(await (await fetch(address + '/')).text(), 'homepage')
+    assert.deepEqual(await checkSource(address), { sourceEnabled: true })
+    for (const method of ['GET', 'POST', 'HEAD', 'OPTIONS']) {
+      const hidden = await fetch(origin + path, { method })
+      assert.equal(hidden.status, 404)
+      assert.equal(hidden.headers.get('x-pictelier-sync'), null)
+      if (method !== 'HEAD') assert.match(await hidden.text(), /404 Not Found[\s\S]*nginx/)
+    }
+    sender.config.allowSyncSource = false
+    assert.deepEqual(await checkSource(address + '/'), { sourceEnabled: false })
+    await assert.rejects(connectChannel(app, settings, 'A'.repeat(16), AbortSignal.timeout(4000)), SourceSyncDisabled)
+    sender.config.allowSyncSource = true
+    upgraded.length = 0
     const connect = async (credential, cfg = typeof credential === 'string' ? settings : credential.config, start = false) => {
       const signal = AbortSignal.timeout(6000)
       const channel = await connectChannel(app, cfg, credential, signal)
@@ -553,19 +648,39 @@ try {
     }
     const issued = sourcePairing.issue(limited)
     assert.equal(sourcePairing.list().pending.includeUsers, false)
+    await assert.rejects(connect('A'.repeat(16)), { message: invalidCode })
     await assert.rejects(connect(issued.code, { ...settings, includeUsers: true }), { message: invalidCode })
     const grant = await connect(issued.code)
+    assert.deepEqual(upgraded, ['/home/', '/home/', '/home/', path])
+    assert.equal(syncInbox(sender).length, 0)
+    assert.ok(!JSON.stringify(grant).includes(path))
     assert.deepEqual(grant.schedule, limited)
     assert.equal(grant.config.includeUsers, false)
     await assert.rejects(connect(grant, grant.config, true), { message: outsideWindow, waitMs: 9 * hour })
+    assert.deepEqual(upgraded.slice(-2), ['/home/', path])
+    console.log('PASS private syncserver: status only before pairing, uniform 404, salted home handshake, authorized same-origin transfer')
     assert.equal(authorizedSessions, 0)
     assert.equal(sourcePairing.list().grants[0].lastUsedAt, null)
+    sourceDb.setAppSetting(pauseKey, true)
+    assert.throws(() => sourcePairing.use(grant, () => false, true), SourcePaused)
+    sourceDb.setAppSetting(pauseKey, false)
+    assert.throws(() => sourcePairing.use(grant, () => true, true), SourceBusy)
+    sourcePairing.use(grant, () => false, true)
+    assert.equal(sourcePairing.list().grants[0].lastUsedAt, zero)
+    assert.throws(() => sourcePairing.use(grant, () => false), WindowClosed)
+    recordCooldown(sender, grant.receiver, zero)
+    await assert.rejects(connect(grant, grant.config, true), SyncCooldown)
+    sourceTime = zero + 15 * minute - 1
+    assert.throws(() => sourcePairing.use(grant, () => false, true), { waitMs: 1 })
+    sourceTime++
+    assert.throws(() => sourcePairing.use(grant, () => false, false), WindowClosed)
+    sourceTime = zero
     sourceTime += 9 * hour
     const list = sourcePairing.list()
     assert.equal(list.grants[0].receiverVersion, syncVersion)
     sourceDb.setAppSetting(pauseKey, true)
     await assert.rejects(connect(grant, grant.config, true), SourcePaused)
-    assert.equal(sourcePairing.list().grants[0].lastUsedAt, null)
+    assert.equal(sourcePairing.list().grants[0].lastUsedAt, zero)
     sourceDb.setAppSetting(pauseKey, false)
     await assert.rejects(connect(grant, { ...grant.config, interval: quarter }), { message: rejected })
     assert.ok(grant.receiver === receiver && grant.source === identity(sender).fingerprint)
@@ -578,6 +693,7 @@ try {
     await connect(grant, grant.config, true)
     assert.equal(authorizedSessions, 1)
     assert.ok(sourcePairing.revoke(grant.id))
+    assert.throws(() => sourcePairing.use(grant, () => false, true), { message: rejected })
     await assert.rejects(connect(grant), { message: rejected })
     assert.equal(authorizedSessions, 1)
     const withUsers = sourcePairing.issue(limited, true)
@@ -603,6 +719,55 @@ try {
     console.log('PASS user-visible hours: active grants only, manual and overnight, sorted unique windows, revoke and re-pair')
     await assert.rejects(connect(approved), { message: rejected })
     assert.ok(sourcePairing.revoke(restricted.id))
+    blockTransfer = true
+    const pair = async (cfg, code) => {
+      const channel = await connectChannel(app, cfg, code, AbortSignal.timeout(6000))
+      channel.close()
+      return { ...channel.grant, channelUnavailable: channel.channelUnavailable }
+    }
+    const [blocked] = await updateSlot(app, { ...settings, code: sourcePairing.issue(limited).code }, pair, () => sourceTime)
+    assert.ok(blocked.paired && blocked.channelUnavailable && !blocked.enabled && !blocked.nextAt)
+    const messages = who => syncInbox(who).filter(item => item.reason.startsWith('channel-'))
+    for (const who of [sender, app]) {
+      const notices = messages(who)
+      assert.equal(notices.length, 1)
+      assert.equal(notices[0].reason, who === sender ? 'channel-source' : 'channel-receiver')
+      assert.ok(!('incident' in notices[0]) && !JSON.stringify(notices).includes(path))
+      markSyncRead(who, [notices[0].id])
+    }
+    const [enabled] = await updateSlot(app, { ...settings, planRevision: blocked.planRevision }, pair, () => sourceTime)
+    assert.ok(enabled.enabled && enabled.nextAt)
+    const fail = async saved => {
+      await assert.rejects(connect(saved), ChannelUnavailable)
+      channelResult(app, saved, true)
+      throw new ChannelUnavailable()
+    }
+    await runDueSlot(app, fail, enabled.nextAt)
+    const after = slotList({ ...app })[0]
+    assert.ok(after.paired && !after.enabled && !after.reservation && !after.nextAt && after.channelUnavailable)
+    await runDueSlot(app, () => assert.fail('failed schedule resumed'), enabled.nextAt + day)
+    const retry = manualInput(app, { slot: settings.slot, address, enabled: false })
+    await assert.rejects(fail(retry), ChannelUnavailable)
+    for (const who of [sender, app]) {
+      assert.equal(messages(who).length, 1)
+      assert.ok(messages(who)[0].read && !messages(who)[0].resolved)
+    }
+    blockTransfer = false
+    await connect(retry)
+    channelResult(app, retry, false)
+    for (const who of [sender, app]) assert.ok(messages(who)[0].resolved)
+    assert.ok(!slotList(app)[0].enabled && !slotList(app)[0].channelUnavailable)
+    assert.equal(authorizedSessions, 2)
+    blockTransfer = true
+    await assert.rejects(fail(retry), ChannelUnavailable)
+    for (const who of [sender, app]) {
+      assert.equal(messages(who).length, 2) // a different incident after recovery
+      for (let n = 0; n < 52; n++) notifySyncIssue(who, 3, n % 2 ? 'connection' : 'paused')
+      assert.equal(syncInbox(who).length, 50)
+    }
+    await assert.rejects(fail(retry), ChannelUnavailable)
+    for (const who of [sender, app]) assert.equal(messages(who).length, 0, 'rolling the inbox must not resend')
+    console.log('PASS home OK / syncserver unavailable: both inboxes once, paired schedule off, manual recovery without auto-enable')
     console.log('PASS masked peer views, source-only work scope, legacy grant retirement and explicit re-pairing')
     console.log('PASS real TLS pairing, single use, mutual identity, source scope enforcement, reconnect and revocation')
   } finally {

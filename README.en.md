@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.28
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.30
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,11 +13,23 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-28) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-30) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
+
+<a id="release-0-3-66-30"></a>
+
+## What changes in 0.3.66.30
+
+- **[Instance sync](#backups-restores-and-instance-sync) needs only the source home URL**, e.g. `https://image.example.com/web/`. Use **Check connection** without a pairing code to see whether the source is enabled. The source sends the current channel path over an encrypted connection only after successful pairing or verification of an existing grant. There is no fallback to the old API path.
+- **Seventh prefix: `SYNCSERVER_BASE_PATH`.** Set `/s/` for `/s/syncserver`. Leave it blank or set `/` for `/syncserver`. It inherits neither the API nor the home prefix. Changing only this prefix requires updating the source and its [proxy](#sync-nginx), not the saved URL or pairing.
+- **Manual and scheduled sync are separate.** Pairing transfers no works. Manual sync can run outside scheduled hours. After a manual transfer ends, the same two instances must wait at least 15 minutes before syncing again. Review existing grants before upgrading, especially those covering access-code users’ works. Pause incoming sync or revoke grants to prevent manual requests.
+- **Update both peers to `.30`**, including [Windows installations](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest). Pause submissions, drain the queue, stop the app and back up the data and configuration. Keep the mount and `APP_SECRET`. Recreate the source first, then the receiver, with the [new image](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30). Keep a valid pairing if the saved address matches the source home base URL. Otherwise change it to the home URL and pair again.
+
+<details>
+<summary>Previous release notes (0.3.66.15–0.3.66.28)</summary>
 
 <a id="release-0-3-66-28"></a>
 
@@ -29,9 +41,6 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 - **Pairing and privacy (same-version update):** only the source can include access-code users’ works, off by default. Authorized hours appear below the gallery. Peers exchange app versions and display only the first and last eight fingerprint characters. The source can pause new transfers. The receiver inbox distinguishes disabled source sync, a source pause, a disabled or revoked pairing grant, and connection errors. Pull the updated image, recreate both containers and pair again.
 - **Maintenance:** submissions and dispatch pause while active work finishes. Backup and access-code media export no longer truncate queries at 100,000 and 5,000 tasks respectively.
 - **Upgrading from 0.3.66.27:** pause submissions, drain the queue, stop the app and back up the full data directory and configuration. Keep the same mount, paths and `APP_SECRET`. Recreate with the [new image](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.28), verify history, profiles and credits, then resume submissions.
-
-<details>
-<summary>Previous release notes (0.3.66.15–0.3.66.27)</summary>
 
 <a id="release-0-3-66-27"></a>
 
@@ -231,16 +240,16 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.28` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.30` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
-For offline installation, load the release archive with `docker load -i <archive.tar.gz>`, then use its image tag in Compose. Release downloads are available on the [releases page](https://github.com/EttijBaqaee/pictelier/releases).
+For offline installation, run `docker load -i pictelier-0.3.66.30-amd64.tar.gz`, then use the local image `pictelier:0.3.66.30` with `pull_policy: never` in Compose. Download the archive and `docker-compose.offline.yml` from the [release page](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30).
 
 ### Building from source
 
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.28 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.30 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -265,6 +274,7 @@ Compose environment variables use either a mapping or a list. For example:
 environment:
   APP_BASE_PATH: "web"
   API_BASE_PATH: "a"
+  SYNCSERVER_BASE_PATH: "/s/"
 ```
 
 The equivalent list form is `- APP_BASE_PATH=web`. Do not mix the two forms. Recreate the container after changing environment variables.
@@ -283,12 +293,50 @@ Path prefixes can be changed at runtime without rebuilding the image. Plain name
 | `MEDIA_BASE_PATH` | `m` | `/m/media/…` | `/media/…` |
 | `REFERENCE_BASE_PATH` | `r` | `/r/references/…` | `/references/…` |
 | `HEALTH_BASE_PATH` | `h` | `/h/health` and `/h/health/` | `/health` |
+| `SYNCSERVER_BASE_PATH` | `/s/` | `/s/syncserver` | `/syncserver` |
 
-API, media, reference, and health prefixes are independent of the home prefix. Assets inherit the home prefix when unset; set `ASSETS_BASE_PATH=/` to serve them at `/assets/`.
+The five backend prefixes are independent of one another and of the home prefix. With the settings above, enter `https://image.example.com/web/` on the receiver, not `/a/` or `/s/syncserver`. Assets and sync can share `/s/` because their routes are distinct. Only assets inherit the home prefix when unset; set `ASSETS_BASE_PATH=/` to serve them at `/assets/`. Whether this instance serves as a source is controlled separately by `ALLOW_SYNC_SOURCE`, which defaults to `no`.
 
 Forward all configured paths to the same application, preserving their full paths and query strings. See [deploy/nginx.conf.example](deploy/nginx.conf.example). Keep API connections open for long generation requests and disable proxy buffering for server-sent events. Configure proxy upload limits to match the application limits.
 
 Set `TRUSTED_PROXIES` to the actual proxy IP addresses or restricted CIDRs, comma-separated. It is empty by default. Only explicitly trusted proxies can supply forwarded client addresses.
+
+<a id="sync-nginx"></a>
+
+### Nginx / OpenResty on the sync source
+
+Only change the **source** if the receiver connects through a proxy. Remove any old sync-only route. Keep site protections and the normal API/SSE configuration. No rewrite or new port is needed.
+
+**Home location:** allow `HEAD` at the home URL and pass through HTTP/1.1 upgrades for pairing and grant checks. Replace any fixed `Connection` setting with the following, keeping only one copy of each directive. **If all seven prefixes are `pictelier`, this is the only change** to the existing `location ^~ /pictelier/`, which also covers `/pictelier/syncserver`.
+
+```nginx
+proxy_http_version 1.1;
+proxy_set_header Connection $http_connection;
+proxy_set_header Upgrade $http_upgrade;
+```
+
+**Separate channel:** also add [this block](deploy/nginx-sync.conf.example) alongside the home location in the same `server`. Use the home upstream without a trailing slash. Leave the location as shown for a blank prefix or `/`. With `SYNCSERVER_BASE_PATH=/s/`, change the first line to `location = /s/syncserver {`.
+
+```nginx
+location = /syncserver {
+    # Optional: replace with the receiver's actual LAN IP before uncommenting.
+    # if ($remote_addr != 192.168.1.23) { return 404; }
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Connection $http_connection;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+```
+
+Restrict sync to the required LAN receivers, not the entire home page. Never trust a receiver or shared gateway as a proxy. Preserve the original `Upgrade`, `X-Pictelier-Sync` and bidirectional stream; do not force `websocket` or inject credentials. If unsupported, use a private LAN connection instead of disabling site protections.
+
+Test and reload the proxy, then use **Check connection** with the home URL. This confirms only whether serving is enabled, not whether the actual sync channel is reachable. Direct requests to the channel without a valid one-time proof always get an Nginx-style `404` page, not a public status response.
 
 **Serving sync is off by default.** Only on the source, set `ALLOW_SYNC_SOURCE=yes` (or `ALLOW_SYNC_SOURCE: "yes"` under Compose `environment`) and recreate the container. Only literal lowercase `yes` enables it. Unset, empty, `YES`, `true` and `1` all disable issuing codes and accepting connections, including existing grants. Receiving works and revoking saved grants remain available. The switch preserves the identity and unrevoked grants across restarts. When enabled, access-code users see a red privacy notice above the gallery even before pairing. Administrators do not see this notice.
 
@@ -385,23 +433,31 @@ The server stores its SQLite database and uploaded/generated media under `/app/d
 
 ### Backups, restores, and instance sync
 
+Connecting through a proxy? See [Nginx on the sync source](#sync-nginx). When upgrading, check [both versions and the saved home URL](#release-0-3-66-30).
+
 Go to **Settings → Data management** on a local or LAN administrator session. Multiple admin devices can remain signed in. Backup operations pause submissions and dispatch across the instance. Running work finishes before a snapshot is written. The first backup wins; competing requests are canceled, not queued. **Force stop** is available before the final commit. A manual submission pause survives maintenance.
 
 - **Incremental backup** saves a complete manifest and reuses verified, unchanged media volumes as hard links. Changed volumes or unsupported filesystems fall back to rewriting. Copy a complete snapshot directory to restore independently. Never edit linked parts in place. New manifests are encrypted with `APP_SECRET`; media and file information in the index are not. Preserve the secret separately. Legacy plaintext backups remain readable.
 - **Replace and restore** replaces local content, codes, provider profiles and settings. Pause admissions and drain the queue first. Interrupted work is not replayed; undispatched reservations are released. Identical verified local media can be reused. **Merge works** instead appends finished history and access codes without replacing local settings. Enter the source `APP_SECRET` only for an encrypted backup using a different key.
-- **Instance sync**: Sign in locally on each instance over a trusted management network or HTTPS. Under **Receive works**, enter the source API base address (include the deployment prefix, omit `/api`; bare domains default to HTTPS). On the source, open **Codes & grants**, set the scope and schedule and generate a 16-character, case-sensitive code using letters and digits except `0oO1iIlLq9g47`. Complete pairing within **30 seconds**. Use, regeneration, revocation, exhausting attempts, or restart invalidates the code. Check the scope shown with the code and share it only with a trusted receiver. **Pair & save** and **Pair & sync** both save the grant; the latter also requests a sync or reserves it for the next opening. No administrator credential or web session is exchanged.
-- **Transport**: Both instances need `Pictelier-Sync/2` and LAN access. Only the receiver initiates connections. Direct `http://LAN-IP:port` works without a public domain, certificate or online service. Proxies must pass HTTP/1.1 `Connection: Upgrade`, `Upgrade: pictelier-sync-v2`, `X-Pictelier-Sync` and bidirectional traffic at `/api/instance-sync/v2/channel` under the API prefix. The upgraded connection uses TLS 1.3 PSK with the pairing code and then a per-grant key. Channel-bound Ed25519 signatures verify both pinned SHA-256 fingerprints. Outer HTTPS still validates its certificate; no legacy fallback. Provider settings, API keys, proxies, preferences and management logs are excluded.
+- **Instance sync**: Sign in locally on each instance over a trusted management network or HTTPS. Under **Receive works**, select a slot and enter only the **source home URL**, including `APP_BASE_PATH`, without appending `/api` or `/syncserver`. For `web`, use `http://192.168.1.20:8787/web/`; for an empty prefix, use `http://192.168.1.20:8787/`. Bare domains default to HTTPS. **Check connection** needs no code and reports only whether serving is enabled.
+- **Pairing:** On the source, open **Codes & grants**, set the scope and daily window for scheduled runs and generate a 16-character, case-sensitive code using letters and digits except `0oO1iIlLq9g47`. Complete pairing within **30 seconds**. Use, regeneration, revocation, exhausting attempts, or restart invalidates the code. Check the scope shown with the code and share it only with a trusted receiver. Immediately after initial pairing succeeds, the receiver checks the actual sync channel **without transferring works**. It repeats this check after verifying the grant at the home URL on each manual or scheduled reconnect. Verify the source fingerprint and scope before requesting a manual sync or saving a schedule. No administrator credential or web session is exchanged.
+- **Authorization:** A home `HEAD` request (e.g. `HEAD /web/`) exposes only a protocol marker and `X-Pictelier-Sync-Enabled: yes/no` for sync, never a channel path. Pairing upgrades the same home URL over HTTP/1.1 with `Upgrade: pictelier-sync-v2`. Each new code has a unique random 16-byte salt. A key derived with scrypt proves knowledge of the code via TLS 1.3 PSK; neither the code nor a reusable hash is sent. Manual and scheduled reconnects first verify the existing grant key and peer identity at the home URL.
+- **Transport:** Only after verification does the source send the current same-origin channel path and a short-lived, single-use proof over the encrypted connection. Reading channel status or upgrading for transfer requires a valid proof. Works travel only through that channel. Both instances need `Pictelier-Sync/2` and LAN access. Channel-bound Ed25519 signatures verify both pinned SHA-256 fingerprints. Outer HTTPS still validates its certificate; no API fallback. Provider settings, API keys, proxies, preferences and management logs are excluded.
 - **Identity and upgrades**: Keep the same database volume (`APP_DATA_DIR`, mounted at `/app/data`) and `APP_SECRET` across image upgrades and container recreation. Administrator password changes do not change fingerprints. If decryption fails, check the volume and secret; keys are not silently replaced. A fresh database or a full wipe creates a new identity. Never clone a live installation with its keys. Private keys and grants are encrypted locally and excluded from application backups; replace restores preserve the local identity. On a mismatch or revocation, verify the peer before pairing again.
-- **Three source slots:** the receiver can enable scheduled sync per slot (off by default). Choose hours and minutes (15 minutes to 8,760 hours total) or 1–365 whole days. The interval starts at pairing and resets at actual sync start. Changes to the URL, slot, scope, scheduling or window require fresh pairing. **Clear slot** forgets the local grant and plan. Revoking on the source interrupts uncommitted transfers without deleting previous imports.
-- **Source window (UTC+8):** always on, default `01:00–02:00`, 1 minute to 12 hours per grant. The source checks both manual and scheduled starts. Windows may cross midnight and exclude the end time. At 02:00 with a 23:00–02:00 window, the next opening is 23:00 that evening. Active transfers continue past closing. Keep both system clocks accurate. Access-code users see unique authorized windows for their works at the bottom of the gallery, without peer details.
-- **Busy source:** uploads, queued, active and downloading tasks take priority. The receiver retries about every 20 seconds without pausing either instance. Drop this attempt after 30 minutes, at the next scheduled cycle or at closing, whichever comes first. Manual-only slots have no cycle deadline. The next scheduled run remains enabled.
+- **Manual sync:** use a valid saved pairing, even outside scheduled hours. The source must be enabled and not paused. The same scope applies to manual and scheduled sync. A manual request does not save edits, reset the interval or replace a scheduled reservation.
+- **After a manual sync ends**, the same two instances must wait at least **15 minutes** before either a manual or scheduled sync can start. The wait applies across slots. Switching slots, toggling the schedule, restarting normally or pairing again cannot shorten it. Waiting for a busy source or being denied a connection does not count as a manual sync.
+- **Deferred runs:** this wait does not reset the recurring interval. Any scheduled run due during the wait is deferred until it ends, or until the next opening if the daily window has closed. For example, with a `01:00–02:00` window, a manual sync ending at 01:50 bars further sync until 02:05. A scheduled run due at 01:55 must wait until 01:00 the following day. Manual sync is available again at 02:05.
+- **Three source slots:** schedule each slot independently (off by default). Choose hours and minutes (15 minutes to 8,760 hours total) or 1–365 whole days. Enabling or changing the interval recalculates the next run on save. The interval resets when a scheduled transfer starts. Editing or disabling the schedule cancels the old scheduled reservation, not a pending manual request. No new code is needed unless you change the address, slot, source-granted scope or daily window. **Clear slot** forgets the local grant and plan. Revoking on the source interrupts uncommitted transfers without deleting previous imports.
+- **Scheduled hours (UTC+8):** the source sets a daily window of 1 minute to 12 hours per grant, default `01:00–02:00`. Windows may cross midnight and exclude the end time. With a `23:00–02:00` window, a scheduled run due at 02:00 waits until 23:00 that evening. Active transfers continue past closing. Keep both system clocks accurate. Access-code users see distinct scheduled windows for their works below the gallery, without peer details. These windows do not restrict authorized manual transfers.
+- **Busy source:** uploads, queued, active and downloading tasks take priority. The receiver retries about every 20 seconds without pausing either instance. Manual requests wait up to 30 minutes regardless of scheduled hours. Scheduled requests expire after 30 minutes, at the next cycle or at closing, whichever comes first. The next scheduled run remains enabled.
 - **Pause incoming sync** under **Codes & grants** or on the sender progress screen blocks new starts only. Active transfers continue and grants survive. The pause persists until resumed, including across restarts. Both peers exchange and display their last reported app versions on pairing and reconnect.
-- **Admin inbox:** the envelope in the receiver header shows a private message when a sync attempt detects a paused or unreachable source, or an invalid grant or identity. Only the last case disables the slot. A persistent issue is reported once per slot. Mark one or all messages as read. Messages stay on this instance and are not included in backups or transfers.
-- **Reservations:** outside the window, confirmed manual requests and due automatic runs wait for the next opening, combined into one reservation per slot. Waiting does not lock either instance or transfer data. Reservations survive a restart and work with recurring sync off. The receiver checks about every five seconds, runs serially after local maintenance and skips missed windows without replaying a backlog. Use **Cancel reservation** under **Receive works** or on the administrator maintenance screen at any time before execution. This cancels only the pending request, not future cycles. Clearing or successfully re-pairing a slot removes its old reservation. If the source is offline, busy or has revoked access, check the result before retrying or pairing again.
+- **Admin inbox:** the envelope in the receiver header shows a private message if the source is disabled or paused, its home URL is unreachable, or a grant or identity is invalid. Only the last case disables the slot. Each of these issues is reported once per slot until resolved. Mark one or all messages as read. Messages stay on this instance and are not included in backups or transfers.
+- **Home verification succeeds but `syncserver` is unreachable:** the pairing remains valid. The receiver turns off scheduled sync for that slot and cancels its scheduled reservations and pending manual requests. Each instance gets one admin-only inbox message per incident for the same pair of instances. Marking it as read, retrying or restarting does not generate duplicates. After fixing the channel, try a manual sync, then re-enable the schedule if needed. **Scheduling does not resume automatically.**
+- **Reservations:** scheduled runs due outside the window are combined into one reservation for the next opening. Each slot can also have a separate manual request waiting for the source to become idle. Waiting does not lock either instance or transfer data. Reservations survive a restart without extending deadlines. The receiver checks about every five seconds, runs serially after local maintenance and skips missed windows without replaying a backlog. Use **Cancel reservation** under **Receive works** or on the administrator maintenance screen before execution. This cancels only the selected request, not future cycles. Clearing or successfully re-pairing a slot removes its pending requests. If the source is offline, busy or has revoked access, check the result before retrying or pairing again.
 - Update both ends for incremental transfers. The receiver skips known original identities and requests missing media only. Inputs and outputs are verified by SHA-256 and size, with a single transfer per digest and independent paths and permissions.
 - Before commit the receiver has three choices, each requiring confirmation. **Save verified works and stop** commits complete works and their associated codes, discarding incomplete files. **Discard this download** removes the current batch, including verified but uncommitted works, and checks for cancellation acknowledgment from the sender. **Force stop and clear this download** interrupts a stuck transfer and clears the uncommitted batch. **Force stop sending** on the sender keeps the source files. Previous imports and future schedules are unaffected. The next sync fetches missing content.
 - Only the source can turn on **Include works by access-code users** before issuing a code. The default is administrator works only. Enabling it also transfers associated access codes, prompts, references and generated media, keeping ownership separate. The receiver can view but cannot change this scope. Changes apply to new codes only; revoke an existing grant to stop it immediately. New codes imported with works are disabled without provider grants. Conflicting logins abort the merge. Repeat sync skips imported source IDs and does not mirror edits or deletions. This is independent of gallery visibility.
-- Update the source first, then the receiver. Both need this revision. Previous `.28` grants, including administrator-only grants, and their reservations are inactive. Pair again with source approval. Previously imported works are retained. The admin UI and API show only the first and last eight fingerprint characters. Connections still verify the full fingerprints.
+- **Upgrading from `.28`:** in addition to [checking the home URL](#release-0-3-66-30), review the source’s grants, especially those for access-code users’ works. Pause incoming sync or revoke any grant that must not allow manual sync at any time. Untyped reservations from older versions remain subject to scheduled hours. Invalid grants stay invalid. The admin UI and API show only the first and last eight fingerprint characters. Connections still verify the full fingerprints.
 - Both sides display a shared sync ID and pause submissions and dispatch. A disconnect before commit cancels the operation. If the final acknowledgment is lost, check both logs before retrying. The sender releases an abandoned lease about 30 seconds after the last valid heartbeat. Run `npm run check:maintenance` after building the server for regression checks.
 
 The application automatically checks historical input images at startup and after backup restoration, and deduplicates new uploads as well. Identical inputs share disk storage through hard links while retaining each task's image IDs, paths, permissions, order, and mask associations. Storage is released when the last reference is deleted. The data filesystem must support hard links; otherwise, separate files are preserved.
@@ -429,7 +485,7 @@ Startup validates `APP_SECRET` and `ADMIN_PASSWORD` first, then opens existing d
 
 Configure providers in the web UI as administrator. On a new database the “Environment default profile” is an empty form, not a usable provider until saved. Remove any old provider initialization variables from Compose. They are ignored, and existing profiles stay in the database.
 
-The six home, assets, API, media, health and public reference prefixes may be empty but must not contain whitespace anywhere. An invalid prefix pauses startup before opening the database. HTTP 503 diagnostics identify invalid variable names without disclosing their values. If the home prefix itself is invalid, check `/` or the container log, then correct the setting and recreate the container.
+All seven prefixes (home, assets, API, media, public references, health and sync) may be empty but must not contain whitespace anywhere. An invalid prefix pauses startup before opening the database. HTTP 503 diagnostics identify invalid variable names without disclosing their values. If the home prefix itself is invalid, check `/` or the container log, then correct the setting and recreate the container.
 
 <a id="section-9"></a>
 

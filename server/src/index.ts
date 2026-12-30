@@ -18,6 +18,7 @@ import { metaRoutes } from './routes/meta.js'
 import { settingsRoutes } from './routes/settings.js'
 import { taskRoutes } from './routes/tasks.js'
 import { renderWebIndexHtml } from './lib/webAssets.js'
+import { createSyncGateway } from './lib/syncChannel.js'
 import { cleanupDeletedTaskMediaDirectories } from './lib/mediaCleanup.js'
 import { deduplicateStoredInputImages } from './lib/inputImageStorage.js'
 
@@ -182,6 +183,7 @@ app.addHook('preHandler', async (request, reply) => {
   }
 })
 
+const syncGateway = createSyncGateway(app)
 await app.register(cors, {
   origin: appConfig.corsOrigin === '*' ? true : appConfig.corsOrigin,
 })
@@ -249,13 +251,14 @@ if (webIndexHtml) {
     return reply.type('text/html; charset=utf-8').send(webIndexHtml)
   })
 
-  app.get(`${appConfig.basePath}/`, async (_request, reply) => {
+  app.get(`${appConfig.basePath}/`, { exposeHeadRoute: false }, async (_request, reply) => {
     reply.header('Cache-Control', 'no-store, no-cache, max-age=0, must-revalidate')
     return reply.type('text/html; charset=utf-8').send(webIndexHtml)
   })
 }
 
-if (appConfig.basePath) app.get(appConfig.basePath, async (_request, reply) => reply.redirect(`${appConfig.basePath}/`))
+const { syncServerPath } = syncGateway
+if (appConfig.basePath && appConfig.basePath !== syncServerPath) app.get(appConfig.basePath, async (_request, reply) => reply.redirect(`${appConfig.basePath}/`))
 
 app.get(`${appConfig.healthBasePath}/health/`, async () => ({ ok: true, now: new Date().toISOString() }))
 
@@ -266,7 +269,7 @@ app.get(`${appConfig.healthBasePath}/health`, async () => ({
 
 await app.register(publicReferenceRoutes)
 await app.register(authRoutes, { prefix: appConfig.apiBasePath })
-await app.register(settingsRoutes, { prefix: appConfig.apiBasePath })
+await app.register(settingsRoutes, { prefix: appConfig.apiBasePath, syncGateway })
 await app.register(taskRoutes, { prefix: appConfig.apiBasePath })
 await app.register(metaRoutes, { prefix: appConfig.apiBasePath })
 
@@ -280,10 +283,11 @@ if (webIndexHtml) {
       `${appConfig.mediaBasePath}/media`,
       `${appConfig.referenceBasePath}/references`,
       `${appConfig.healthBasePath}/health`,
+      syncServerPath,
       `${appConfig.assetsBasePath}/assets`,
     ]
     const isBackendPath = backendRoots.some((root) => requestPath === root || requestPath.startsWith(`${root}/`))
-    if (isBackendPath || /^\/(api|media|references|health)(\/|$)/.test(localPath) || /(?:^|\/)assets(?:\/|$)/.test(requestPath) || !accept.includes('text/html')) {
+    if (isBackendPath || /^\/(api|media|references|health|syncserver)(\/|$)/.test(localPath) || /(?:^|\/)assets(?:\/|$)/.test(requestPath) || !accept.includes('text/html')) {
       return reply.code(404).send({ message: '未找到资源' })
     }
     reply.header('Cache-Control', 'no-store, no-cache, max-age=0, must-revalidate')

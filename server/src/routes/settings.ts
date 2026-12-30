@@ -16,6 +16,7 @@ import path from 'node:path'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
+import type { SyncGateway } from '../lib/syncChannel.js'
 import type { CentralDirectory } from 'unzipper'
 import unzipper from 'unzipper'
 import { z } from 'zod'
@@ -3264,11 +3265,11 @@ async function restoreParsedBackupToServer(
   }
 }
 
-export const settingsRoutes: FastifyPluginAsync = async (app) => {
+export const settingsRoutes: FastifyPluginAsync<{ syncGateway: SyncGateway }> = async (app, { syncGateway }) => {
   const busy = () => usageCodeMediaExportRunners.size > 0 || usageCodeMediaDownloadLocks.size > 0
     || !!backupExportRunner || !!remoteResetRunner
   registerOperations(app, requireLanForDataManagement, busy)
-  registerInstanceSync(app, {
+  registerInstanceSync(app, syncGateway, {
     busy, requireLan: requireLanForDataManagement,
     snapshot: includeUsers => buildSyncContent(app, includeUsers),
     merge: async (snapshot, includeUsers, beforeCommit) => {

@@ -5,18 +5,20 @@ import path from 'node:path'
 import { extractMedia } from './restoreMedia.js'
 import { reuseVerifiedFile } from './incrementalBackup.js'
 import type { AppDatabase } from './db.js'
-import { peer, transferType } from './syncPairing.js'
+import { invalid, transferType } from './syncPairing.js'
 
 export { transferType }
 const maxManifest = 256 * 1024 * 1024
 type Media = { bytes: number; sha256: string; filePath: string; taskId: string }
 type Progress = (progress: { processedFiles: number; processedBytes: number; currentFilePath: string | null; message: string }) => void
 
-export function transferUrl(value: string) {
+// Keep the signed grant address intact. Only the discovery request and the
+// duplicate-schedule comparison need the canonical homepage URL.
+export function sourceHomeUrl(value: string) {
   let url: URL
-  try { url = new URL(value.includes('://') ? value : `https://${value}`) } catch { throw new Error('来源地址无效') }
-  if (!['http:', 'https:'].includes(url.protocol) || /[\s\\?#@]/.test(value) || url.username || url.password || !/^\/[A-Za-z0-9_./~-]*$/.test(url.pathname)) throw new Error('请输入不含凭据和查询参数的实例地址')
-  url.pathname = url.pathname.replace(/\/+$/, '') + peer
+  try { url = new URL(value.includes('://') ? value : `https://${value}`) } catch { throw invalid('来源地址无效') }
+  if (!['http:', 'https:'].includes(url.protocol) || /[\s\\?#@]/.test(value) || url.username || url.password || !/^\/[A-Za-z0-9_./~-]*$/.test(url.pathname)) throw invalid('请输入不含凭据和查询参数的实例地址')
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/'
   return url
 }
 

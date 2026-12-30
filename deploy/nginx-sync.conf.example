@@ -1,0 +1,25 @@
+# Source only: add inside server {}, alongside the existing home and API locations.
+# The home location must also pass HEAD and HTTP/1.1 Upgrade for pairing and grant checks.
+# Restrict sync to the required LAN receivers, not the whole home page.
+# SYNCSERVER_BASE_PATH: empty or / -> /syncserver (below); /s/ -> /s/syncserver. No rewrite or trailing slash.
+# Keep site protections. Trust only the actual proxy in TRUSTED_PROXIES, never the receiver.
+location = /syncserver {
+    # Optional single receiver: replace with its actual LAN IP as seen by this proxy.
+    # if ($remote_addr != 192.168.1.23) { return 404; }
+
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Pass through the client's one-time proof. Never inject credentials; unauthorized requests get 404.
+    proxy_set_header Connection $http_connection;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header X-Pictelier-Sync $http_x_pictelier_sync;
+
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}

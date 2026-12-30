@@ -83,22 +83,28 @@ export interface SyncConfig {
 }
 export type SyncSchedule = { window: { start: string; end: string } }
 export type SyncInterval = { unit: 'hours'; minutes: number } | { unit: 'days'; days: number }
-export type SyncReservation = { id: string; at: number; busyUntil?: number }
+export type SyncReservation = { id: string; at: number; busyUntil?: number; manual?: boolean }
 export interface SyncSlot extends SyncConfig {
+  planRevision?: string
+  cooldownUntil?: number
   sourceVersion?: string
   includeUsers: boolean
   paired: boolean
   schedule?: SyncSchedule
   reservation?: SyncReservation
   paused?: boolean
+  channelUnavailable?: boolean
   fingerprint?: string
   nextAt?: number | null
   lastAt?: number | null
   result?: 'completed' | 'failed' | 'partial' | 'running' | 'unconfirmed' | 'discarded' | 'skipped' | null
 }
 
+export const syncChannelError = '主页验证已通过，但无法访问同步服务。已关闭此槽位的定时同步，请检查来源端同步路径和反向代理。'
+export const syncChannelRecovery = '配对已保留。修复后请手动同步，再按需开启定时同步。'
 export interface SyncMessage {
-  id: string; slot: number; createdAt: number; reason: 'grant' | 'connection' | 'paused' | 'source-disabled'; read: boolean; resolved: boolean
+  id: string; slot: number; createdAt: number; read: boolean; resolved: boolean
+  reason: 'grant' | 'connection' | 'paused' | 'source-disabled' | 'channel-source' | 'channel-receiver'
 }
 export async function syncMessages(readIds?: string[]) {
   return readResponseJson<SyncMessage[]>(await appFetch('/api/admin/instance-sync/inbox' + (readIds ? '/read' : ''), {
@@ -107,8 +113,19 @@ export async function syncMessages(readIds?: string[]) {
   }))
 }
 
+export async function checkSyncConnection(address: string, signal: AbortSignal) {
+  const result = await readResponseJson<{ sourceEnabled: boolean }>(await appFetch('/api/admin/instance-sync/check', {
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ address }),
+  }))
+  if (typeof result?.sourceEnabled !== 'boolean') throw new Error('无效的数据格式')
+  return result.sourceEnabled
+}
+
 export interface SyncGrants {
   sourceEnabled: boolean
+  homePath: string
+  syncServerPath: string
   fingerprint: string
   pending: { id: string; remainingMs: number; schedule: SyncSchedule; includeUsers: boolean } | null
   grants: Array<Omit<SyncConfig, 'address'> & { includeUsers: boolean; schedule: SyncSchedule; id: string; fingerprint: string; receiverVersion?: string; issuedAt: number; lastUsedAt: number | null }>
@@ -131,7 +148,8 @@ export async function revokeSyncGrant(target: { id: string } | { jobId: string; 
     method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target),
   }))
 }
-export async function syncSlots(update?: (SyncConfig & { code: string }) | { slot: number; clear: true }) {
+export type SyncSlotUpdate = (SyncConfig & ({ code: string } | { planRevision: string })) | { slot: number; clear: true }
+export async function syncSlots(update?: SyncSlotUpdate) {
   return readResponseJson<SyncSlot[]>(await appFetch('/api/admin/instance-sync/slots', {
     method: update ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
     headers: update ? { 'Content-Type': 'application/json' } : undefined, body: update && JSON.stringify(update),

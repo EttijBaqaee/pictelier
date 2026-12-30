@@ -14,14 +14,14 @@ const date = (ms: number) => new Date(ms).toLocaleString()
 const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3))
 const field = 'block min-w-0 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm tabular-nums dark:border-white/15 dark:bg-gray-800'
 
-export function ScheduleSummary({ plan, interval, pending }: { plan: SyncSchedule; interval?: SyncInterval; pending?: boolean }) {
+export function ScheduleSummary({ plan, interval, windowOnly }: { plan: SyncSchedule; interval?: SyncInterval; windowOnly?: boolean }) {
   if (!plan.window) return <p className={muted}>{t('同步时间或允许时段无效')}</p>
   const { start, end } = plan.window
   const cadence = !interval ? t('仅手动同步') : interval.unit === 'days' ? t('每 {0} 天', interval.days)
     : interval.minutes < 60 ? t('每 {0} 分钟', interval.minutes) : interval.minutes % 60 === 0 ? t('每 {0} 小时', interval.minutes / 60)
     : t('每 {0} 小时 {1} 分钟', Math.floor(interval.minutes / 60), interval.minutes % 60)
   return <p className={muted}>
-    {!pending && `${cadence} · `}{t('允许 {0} 至 {1}', start, start > end ? t('次日 {0}', end) : end)} · UTC+8
+    {!windowOnly && `${cadence} · `}{t('定时同步时段：{0} 至 {1}', start, start > end ? t('次日 {0}', end) : end)} · UTC+8
   </p>
 }
 
@@ -105,6 +105,12 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
           {t('如需允许其他实例从本机同步，请在编排中设置 ALLOW_SYNC_SOURCE=yes 并重建容器。主动接收作品不受影响。')}
         </div>}
       {data && <Fingerprint label={t('本机指纹')} value={data.fingerprint} />}
+      {data?.homePath && data.syncServerPath && <div className={`my-2 space-y-1 rounded-xl bg-gray-100/70 p-3 dark:bg-white/5 ${muted}`}>
+        <p>{t('接收端只填完整主页地址：协议、域名或 IP、端口（如需）和主页路径。')}</p>
+        <p>{t('主页路径：')} <code className="select-all break-all font-semibold text-gray-800 dark:text-gray-100">{data.homePath}</code></p>
+        <p>{t('同步通道（验证授权后自动获取）：')} <code className="select-all break-all">{data.syncServerPath}</code></p>
+        <p>{t('反向代理需支持主页的 HEAD 请求和 HTTP/1.1 Upgrade。直接打开同步通道会返回 404。')}</p>
+      </div>}
       {data?.sourceEnabled && <SyncSourcePause />}
     </div>
     {data?.sourceEnabled && <div className="space-y-3 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
@@ -116,16 +122,17 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         <Switch checked={includeUsers} onChange={setUsers} label={t('同时同步使用码用户作品')} />
       </div>
       <div className="flex items-center justify-between gap-2 [&_button:disabled]:cursor-not-allowed">
-        <span>{t('限制允许同步时段')} <span className={muted}>{t('始终开启')}</span></span>
-        <Switch checked disabled onChange={() => {}} label={t('限制允许同步时段')} />
+        <span>{t('限制定时同步时段')} <span className={muted}>{t('始终开启')}</span></span>
+        <Switch checked disabled onChange={() => {}} label={t('限制定时同步时段')} />
       </div>
       <p className={muted}>{t('北京时间（UTC+8）')}</p>
       <div className="grid grid-cols-2 gap-2">
         <label className="min-w-0 space-y-1"><span className={muted}>{t('开始时间')}</span><input type="time" required className={field} value={start} onChange={e => setStart(e.target.value)} /></label>
         <label className="min-w-0 space-y-1"><span className={muted}>{t('结束时间')}</span><input type="time" required className={field} value={end} onChange={e => setEnd(e.target.value)} /></label>
       </div>
-      <p className={muted}>{t('每段 1 分钟至 12 小时，可跨午夜，不含结束时刻。时段外的手动和自动同步会预约到下次开放。')}</p>
-      <p className={muted}>{t('范围和时间仅对新生成的配对码生效。更改已有授权需重新配对。')}</p>
+      <p className={muted}>{t('每段 1 分钟至 12 小时，可跨午夜，不含结束时刻。时段外的定时同步会预约到下次开放。')}</p>
+      <p className="text-xs font-medium leading-5 text-amber-700 dark:text-amber-300">{t('已配对的接收端可在授权范围内手动同步，不受上述时段限制。')}</p>
+      <p className={muted}>{t('授权范围和允许时段仅对新配对码生效。更改已有授权需重新配对。')}</p>
       {invalid && <p role="alert" className="text-xs text-red-500">{invalid}</p>}
     </div>}
     {pending && <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/60 p-3 dark:border-blue-400/25 dark:bg-blue-500/10">
@@ -133,7 +140,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
         {t('一次性配对码')}<span className="tabular-nums">{t('剩余 {0} 秒', seconds)}</span>
       </div>
       <p className="text-xs font-medium">{t('本码授权：{0}', pending.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品'))}</p>
-      <ScheduleSummary plan={pending.schedule} pending />
+      <ScheduleSummary plan={pending.schedule} windowOnly />
       {issued?.id === pending.id ? <>
         <code className="block text-center font-mono text-lg font-semibold tracking-wide select-all sm:text-xl">{issued.code}</code>
         <div className="grid grid-cols-2 gap-2">
@@ -148,7 +155,7 @@ export default function SyncGrantPanel({ disabled }: { disabled: boolean }) {
       {data?.grants.length === 0 && <p className={muted}>{t('暂无同步授权')}</p>}
       {data?.grants.map(g => <div key={g.id} className="space-y-1 rounded-xl border border-gray-200/80 p-3 dark:border-white/10">
         <div className="flex flex-wrap items-center justify-between gap-1 font-medium"><span>{t('槽位 {0}', g.slot)}</span>
-          <ScheduleSummary plan={g.schedule} interval={g.interval} /></div>
+          <ScheduleSummary plan={g.schedule} windowOnly /></div>
         <Fingerprint label={t('接收端指纹')} value={g.fingerprint} />
         {g.receiverVersion && <p className={muted}>{t('接收端版本：{0}', g.receiverVersion)}</p>}
         <p className={muted}>{g.includeUsers ? t('管理员作品和使用码用户作品') : t('仅管理员作品')}</p>

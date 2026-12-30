@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, hkdfSync, randomInt, randomUUID, sign, verify } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomInt, randomUUID, scryptSync, sign, verify } from 'node:crypto'
 import type { TLSSocket } from 'node:tls'
 import { readFileSync } from 'node:fs'
 import type { FastifyInstance } from 'fastify'
@@ -19,7 +19,6 @@ export class SourceSyncDisabled extends Error {
 }
 export const pauseKey = 'instance_sync_source_paused'
 export const sourcePaused = (app: Context) => app.db.getAppSetting<boolean>(pauseKey) === true
-export const peer = '/api/instance-sync/v2/channel'
 export const marker = 'x-pictelier-sync'
 export const controlType = 'application/vnd.pictelier.sync-v2+json'
 export const transferType = 'application/vnd.pictelier.sync-v2+binary'
@@ -38,6 +37,28 @@ export type Grant = z.infer<typeof grantSchema>
 export type ReceiverConfig = z.infer<typeof receiverConfig>
 export type Config = z.infer<typeof slotConfig>
 export type Context = Pick<FastifyInstance, 'db' | 'config'>
+// A pair can occupy multiple slots and can be re-authorized. Keep the deadline
+// outside the grants and slot records; never include it in a portable backup.
+const cooldownKey = 'instance_sync_cooldowns'
+const cooldownMs = 15 * 60_000
+export class SyncCooldown extends Error {
+  readonly statusCode = 429
+  readonly waitMs: number
+  constructor(waitMs: number) {
+    super('手动同步后请至少间隔 15 分钟再同步')
+    this.waitMs = Number.isSafeInteger(waitMs) && waitMs > 0 ? Math.min(waitMs, cooldownMs) : cooldownMs
+  }
+}
+export function cooldownUntil(app: Context, peer: string, now = Date.now()) {
+  const until = app.db.getAppSetting<Record<string, number>>(cooldownKey)?.[peer]
+  return until && until > now ? until : undefined
+}
+export function recordCooldown(app: Context, peer: string, now = Date.now(), waitMs = cooldownMs) {
+  const saved = app.db.getAppSetting<Record<string, number>>(cooldownKey) ?? {}
+  for (const [key, value] of Object.entries(saved)) if (value <= now) delete saved[key]
+  saved[peer] = Math.max(saved[peer] ?? 0, now + waitMs)
+  app.db.setAppSetting(cooldownKey, saved)
+}
 type Authorization = { id: string; encrypted: string; issuedAt: number; lastUsedAt: number | null; receiverVersion?: string }
 const grantsKey = 'instance_sync_grants'
 const identityKey = 'instance_sync_identity'
@@ -93,7 +114,7 @@ export function userSyncWindows(app: Context) {
     for (const record of records) {
       const grant = unpackGrant(app, record)
       if (!grant?.config.includeUsers || grant.source !== local) continue
-      // Even a manual-only grant can start a transfer during its window.
+      // Show each grant's scheduled hours; paired manual transfers can start at any time.
       const { start, end } = grant.schedule.window
       unique.set(`${start}-${end}`, { start, end })
     }
@@ -111,8 +132,11 @@ export function sameReceiver(a: ReceiverConfig, b: ReceiverConfig) {
 export function sameConfig(a: Config, b: Config) {
   return sameReceiver(a, b) && a.includeUsers === b.includeUsers
 }
-export function pairKey(code: string) {
-  return Buffer.from(hkdfSync('sha256', code, protocol, 'one-time pairing', 32))
+export function pairKey(code: string, salt: string) {
+  if (!/^[0-9a-f]{32}$/.test(salt)) throw invalid(invalidCode)
+  // Only the issuer and the receiver that was given the code derive this
+  // key. The TLS handshake proves possession without sending a bearer hash.
+  return scryptSync(code, Buffer.from(salt, 'hex'), 32, { N: 16384, r: 8, p: 1 })
 }
 export function grantSecret(socket: TLSSocket) {
   return socket.exportKeyingMaterial(32, 'EXPORTER-Pictelier-Sync-2-grant', Buffer.alloc(0)).toString('hex')
@@ -147,7 +171,7 @@ export function channelProof(socket: TLSSocket, config: ReceiverConfig & { inclu
 
 export type Ticket = { name: string; key: Buffer; pendingId?: string }
 export function createPairing(app: Context, now = () => performance.now(), wall = () => Date.now()) {
-  let pending: { id: string; key: Buffer; deadline: number; expiry: number; attempts: number; owner: string; schedule: SyncSchedule; includeUsers: boolean } | undefined
+  let pending: { id: string; salt: string; key: Buffer; deadline: number; expiry: number; attempts: number; owner: string; schedule: SyncSchedule; includeUsers: boolean } | undefined
   const issued: number[] = []
   const grants = () => app.db.getAppSetting<Authorization[]>(grantsKey) ?? []
   const unpack = (record: Authorization) => unpackGrant(app, record)
@@ -161,17 +185,19 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     while (issued.length && issued[0] <= now() - lifetime) issued.shift()
     if (issued.length >= 30) throw Object.assign(new Error('生成过于频繁，请稍后再试'), { statusCode: 429 })
     const code = Array.from({ length: 16 }, () => alphabet[randomInt(alphabet.length)]).join('')
-    const key = pairKey(code)
+    const salt = randomBytes(16).toString('hex')
+    const key = pairKey(code, salt)
     issued.push(now())
-    pending = { id: randomUUID(), key, deadline: now() + lifetime, expiry: wall() + lifetime, attempts: 5, owner, schedule, includeUsers }
+    pending = { id: randomUUID(), salt, key, deadline: now() + lifetime, expiry: wall() + lifetime, attempts: 5, owner, schedule, includeUsers }
     return { id: pending.id, code, validForMs: lifetime }
   }
   // Reserve attempts at the TLS handshake, not at the HTTP layer. Only a
   // completed handshake may subsequently claim the matching, still-live code.
-  function ticket(name: string): Ticket | null {
+  function challenge() { return current()?.salt ?? randomBytes(16).toString('hex') }
+  function ticket(name: string, salt?: string): Ticket | null {
     if (name === 'pair') {
       const entry = current()
-      if (!entry || entry.attempts <= 0) return null
+      if (!entry || entry.salt !== salt || entry.attempts <= 0) return null
       entry.attempts--
       return { name, key: entry.key, pendingId: entry.id }
     }
@@ -223,13 +249,15 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     return { grant, answer: { id: grant.id, schedule: grant.schedule, proof: answerProof, appVersion: syncVersion,
       ...(item.pendingId ? { includeUsers: grant.config.includeUsers } : {}) } }
   }
-  function use(grant: Grant, hasTasks: () => boolean) {
+  function use(grant: Grant, hasTasks: () => boolean, manual = false) {
     const records = grants(), record = records.find(g => g.id === grant.id)
     const saved = record && unpack(record)
     if (!record || !saved || saved.secret !== grant.secret || !sameConfig(saved.config, grant.config) || identity(app).fingerprint !== grant.source) throw invalid(rejected)
     const now = wall()
-    if (!allowedAt(saved.schedule, now)) throw new WindowClosed(nextOpening(saved.schedule, now) - now)
     if (sourcePaused(app)) throw new SourcePaused()
+    const until = cooldownUntil(app, saved.receiver, now)
+    if (until) throw new SyncCooldown(until - now)
+    if (!manual && !allowedAt(saved.schedule, now)) throw new WindowClosed(nextOpening(saved.schedule, now) - now)
     if (hasTasks()) throw new SourceBusy()
     record.lastUsedAt = now
     app.db.setAppSetting(grantsKey, records)
@@ -253,5 +281,5 @@ export function createPairing(app: Context, now = () => performance.now(), wall 
     app.db.setAppSetting(grantsKey, remaining)
     return true
   }
-  return { issue, ticket, failed, authorize, use, list, revoke }
+  return { issue, challenge, ticket, failed, authorize, use, list, revoke }
 }

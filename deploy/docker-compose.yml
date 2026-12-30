@@ -6,7 +6,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.28
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.30
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -15,13 +15,13 @@ services:
       # APP_PORT 可选，默认 8787：左侧为宿主机端口；右侧容器端口保持 8787。
       - "${APP_PORT:-8787}:8787"
     environment:
-      # 以下六项前缀可留空或填 web、/web/ 等，不允许任何空白字符（包括首尾空格）。
+      # 以下七项前缀可留空或填 web、/web/ 等，不允许任何空白字符（包括首尾空格）。
       # 主页前缀（含图标、manifest、Service Worker）：web → /web/；默认留空 → /。
       APP_BASE_PATH: "${APP_BASE_PATH:-}"
       # JS/CSS 等构建资源前缀：s → /s/assets/；留空沿用主页前缀；填 / → /assets/。
       # 可单独设置，不需要重新构建镜像。assets 末尾段保持不变。
       ASSETS_BASE_PATH: "${ASSETS_BASE_PATH:-}"
-      # 以下四个后端前缀互相独立，留空均不继承主页前缀。
+      # 以下五个后端前缀互相独立，留空均不继承主页前缀。
       # API 前缀：a → /a/api/…；默认留空 → /api/…。
       API_BASE_PATH: "${API_BASE_PATH:-}"
       # 媒体前缀：m → /m/media/…；默认留空 → /media/…。
@@ -31,6 +31,8 @@ services:
       REFERENCE_BASE_PATH: "${REFERENCE_BASE_PATH:-}"
       # 健康检查前缀：h → /h/health 和 /h/health/；默认留空 → /health 和 /health/。
       HEALTH_BASE_PATH: "${HEALTH_BASE_PATH:-}"
+      # 同步服务前缀：/s/ → /s/syncserver；默认留空（等同于 /）→ /syncserver。
+      SYNCSERVER_BASE_PATH: "${SYNCSERVER_BASE_PATH:-}"
       # 可选：默认留空，不信任转发 IP；只填实际反向代理 IP 或受限 CIDR，多个值用逗号分隔。
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
       # 被同步端默认关闭。只有明确设置小写 yes 才允许发码和被其他实例同步；主动接收不受影响。

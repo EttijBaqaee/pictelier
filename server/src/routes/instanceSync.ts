@@ -5,15 +5,24 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { requireAdmin } from '../lib/auth.js'
 import { receiving } from '../lib/submissions.js'
-import { beginManual, cancelReservation, manualInput, pairingInProgress, pauseSlot, rememberVersion, reserveIfClosed, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../lib/syncSlots.js'
+import { cancelReservation, channelResult, manualInput, manualWait, pairingInProgress, pauseSlot, rememberVersion, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../lib/syncSlots.js'
 import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../lib/syncInbox.js'
-import { createPairing, invalid, marker, pauseKey, protocol, rejected, sessionSchema, SourcePaused, SourceSyncDisabled, type Grant } from '../lib/syncPairing.js'
-import { connectChannel, registerChannel, sourceUnavailable } from '../lib/syncChannel.js'
+import { createPairing, invalid, marker, pauseKey, protocol, recordCooldown, rejected, sessionSchema, SourcePaused, SourceSyncDisabled, SyncCooldown, type Grant } from '../lib/syncPairing.js'
+import { ChannelUnavailable, checkSource, connectChannel, registerChannel, sourceUnavailable, syncPaths, type SyncGateway } from '../lib/syncChannel.js'
 import { SourceBusy, WindowClosed, scheduleSchema } from '../lib/syncSchedule.js'
 import { encodeManifest, readManifest, sendMedia, transferType, type DeltaTransfer } from '../lib/instanceTransfer.js'
 import { appendManagementOperationLog, backupSignal, getBackupJobState, getDefaultBackupJobState, patchBackupJobState,
   DiscardCleanupError, DiscardSync, incrementalSaveSignal, requestBackupStop, sealBackup, setBackupJobState, storageLock, waitForBackupBoundary, withBackupLock } from '../lib/maintenance.js'
 
+// Only a previously paired, authenticated channel may open a transfer. Legacy
+// requests without a trigger are always subject to the scheduled window.
+const openSchema = sessionSchema.extend({ manual: z.literal(true).optional() }).strict()
+function supportsManual(version: string) {
+  const [major, minor, patch, build = 0] = version.split('-')[0].split('.').map(Number)
+  if (major !== 0) return major > 0
+  if (minor !== 3) return minor > 3
+  return patch > 66 || (patch === 66 && build >= 29)
+}
 const controlSchema = sessionSchema.extend({ action: z.enum(['heartbeat', 'prepare', 'prepare-partial', 'commit', 'cancel']) }).strict()
 const batchSchema = sessionSchema.extend({ indexes: z.array(z.number().int().nonnegative()).min(1).max(128) }).strict()
 const stopIds = z.object({ jobId: z.string().uuid(), syncId: z.string().uuid() })
@@ -214,7 +223,7 @@ async function pull(app: FastifyInstance, hooks: Hook, grant: Grant, session: Se
   }
 }
 
-export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
+export function registerInstanceSync(app: FastifyInstance, syncGateway: SyncGateway, hooks: Hook) {
   retireOldCredentials(app)
   const pairing = createPairing(app)
   let connecting = false
@@ -225,7 +234,7 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
       "SELECT 1 FROM tasks WHERE status IN ('queued','submitted','processing','downloading') LIMIT 1").get())
   }
   let sending: { grantId: string; interrupt: () => void } | undefined
-  registerChannel(app, pairing, hooks.requireLan, available, (grant, socket) => {
+  registerChannel(syncGateway, pairing, hooks.requireLan, available, (grant, socket) => {
     // Exactly one transfer per authenticated channel. A lease from a different
     // connection is never sufficient to obtain a snapshot or any media.
     let active: ReturnType<typeof sourceSession> | undefined, done: Promise<void> | undefined
@@ -233,14 +242,18 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
     return async (path, data, stream) => {
       if (path === '/session') {
         if (done || !available()) throw conflict()
-        const session = sessionSchema.parse(data)
+        const { manual, ...session } = openSchema.parse(data)
         // Check and lock synchronously. Locking first would freeze the queue
         // that the receiver needs to drain before it can start syncing.
-        pairing.use(grant, hasTasks)
+        pairing.use(grant, hasTasks, manual)
         done = withBackupLock(app, 'instance_sync_send', async () => {
+          if (manual) recordCooldown(app, grant.receiver)
           active = sourceSession(app, session, hooks, grant.config.includeUsers)
           sending = { grantId: grant.id, interrupt: active.interrupt }
-          try { await active.wait() } finally { active = undefined; sending = undefined }
+          try { await active.wait() } finally {
+            active = undefined; sending = undefined
+            if (manual) recordCooldown(app, grant.receiver)
+          }
         }, hooks.busy(), session.syncId).catch(() => { app.log.warn('发送端同步会话异常终止') })
         return
       }
@@ -253,7 +266,7 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
       if (input.action === 'commit' || input.action === 'cancel') await done
     }
   })
-  async function start(input: Grant, begin = () => beginManual(app, input), check?: () => void) {
+  async function start(input: Grant, begin: () => void, check: (() => void) | undefined, manual: boolean) {
     if (!available()) throw conflict()
     connecting = true
     const session = { syncId: randomUUID(), lease: randomUUID() }
@@ -264,16 +277,25 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
       const signal = AbortSignal.timeout(12_000)
       const peer = await connectChannel(app, input.config, input, signal)
       channel = peer
+      channelResult(app, input, false)
       rememberVersion(app, input, peer.sourceVersion)
       check?.()
-      await peer.call('session', session, signal)
+      // Older sources reject extra fields as an authentication failure. Use
+      // the version from the verified hello, never the cached display value.
+      await peer.call('session', manual && supportsManual(peer.sourceVersion) ? { ...session, manual: true } : session, signal)
       resolveSyncIssue(app, input.config.slot)
-      return await withBackupLock(app, 'instance_sync_receive', () => {
+      return await withBackupLock(app, 'instance_sync_receive', async () => {
         begin()
-        return pull(app, hooks, input, session, peer)
+        // Persist at admission for interruption safety, then measure the full
+        // 15 minutes from the end. Failed probes and busy replies never enter.
+        if (manual) recordCooldown(app, input.source)
+        try { return await pull(app, hooks, input, session, peer) }
+        finally { if (manual) recordCooldown(app, input.source) }
       }, hooks.busy(), session.syncId)
     } catch (error) {
-      if (error instanceof Error && error.message === rejected) pauseSlot(app, input)
+      if (error instanceof ChannelUnavailable) channelResult(app, input, true)
+      else if (error instanceof Error && error.message === rejected) pauseSlot(app, input)
+      else if (error instanceof SyncCooldown) recordCooldown(app, input.source, Date.now(), error.waitMs)
       else if (error instanceof SourceSyncDisabled) notifySyncIssue(app, input.config.slot, 'source-disabled')
       else if (error instanceof SourcePaused) notifySyncIssue(app, input.config.slot, 'paused')
       else if (sourceUnavailable(error)) notifySyncIssue(app, input.config.slot, 'connection')
@@ -319,7 +341,14 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
   app.get('/api/admin/instance-sync/grants', async (request, reply) => {
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
-    return reply.header('Cache-Control', 'no-store').send({ sourceEnabled: app.config.allowSyncSource, ...pairing.list() })
+    return reply.header('Cache-Control', 'no-store').send({ sourceEnabled: app.config.allowSyncSource, ...syncPaths(app.config), ...pairing.list() })
+  })
+  app.post('/api/admin/instance-sync/check', { bodyLimit: 4096 }, async (request, reply) => {
+    await requireAdmin(app, request, reply)
+    hooks.requireLan(request, reply)
+    const input = z.object({ address: z.string().trim().min(1).max(2048) }).strict().safeParse(request.body)
+    if (!input.success) throw invalid('来源地址无效')
+    return reply.header('Cache-Control', 'no-store').send(await checkSource(input.data.address))
   })
   app.post('/api/admin/instance-sync/issue', { bodyLimit: 256 }, async (request, reply) => {
     await requireAdmin(app, request, reply)
@@ -353,25 +382,25 @@ export function registerInstanceSync(app: FastifyInstance, hooks: Hook) {
     return reply.header('Cache-Control', 'no-store').send(await updateSlot(app, request.body, async (config, code) => {
       const channel = await connectChannel(app, config, code, AbortSignal.timeout(12_000))
       channel.close()
-      return { ...channel.grant, sourceVersion: channel.sourceVersion }
+      return { ...channel.grant, sourceVersion: channel.sourceVersion, channelUnavailable: channel.channelUnavailable }
     }))
   })
   app.post('/api/admin/instance-sync/start', { bodyLimit: 32768 }, async (request, reply) => {
     await requireAdmin(app, request, reply)
     hooks.requireLan(request, reply)
     const grant = manualInput(app, request.body)
-    const reservation = reserveIfClosed(app, grant)
-    if (reservation) return reply.code(202).send({ reservation })
-    try { return await start(grant) } catch (error) {
+    try {
+      const reservation = manualWait(app, grant)
+      if (reservation) return reply.code(202).send({ reservation })
+      return await start(grant, () => { manualWait(app, grant) }, undefined, true)
+    } catch (error) {
+      if (error instanceof SyncCooldown) return reply.code(429).header('Retry-After', Math.ceil(error.waitMs / 1000)).send({ message: error.message })
       if (error instanceof SourceBusy) {
         const waiting = waitForIdle(app, grant)
         if (waiting) return reply.code(202).send({ reservation: waiting })
         throw invalid('等待已截止，已跳过本次同步')
       }
-      if (error instanceof WindowClosed) {
-        const delayed = reserveIfClosed(app, grant, Date.now(), error)
-        if (delayed) return reply.code(202).send({ reservation: delayed })
-      }
+      if (error instanceof WindowClosed) throw invalid('来源端还不支持时段外手动同步，请将来源端升级至 0.3.66.29 或更高版本')
       throw error
     }
   })
