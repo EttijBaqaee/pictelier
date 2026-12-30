@@ -23,8 +23,9 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 ## What changes in 0.3.66.30
 
-**In-place revision:** even on `.30`, pull `ghcr.io/ettijbaqaee/pictelier:0.3.66.30` again or import the replacement archive, then recreate the container. Restarting alone does not update it. Back up data and settings first. Update both peers; use [0.3.66.30 R5](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.30-win.5) on Windows.
+**In-place revision:** even on `.30`, pull `ghcr.io/ettijbaqaee/pictelier:0.3.66.30` again or import the replacement archive, then recreate the container. Restarting alone does not update it. Back up data and settings first. Update both peers; use [0.3.66.30 R6](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.30-win.6) on Windows.
 
+- **Web gallery:** the floating composer now has a denser frosted background. Browse, scroll and select works on either side. The last row and page controls can scroll fully above the composer, even with references or multi-select active.
 - **Recovery and layout:** reconnects wait for stale connections and skip verified files after checking the manifest. The progress bar distinguishes direction and remote slots; expanded details no longer obscure the gallery controls or composer.
 - **Scheduling:** refresh sender hours separately from the active schedule and pending edits. Daily windows are fixed in UTC, displayed and entered in the browser time zone. Existing grants remain valid.
 

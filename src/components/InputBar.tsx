@@ -545,7 +545,7 @@ export default function InputBar() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const cameraInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLDivElement>(null)
-  const cardRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
   const imagesRef = useRef<HTMLDivElement>(null)
   const prevHeightRef = useRef(42)
 
@@ -1311,10 +1311,20 @@ export default function InputBar() {
 
   useEffect(() => {
     const viewport = window.visualViewport
-    const layout = cardRef.current?.closest<HTMLElement>('.home-workspace')
+    const composer = composerRef.current
+    const layout = composer?.closest<HTMLElement>('.home-workspace')
+    const gallery = layout?.querySelector<HTMLElement>('.home-gallery')
+    if (!composer || !layout || !gallery) return
+    // Reserve the whole dock (including multi-select and safe areas) only at the end.
+    const observer = new ResizeObserver(() => {
+      const atEnd = gallery.scrollTop > 0 && gallery.scrollHeight - gallery.clientHeight - gallery.scrollTop <= 1
+      gallery.style.setProperty('--composer-height', `${composer.offsetHeight}px`)
+      if (atEnd) gallery.scrollTop = gallery.scrollHeight
+    })
+    observer.observe(composer, { box: 'border-box' })
     const resize = () => {
-      if (viewport && viewport.scale === 1) layout?.style.setProperty('--visible-height', `${viewport.height}px`)
-      else layout?.style.removeProperty('--visible-height')
+      if (viewport && viewport.scale === 1) layout.style.setProperty('--visible-height', `${viewport.height}px`)
+      else layout.style.removeProperty('--visible-height')
       adjustTextareaHeight()
     }
     resize()
@@ -1323,7 +1333,9 @@ export default function InputBar() {
     return () => {
       window.removeEventListener('resize', resize)
       viewport?.removeEventListener('resize', resize)
-      layout?.style.removeProperty('--visible-height')
+      observer.disconnect()
+      gallery.style.removeProperty('--composer-height')
+      layout.style.removeProperty('--visible-height')
     }
   }, [adjustTextareaHeight])
 
@@ -2157,7 +2169,7 @@ export default function InputBar() {
       {markupEditorImageId && inputImages.some(image => image.id === markupEditorImageId) && <MarkupEditorModal source={inputImages.find(image => image.id === markupEditorImageId)!.dataUrl} initial={maskDraft?.kind === 'markup' && maskDraft.targetImageId === markupEditorImageId ? maskDraft.maskDataUrl : undefined} onClose={() => setMarkupEditorImageId(null)} onSave={maskDataUrl => useStore.getState().setMaskDraft({ kind: 'markup', targetImageId: markupEditorImageId, maskDataUrl, updatedAt: Date.now() })} />}
       {renderMobileActionSheet()}
 
-      <div data-input-bar className={`home-composer relative z-30 mx-auto w-full min-w-0 max-w-4xl px-3 sm:px-4 ${detailTaskId ? 'max-md:hidden' : ''}`}>
+      <div ref={composerRef} data-input-bar className={`home-composer relative z-30 mx-auto w-full min-w-0 max-w-4xl px-3 sm:px-4 ${detailTaskId ? 'max-md:hidden' : ''}`}>
         {selectedTaskIds.length > 0 && (
           <div className="flex justify-center mb-3">
             <div className="bg-gray-800/90 dark:bg-gray-800/90 backdrop-blur shadow-lg rounded-full flex items-center p-1 border border-white/10 pointer-events-auto">
@@ -2245,7 +2257,7 @@ export default function InputBar() {
             </div>
           </div>
         )}
-        <div ref={cardRef} className="input-card-surface safe-input-card overflow-visible rounded-2xl border border-white/50 p-3 shadow-[0_8px_30px_rgb(0,0,0,0.08)] ring-1 ring-black/5 dark:border-white/[0.08] dark:shadow-[0_8px_30px_rgb(0,0,0,0.3)] dark:ring-white/10 sm:rounded-3xl sm:p-4">
+        <div className="input-card-surface safe-input-card overflow-visible rounded-2xl border border-white/50 p-3 shadow-[0_8px_30px_rgb(0,0,0,0.08)] ring-1 ring-black/5 dark:border-white/[0.08] dark:shadow-[0_8px_30px_rgb(0,0,0,0.3)] dark:ring-white/10 sm:rounded-3xl sm:p-4">
           {inputImages.length > 0 && (
             <div
               ref={handleRef}

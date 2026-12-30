@@ -365,6 +365,12 @@ input[type="number"] {
   padding-bottom: var(--safe-area-bottom);
 }
 
+/* The workspace has its own scroller. Do not reserve a second document gutter. */
+html:has(.home-workspace) {
+  overflow-y: auto;
+  scrollbar-gutter: auto;
+}
+
 .home-workspace {
   display: grid;
   height: 100vh;
@@ -373,20 +379,29 @@ input[type="number"] {
   grid-template-rows: auto minmax(min(24%, 10rem), 1fr) auto;
 }
 
-/* Only the gallery scrolls. Its search, page controls and selection rectangle
-   cannot paint into the composer row; dropdown portals still live on body. */
+/* Scroll behind the floating card, but keep gallery controls below it in paint order. */
 .home-gallery {
+  grid-area: 2 / 1 / -1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   isolation: isolate;
-  scroll-padding-block: .75rem;
+  scroll-padding-block: .75rem var(--composer-height, 0px);
+}
+
+.home-gallery > main {
+  padding-bottom: var(--composer-height, 0px);
 }
 
 .home-composer {
-  grid-row: 3;
+  grid-area: 3 / 1;
+  pointer-events: none;
   padding-top: .75rem;
   padding-bottom: max(1rem, var(--safe-area-bottom));
+}
+
+.home-composer .input-card-surface {
+  pointer-events: auto;
 }
 
 .input-reference-list {
@@ -409,13 +424,13 @@ input[type="number"] {
 
 .safe-input-card {
   padding-bottom: max(0.75rem, calc(var(--safe-area-bottom) + 0.25rem));
-  background: rgba(255, 255, 255, 0.88);
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
+  background: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(32px);
+  backdrop-filter: blur(32px);
 }
 
 .dark .safe-input-card {
-  background: rgba(24, 24, 27, 0.72);
+  background: rgba(24, 24, 27, 0.9);
 }
 
 .glass-surface {

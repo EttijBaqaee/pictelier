@@ -408,12 +408,12 @@ export default function TaskGrid() {
     <div
       ref={rootRef}
       data-task-grid-root
-      className="relative min-h-[50vh] pb-8 md:pb-12"
+      className="relative"
     >
       {renderPagination('top')}
       {syncNotice}
       {pageDirty && taskPage > 1 && <div className="mb-3 text-center"><button type="button" onClick={() => setTaskPage(1)} className="rounded-full bg-blue-50 px-4 py-2 text-sm text-blue-700 dark:bg-blue-950 dark:text-blue-200">{t('图库有更新，回到首页查看')}</button></div>}
-      <div ref={gridRef} className="grid grid-cols-1 gap-4 pb-6 sm:grid-cols-2 lg:grid-cols-3">
+      <div ref={gridRef} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {tasks.map((task) => (
           <div key={task.id} className="task-card-wrapper" data-task-id={task.id}>
             <TaskCard
