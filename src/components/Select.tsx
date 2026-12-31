@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, type ReactNode } from 'react'
+import { useState, useRef, useEffect, useCallback, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 interface Option {
@@ -33,7 +33,7 @@ export default function Select({
 }: SelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [openUp, setOpenUp] = useState(false)
-  const [menuStyle, setMenuStyle] = useState<{ left: number; top: number; width: number }>({
+  const [menuStyle, setMenuStyle] = useState<CSSProperties>({
     left: 0,
     top: 0,
     width: 0,
@@ -77,6 +77,13 @@ export default function Select({
       : rect.width
     const maxLeft = Math.max(viewportLeft + 8, viewportLeft + viewportWidth - width - 8)
     const left = Math.min(Math.max(viewportLeft + 8, rect.left + viewportLeft), maxLeft)
+    // Wrapped channel names have variable heights. Anchor the menu by its bottom edge.
+    if (nextOpenUp && menuWidthMode === 'wide') {
+      const bottomEdge = rect.top - 6
+      setMenuStyle({ left, width, top: bottomEdge, transform: 'translateY(-100%)',
+        maxHeight: Math.max(0, Math.min(240, bottomEdge - viewportTop - 8)) })
+      return
+    }
     const top = nextOpenUp
       ? Math.max(viewportTop + 8, rect.top - estimatedMenuHeight - 6)
       : rect.bottom + 6
@@ -154,11 +161,7 @@ export default function Select({
         <div
           ref={menuRef}
           className="glass-surface-strong select-menu-surface fixed z-[160] border border-gray-200/60 dark:border-white/[0.08] rounded-xl shadow-[0_8px_30px_rgb(0,0,0,0.12)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.3)] overflow-hidden py-1 max-h-60 overflow-y-auto ring-1 ring-black/5 dark:ring-white/10"
-          style={{
-            left: menuStyle.left,
-            top: menuStyle.top,
-            width: menuStyle.width,
-          }}
+          style={menuStyle}
         >
           {options.map((option) => {
             const selected = option.value === value

@@ -191,6 +191,8 @@ export const englishMessages: Record<string, string> = {
   "最近公告": "Recent announcements",
   "点击任意公告可重新查看。": "Select an announcement to read it again.",
   "刷新": "Refresh",
+  "下拉刷新网页": "Pull down to reload",
+  "松开刷新网页": "Release to reload",
   "关闭最近公告": "Close announcements",
   "正在读取公告": "Loading announcements",
   "重新读取": "Reload",

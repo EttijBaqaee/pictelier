@@ -16,16 +16,78 @@ function isInsideLightbox(target: EventTarget | null) {
 }
 
 function findScrollableAncestor(target: EventTarget | null) {
-  let node = target instanceof HTMLElement ? target : null
+  let node = target instanceof Element ? target : null
   while (node && node !== document.body && node !== document.documentElement) {
     const style = window.getComputedStyle(node)
     const overflowY = style.overflowY
-    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 1) {
+    if (node instanceof HTMLElement && (overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 1) {
       return node
     }
     node = node.parentElement
   }
   return document.scrollingElement as HTMLElement | null
+}
+
+// The gallery scrolls independently of the document. Handle a deliberate pull
+// here rather than depending on scroll chaining to the browser or WebView.
+export function bindGalleryRefresh(gallery: HTMLElement, show: (ready: boolean | null) => void, canRefresh: () => boolean) {
+  const threshold = 96
+  let start: Touch | null = null
+  let ready = false
+
+  const allowed = () => gallery.scrollTop <= 0 && canRefresh() && document.body.style.overflow !== 'hidden'
+    && !document.querySelector('dialog[open], [aria-modal="true"], [data-lightbox-root], .select-menu-surface')
+
+  function cancel() {
+    if (!start) return
+    start = null
+    ready = false
+    gallery.removeEventListener('touchmove', move)
+    show(null)
+  }
+
+  function begin(event: TouchEvent) {
+    cancel()
+    if (event.defaultPrevented || event.touches.length !== 1 || !allowed()) return
+    const target = event.target
+    if (!(target instanceof Element) || target.closest('input, textarea, select, [contenteditable], [role="slider"], video')) return
+    const scroller = findScrollableAncestor(target)
+    if (scroller !== gallery && scroller !== document.scrollingElement) return
+    start = event.touches[0]
+    gallery.addEventListener('touchmove', move, { passive: false })
+  }
+
+  function move(event: TouchEvent) {
+    if (!start || event.defaultPrevented || event.touches.length !== 1 || gallery.scrollTop > 0) return cancel()
+    const touch = event.touches[0]
+    const dx = Math.abs(touch.clientX - start.clientX)
+    const dy = touch.clientY - start.clientY
+    if (touch.identifier !== start.identifier || dy < -5 || (dx > 8 && dx > dy * 0.7)) return cancel()
+    if (dy > dx && event.cancelable) event.preventDefault()
+    ready = dy >= threshold
+    show(dy > 12 ? ready : null)
+  }
+
+  function end(event: TouchEvent) {
+    const touch = event.changedTouches[0]
+    const refresh = start && ready && !event.defaultPrevented && !event.touches.length && touch?.identifier === start.identifier
+      && touch.clientY - start.clientY >= threshold
+      && Math.abs(touch.clientX - start.clientX) <= (touch.clientY - start.clientY) * 0.7 && allowed()
+    cancel()
+    if (refresh) window.location.reload()
+  }
+
+  gallery.addEventListener('touchstart', begin, { passive: true })
+  gallery.addEventListener('touchend', end)
+  gallery.addEventListener('touchcancel', cancel)
+  document.addEventListener('visibilitychange', cancel)
+  return () => {
+    cancel()
+    gallery.removeEventListener('touchstart', begin)
+    gallery.removeEventListener('touchend', end)
+    gallery.removeEventListener('touchcancel', cancel)
+    document.removeEventListener('visibilitychange', cancel)
+  }
 }
 
 export function installMobileViewportGuards() {
@@ -56,7 +118,7 @@ export function installMobileViewportGuards() {
   }
 
   const preventPageRubberBand = (event: TouchEvent) => {
-    if (!useIosRubberBandGuard) return
+    if (event.defaultPrevented) return
     if (isInsideLightbox(event.target) || event.touches.length !== 1) return
 
     const currentY = event.touches[0]?.clientY ?? overscrollTouch.startY

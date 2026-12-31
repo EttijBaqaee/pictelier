@@ -26,6 +26,31 @@ import LoginPage from './components/LoginPage'
 import AnnouncementModal from './components/AnnouncementModal'
 import AnnouncementListModal from './components/AnnouncementListModal'
 import { preloadAnnouncementImages } from './lib/announcementImageCache'
+import { bindGalleryRefresh } from './lib/viewport'
+
+function GalleryRefresh() {
+  const indicator = useRef<HTMLDivElement>(null)
+  const [ready, setReady] = useState<boolean | null>(null)
+  useEffect(() => {
+    const gallery = indicator.current?.parentElement
+    if (!gallery) return
+    return bindGalleryRefresh(gallery, setReady, () => {
+      const { isSubmittingTask, pendingInputImages } = useStore.getState()
+      return !isSubmittingTask && pendingInputImages === 0
+    })
+  }, [])
+
+  return (
+    <div ref={indicator} role="status" className="pointer-events-none sticky top-0 z-50 flex h-0 items-start justify-center">
+      {ready !== null && (
+        <span className="glass-surface-strong mt-3 flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-gray-800 shadow-lg ring-1 ring-black/10 dark:text-gray-100 dark:ring-white/20">
+          <span aria-hidden="true" className={`text-blue-500 transition-transform ${ready ? 'rotate-180' : ''}`}>↓</span>
+          {ready ? t('松开刷新网页') : t('下拉刷新网页')}
+        </span>
+      )}
+    </div>
+  )
+}
 
 function formatBytes(value: number) {
   if (!Number.isFinite(value) || value <= 0) return '0 B'
@@ -509,6 +534,7 @@ export default function App() {
       <div className="home-workspace">
       <Header onOpenAnnouncements={openAnnouncementList} />
       <div className="home-gallery">
+      <GalleryRefresh />
       <main data-home-main className="safe-area-x max-w-7xl mx-auto">
         {authStatus.syncActive && maintenance && <SyncBar key={maintenance.syncId} job={maintenance} admin={authStatus.role === 'admin'} />}
         {authStatus?.submissionsPaused && !maintenance?.active && <div role="status" className="mx-3 my-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">{t('维护准备中：暂停接收新任务，已有任务继续运行，仍可浏览和下载。')}</div>}

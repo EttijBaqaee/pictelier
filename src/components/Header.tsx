@@ -71,9 +71,9 @@ export default function Header({ onOpenAnnouncements }: { onOpenAnnouncements: (
 
   return (
     <header className="safe-area-top glass-surface sticky top-0 z-40 border-b border-gray-200 dark:border-white/[0.08]">
-      <div className="safe-area-x safe-header-inner max-w-7xl mx-auto flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-start gap-1">
-          <h1 className="min-w-0 text-lg font-bold tracking-tight">
+      <div className="safe-area-x safe-header-inner max-w-7xl mx-auto flex flex-col gap-0.5 pt-2 pb-1 sm:flex-row sm:items-center sm:gap-1 sm:py-0">
+        <div className="flex min-w-0 items-center justify-start gap-1 sm:flex-1">
+          <h1 className="min-w-0 max-w-[75%] shrink-0 text-lg font-bold tracking-tight">
             <a
               href="https://github.com/EttijBaqaee/pictelier"
               target="_blank"
@@ -90,23 +90,23 @@ export default function Header({ onOpenAnnouncements }: { onOpenAnnouncements: (
               target="_blank"
               rel="noopener noreferrer"
               onClick={dismiss}
-              className="mt-0.5 inline-flex items-center rounded-md bg-red-500 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white shadow-sm transition-opacity hover:opacity-90"
+              className="inline-flex shrink-0 items-center rounded-md bg-red-500 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white shadow-sm transition-opacity hover:opacity-90"
               title={t("发现新版本 {0}", latestRelease.tag)}
             >
               NEW
             </a>
           ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
           {authStatus?.role === 'user' && (
             <button
               type="button"
               onClick={openSettings}
-              className="inline-flex max-w-[5.5rem] shrink-0 items-center justify-center whitespace-nowrap rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-600 transition hover:bg-gray-200 dark:bg-white/[0.06] dark:text-gray-300 dark:hover:bg-white/[0.12]"
+              className="ml-auto min-w-0 max-w-[42%] truncate rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-600 transition hover:bg-gray-200 dark:bg-white/[0.06] dark:text-gray-300 dark:hover:bg-white/[0.12]"
             >
               {currentUsageRemaining == null ? t("额度不限") : t("剩余 {0}", currentUsageRemaining)}
             </button>
           )}
+        </div>
+        <div className="header-actions flex shrink-0 items-center gap-1">
           <AppearanceControls />
           {authStatus?.role === 'admin' && <SyncInbox unread={authStatus.unreadSyncMessages ?? 0} />}
           <button

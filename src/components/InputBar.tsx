@@ -1406,6 +1406,7 @@ export default function InputBar() {
                 tagColor={option.tagColor}
                 includeMode={false}
                 includeDefault={false}
+                className="composer-provider-tag"
               />
             ),
             value: option.id,
@@ -2574,7 +2575,8 @@ export default function InputBar() {
               </div>
             </div>
 
-            <div className="mobile-submit-row mt-2 flex items-center gap-2 sm:hidden">
+            {!keyboardVisible && renderProviderSelector('mobile-provider-selector mb-2 w-full min-w-0 sm:hidden')}
+            <div className="mobile-submit-row flex items-center gap-2 sm:hidden">
               {!keyboardVisible && (
                 <>
                   <div
@@ -2624,10 +2626,9 @@ export default function InputBar() {
                 </>
               )}
 
-              <div className={`mobile-submit-main flex min-w-0 items-center gap-2 ${keyboardVisible ? 'w-full' : 'flex-1'}`}>
-                {!keyboardVisible && renderProviderSelector('mobile-provider-selector w-[104px] shrink-0')}
+              <div className="min-w-0 flex-1">
                 <div
-                  className="relative flex-1"
+                  className="relative"
                   onMouseEnter={() => setSubmitHover(true)}
                   onMouseLeave={() => setSubmitHover(false)}
                 >
