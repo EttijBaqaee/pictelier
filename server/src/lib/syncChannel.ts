@@ -115,7 +115,7 @@ export function registerChannel(gateway: SyncGateway, pairing: Pairing, requireL
   const { app, homePath, syncServerPath } = gateway
   const sockets = new Set<Socket>()
   const passes = new Map<string, { id: string; expires: number; timer: NodeJS.Timeout }>()
-  function issuePass(socket: tls.TLSSocket, grant: Grant) {
+  function issuePass(socket: tls.TLSSocket, grant: Grant, recovering: boolean) {
     // A later authenticated hello supersedes a lost report for this same grant.
     for (const [key, entry] of passes) if (entry.id === grant.id) {
       clearTimeout(entry.timer)
@@ -131,7 +131,7 @@ export function registerChannel(gateway: SyncGateway, pairing: Pairing, requireL
     // If the authenticated home connection also drops before the report,
     // an unused pass still tells the source that the follow-up never arrived.
     const timer = setTimeout(() => {
-      try { report(true) } catch { app.log.warn('同步通道通知写入失败') }
+      try { report(recovering ? undefined : true) } catch { app.log.warn('同步通道通知写入失败') }
     }, 45_000).unref()
     passes.set(pass, { id: grant.id, expires: performance.now() + 25_000, timer })
     return report
@@ -178,7 +178,7 @@ export function registerChannel(gateway: SyncGateway, pairing: Pairing, requireL
             if (headers['x-pictelier-policy'] === 'read' && !ticket.pendingId) return respond(stream, 200, { answer, policy, syncServerPath: null })
             // authorize() has consumed the code or verified a saved grant and
             // its signed identity. This is the only peer-facing path disclosure.
-            const report = issuePass(socket, grant)
+            const report = issuePass(socket, grant, headers['x-pictelier-recovery'] === 'resume' && !ticket.pendingId)
             // A verified receiver may report only its own second hop.
             // Never accept a slot, identity or error message from the caller.
             handle = async name => {
@@ -186,7 +186,8 @@ export function registerChannel(gateway: SyncGateway, pairing: Pairing, requireL
               handle = undefined
               report(name === '/channel-retry' ? undefined : name === '/channel-unreachable')
             }
-            respond(stream, 200, { answer, syncServerPath, policy })
+            // Optional capability outside the strict, versioned grant payload.
+            respond(stream, 200, { answer, syncServerPath, policy, resume: true, failureCodes: true })
           } else {
             handle = accept(grant, socket)
             respond(stream, 200, answer)
@@ -348,11 +349,11 @@ function makeClient(socket: tls.TLSSocket, denied: string) {
   session.once('connect', () => { if (!session.destroyed && !session.closed) session.setLocalWindowSize(8 * 1024 * 1024) })
   session.on('error', () => socket.destroy())
   const close = () => { session.destroy(); socket.destroy() }
-  async function call(name: string, data: object, signal: AbortSignal, timeout = 15_000, policyOnly = false): Promise<Response> {
+  async function call(name: string, data: object, signal: AbortSignal, timeout = 15_000, mode: boolean | 'resume' = false): Promise<Response> {
     signal.throwIfAborted()
     if (session.closed || session.destroyed) throw invalid(networkError)
     const stream = session.request({ ':method': 'POST', ':path': '/' + name, [marker]: protocol, 'content-type': controlType,
-      ...(policyOnly ? { 'x-pictelier-policy': 'read' } : {}) })
+      ...(mode === true ? { 'x-pictelier-policy': 'read' } : mode === 'resume' ? { 'x-pictelier-recovery': 'resume' } : {}) })
     stream.on('error', () => {})
     const cancel = () => { if (!stream.closed && !stream.destroyed) stream.close(http2.constants.NGHTTP2_CANCEL) }
     const timer = setTimeout(cancel, timeout).unref()
@@ -392,7 +393,7 @@ function makeClient(socket: tls.TLSSocket, denied: string) {
   return { call, close, disconnected: () => session.destroyed || session.closed || socket.destroyed }
 }
 
-async function authenticate(app: Context, config: ReceiverConfig, credential: string | Grant, limit: AbortSignal, url: URL, pass?: string, policyOnly = false) {
+async function authenticate(app: Context, config: ReceiverConfig, credential: string | Grant, limit: AbortSignal, url: URL, pass?: string, mode: boolean | 'resume' = false) {
   const local = identity(app)
   const saved = typeof credential !== 'string' ? credential : null
   if (saved && saved.receiver !== local.fingerprint) throw invalid(rejected)
@@ -410,7 +411,7 @@ async function authenticate(app: Context, config: ReceiverConfig, credential: st
     if (!socket.authorized || !socket.isSessionReused() || socket.getPeerCertificate()?.raw || socket.alpnProtocol !== 'h2') throw invalid(denied)
     const channel = channelProof(socket, config, name)
     client = makeClient(socket, denied)
-    const response = await client.call('hello', { config, proof: channel.sign(local, undefined, undefined, undefined, syncVersion), appVersion: syncVersion }, limit, 15_000, policyOnly)
+    const response = await client.call('hello', { config, proof: channel.sign(local, undefined, undefined, undefined, syncVersion), appVersion: syncVersion }, limit, 15_000, mode)
     const body: unknown = await response.json()
     const envelope = !pass && body && typeof body === 'object' && 'answer' in body && 'syncServerPath' in body ? body : null
     if (!pass && !envelope) throw invalid(unsupported)
@@ -431,9 +432,11 @@ async function authenticate(app: Context, config: ReceiverConfig, credential: st
     // use the advertised route until both the proof and grant have matched.
     const path = envelope?.syncServerPath
     const policy = envelope && 'policy' in envelope ? policySchema.parse(envelope.policy) : undefined
-    if (envelope && !(policyOnly && policy && path === null) && (typeof path !== 'string' || !/^(?:\/[A-Za-z0-9_-]+)*\/syncserver$/.test(path))) throw invalid(unsupported)
+    if (envelope && !(mode === true && policy && path === null) && (typeof path !== 'string' || !/^(?:\/[A-Za-z0-9_-]+)*\/syncserver$/.test(path))) throw invalid(unsupported)
     const access = typeof path === 'string' ? { path, pass: channelPass(socket, path) } : undefined
-    return { ...client, grant, sourceVersion: parsed.data.appVersion, access, policy }
+    const resume = Boolean(envelope && 'resume' in envelope && envelope.resume === true)
+    const failureCodes = Boolean(envelope && 'failureCodes' in envelope && envelope.failureCodes === true)
+    return { ...client, grant, sourceVersion: parsed.data.appVersion, access, policy, resume, failureCodes }
   } catch (error) {
     client?.close()
     raw.destroy()
@@ -441,8 +444,9 @@ async function authenticate(app: Context, config: ReceiverConfig, credential: st
   }
 }
 
-export async function connectChannel(app: Context, config: ReceiverConfig, credential: string | Grant, signal: AbortSignal, policyOnly = false) {
+export async function connectChannel(app: Context, config: ReceiverConfig, credential: string | Grant, signal: AbortSignal, mode: boolean | 'resume' = false) {
   const pairing = typeof credential === 'string'
+  const policyOnly = mode === true
   const limit = () => AbortSignal.any([signal, AbortSignal.timeout(18_000)])
   let verified: Awaited<ReturnType<typeof authenticate>> | undefined
   for (let attempt = 0; ; attempt++) {
@@ -450,7 +454,7 @@ export async function connectChannel(app: Context, config: ReceiverConfig, crede
     const again = attempt === 0 && !signal.aborted && !policyOnly
     let home: Awaited<ReturnType<typeof authenticate>>
     try {
-      home = await authenticate(app, config, credential, limit(), url, undefined, policyOnly)
+      home = await authenticate(app, config, credential, limit(), url, undefined, mode)
     } catch (error) {
       // Never spend a pairing code twice or retry a denial. No /session is replayed.
       if (again && !pairing && sourceUnavailable(error)) { await delay(450, undefined, { signal }); continue }
@@ -468,11 +472,12 @@ export async function connectChannel(app: Context, config: ReceiverConfig, crede
       url.pathname = access.path
       const transfer = await authenticate(app, home.grant.config, home.grant, limit(), url, access.pass)
       await report('channel-reached')
-      if (!pairing && !policyOnly) return { ...transfer, policy, channelUnavailable: false }
+      if (!pairing && !policyOnly) return { ...transfer, policy, resume: home.resume, failureCodes: home.failureCodes, channelUnavailable: false }
       transfer.close()
       return { ...home, channelUnavailable: false }
     } catch (error) {
       if (!sourceUnavailable(error) || signal.aborted) {
+        await report('channel-retry')
         if (pairing && (error instanceof SourceSyncDisabled || error instanceof AdmissionBusy || (error instanceof Error && error.message === busy))) return { ...home, channelUnavailable: false }
         throw error
       }
@@ -484,7 +489,8 @@ export async function connectChannel(app: Context, config: ReceiverConfig, crede
         await delay(450, undefined, { signal })
         continue
       }
-      await report('channel-unreachable')
+      // A live transfer is retrying; no schedule was disabled by this attempt.
+      await report(mode === 'resume' ? 'channel-retry' : 'channel-unreachable')
       if (pairing) return { ...home, channelUnavailable: true }
       throw new ChannelUnavailable()
     } finally { home.close() }

@@ -11,18 +11,28 @@ type Notice = {
   read: boolean; resolved: boolean; incident?: string
 }
 
-function records(app: Context) {
-  return app.db.getAppSetting<Notice[]>(key) ?? []
-}
-
-// Rolling the inbox must not re-arm an ongoing incident. Retain its marker in
-// the same atomic setting until recovery, without expanding the public list.
+// Deleting a message must not re-arm an ongoing incident. Keep only its
+// deduplication key after dismissal, never the message id, date or unread flag.
+type Incident = Pick<Notice, 'slot' | 'reason' | 'incident' | 'resolved'>
 const limit = 50
-function save(app: Context, items: Notice[]) {
-  app.db.setAppSetting(key, items.filter((item, i) => i < limit || (item.incident && !item.resolved)))
+function marker({ slot, reason, incident, resolved }: Incident): Incident {
+  return { slot, reason, incident, resolved }
+}
+function records(app: Context): (Notice | Incident)[] {
+  const items = app.db.getAppSetting<(Notice | Incident)[]>(key) ?? []
+  // Older builds stored active incidents beyond the visible window as notices.
+  return items.map((item, i) => i < limit ? item : marker(item))
+}
+function save(app: Context, items: (Notice | Incident)[]) {
+  const visible: Notice[] = [], pending: Incident[] = []
+  for (const item of items) {
+    if ('id' in item && visible.length < limit) visible.push(item)
+    else if (!item.resolved) pending.push(marker(item))
+  }
+  app.db.setAppSetting(key, [...visible, ...pending])
 }
 export function syncInbox(app: Context) {
-  return records(app).slice(0, limit).map(({ incident: _, ...visible }) => visible)
+  return records(app).filter((item): item is Notice => 'id' in item).map(({ incident: _, ...visible }) => visible)
 }
 
 export function policyNotice(app: Context, slot: number) {
@@ -55,11 +65,16 @@ export function resolveSyncIssue(app: Context, slot: number) {
   const previous = items.find(item => !item.incident && item.slot === slot && !item.resolved)
   if (!previous) return
   previous.resolved = true
-  app.db.setAppSetting(key, items)
+  save(app, items)
 }
 
 export function markSyncRead(app: Context, ids: string[]) {
   const items = records(app)
-  for (const item of items) if (ids.includes(item.id)) item.read = true
-  app.db.setAppSetting(key, items)
+  for (const item of items) if ('id' in item && ids.includes(item.id)) item.read = true
+  save(app, items)
+}
+
+export function deleteSyncMessages(app: Context, ids: string[], readOnly: boolean) {
+  const selected = new Set(ids)
+  save(app, records(app).map(item => 'id' in item && selected.has(item.id) && (!readOnly || item.read) ? marker(item) : item))
 }

@@ -43,8 +43,8 @@ export class MediaReadError extends Error {
 }
 export class MediaTruncated extends Error {}
 export type WirePlan = { allFiles: number; allBytes: number; neededFiles: number; neededBytes: number; reusedFiles: number; skippedFiles: number }
-export async function* sendMedia(files: Media[], root: string, signal: AbortSignal, progress: Progress, indexes?: number[]) {
-  let processedBytes = 0, processedFiles = 0
+export async function* sendMedia(files: Media[], root: string, signal: AbortSignal, progress: Progress, indexes?: number[], offset = 0) {
+  let processedBytes = offset, processedFiles = 0
   for (const item of files) {
     signal.throwIfAborted()
     const file = path.resolve(root, item.filePath)
@@ -54,8 +54,9 @@ export async function* sendMedia(files: Media[], root: string, signal: AbortSign
       const stat = await fs.lstat(file)
       if (!stat.isFile()) throw new MediaReadError('来源媒体不是普通文件', 'path')
       if (stat.size !== item.bytes) throw new MediaReadError(`来源媒体长度不符（清单 ${item.bytes} B，实际 ${stat.size} B）`, 'size')
-      let remaining = item.bytes
-      for await (const chunk of createReadStream(file, { signal, highWaterMark: 128 * 1024 })) {
+      const start = processedFiles === 0 ? offset : 0
+      let remaining = item.bytes - start
+      for await (const chunk of createReadStream(file, { start, signal, highWaterMark: 128 * 1024 })) {
         remaining -= chunk.length
         if (remaining < 0) throw new MediaReadError('来源媒体长度不符', 'size')
         yield chunk
@@ -150,11 +151,12 @@ export async function readManifest(response: Response, signal: AbortSignal, dige
 
 export type DeltaTransfer = {
   manifest: unknown
-  requestMedia: (indexes: number[], retry?: boolean) => Promise<Response>
+  requestMedia: (indexes: number[], retry?: boolean, offset?: number) => Promise<Response>
   renew?: (ordinal: number) => Promise<void>
   announce?: (plan: WirePlan) => Promise<void>
   wire?: (files: number, bytes: number, retry: number) => void
   canRetry?: boolean
+  canResume?: boolean
   save: AbortSignal
   ready: Set<string>
   notify: (count: number) => void
@@ -231,47 +233,77 @@ export async function stageDelta(db: AppDatabase, mediaDir: string, transfer: De
       while (end < needed.length && end - done < 128 && size < 8 * 1024 * 1024) size += files[needed[end++]].bytes
       // Only a suffix of the last batch is eligible for bounded replay. Never
       // re-read or replace verified files, nor retry a failed hash or disk write.
-      let attempt = 0, lastFailure = -1, consecutive = 0
-      while (done < end) {
+      let attempt = 0, lastFailure = -1, consecutive = 0, checkpoint = 0
+      const open = async (offset: number) => openStream(await transfer.requestMedia(needed.slice(done, end), attempt > 0, offset), active)
+      let stream = await open(0)
+      async function retry(error: MediaTruncated, offset: number) {
         active.throwIfAborted()
-        if (attempt) transfer.wire?.(done, bytes, attempt)
-        const stream = await openStream(await transfer.requestMedia(needed.slice(done, end), attempt > 0), active)
-        try {
-          while (done < end) {
-            const file = files[needed[done]]
+        await stream.close()
+        // Count consecutive stalls, not every cut of a progressing large file.
+        if (lastFailure !== done || offset - checkpoint >= 256 * 1024) {
+          checkpoint = offset; lastFailure = done; consecutive = 0
+        }
+        if (!transfer.canRetry || ++consecutive >= 3 || (attempt >= 2 && !transfer.renew)) throw new MediaTruncated(`${error.message} · 清单第 ${needed[done] + 1} 项`)
+        if (attempt >= 2) {
+          await transfer.renew!(needed[done] + 1)
+          attempt = 0
+        } else {
+          await delay(300 * ++attempt, undefined, { signal: active })
+          transfer.wire?.(done, bytes + offset, attempt)
+        }
+        stream = await open(offset)
+      }
+      try {
+        while (done < end) {
+          active.throwIfAborted()
+          const file = files[needed[done]]
+          // Keep the exclusive writer and its rolling SHA-256 alive across
+          // network cuts. A byte offset is never a verified file or a task.
+          async function* chunks() {
             let current = 0
-            const source = stream.take(file.bytes, n => transfer.wire?.(done, bytes + (current += n), 0))
-            await extractMedia(Readable.from(source, { objectMode: false }), target(file), file, active)
-            verified.set(signature(file), target(file))
-            bytes += file.bytes
-            done++
-            transfer.wire?.(done, bytes, 0)
-            complete(file, false)
-            for (const duplicate of repeats.get(signature(file))!) {
-              active.throwIfAborted()
-              if (!await reuse(duplicate)) throw new Error('无法复用已接收的媒体')
-              complete(duplicate, true)
+            for (;;) {
+              try {
+                yield* stream.take(file.bytes - current, n => {
+                  current += n
+                  transfer.wire?.(done, bytes + current, 0)
+                })
+                return
+              } catch (error) {
+                if (!transfer.canResume || !(error instanceof MediaTruncated)) throw error
+                await retry(error, current)
+              }
             }
           }
-          await stream.end()
-        } catch (error) {
+          try { await extractMedia(Readable.from(chunks(), { objectMode: false }), target(file), file, active) }
+          catch (error) {
+            active.throwIfAborted()
+            if (transfer.canResume || !transfer.canRetry || !(error instanceof MediaTruncated)) throw error
+            // Legacy peers can replay only whole files, after the writer closed.
+            const partial = path.resolve(target(file))
+            if (!partial.startsWith(path.resolve(root) + path.sep)) throw error
+            await fs.rm(partial, { force: true })
+            await retry(error, 0)
+            continue
+          }
+          verified.set(signature(file), target(file))
+          bytes += file.bytes
+          done++
+          transfer.wire?.(done, bytes, 0)
+          complete(file, false)
+          for (const duplicate of repeats.get(signature(file))!) {
+            active.throwIfAborted()
+            if (!await reuse(duplicate)) throw new Error('无法复用已接收的媒体')
+            complete(duplicate, true)
+          }
+        }
+        try { await stream.end() } catch (error) {
           active.throwIfAborted()
-          if (!(error instanceof MediaTruncated) || done === end) throw error
-          consecutive = lastFailure === done ? consecutive + 1 : 1
-          lastFailure = done
-          if (!transfer.canRetry || consecutive >= 3 || (attempt >= 2 && !transfer.renew)) throw new MediaTruncated(`${error.message} · 清单第 ${needed[done] + 1} 项`)
-          // The exclusive writer has closed. Only its fresh staging file can be removed.
-          const partial = path.resolve(target(files[needed[done]]))
-          if (!partial.startsWith(path.resolve(root) + path.sep)) throw error
-          await fs.rm(partial, { force: true })
-          // A single lease accepts only two replay requests. If the verified
-          // prefix grew, renew and re-pin the manifest before the next suffix.
-          if (attempt >= 2) {
-            await transfer.renew!(needed[done] + 1)
-            attempt = 0
-          } else await delay(300 * ++attempt, undefined, { signal: active })
-        } finally { await stream.close() }
-      }
+          if (!(error instanceof MediaTruncated) || !transfer.canRetry || !transfer.renew) throw error
+          // All file lengths and hashes matched. Re-pin before continuing or
+          // preparing; extra data and digest mismatches still fail closed.
+          await transfer.renew(needed[end - 1] + 1)
+        }
+      } finally { await stream.close() }
     }
   } catch (error) {
     signal.throwIfAborted()

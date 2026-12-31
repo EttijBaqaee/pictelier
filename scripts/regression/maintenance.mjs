@@ -13,12 +13,12 @@ import { Submission, receiving } from '../../server/dist/lib/submissions.js'
 import { iterateUsageOutputs, readBackupTasks, summarizeUsageOutputs, taskOrigins } from '../../server/dist/lib/archiveData.js'
 import { planArchive, writeArchive } from '../../server/dist/lib/archiveWriter.js'
 import { planIncremental, reuseVerifiedFile } from '../../server/dist/lib/incrementalBackup.js'
-import { commitMergedMedia, planMerge } from '../../server/dist/lib/mergeBackup.js'
+import { commitMergedMedia, failureCodes, planMerge } from '../../server/dist/lib/mergeBackup.js'
 import { sourceHomeUrl, stageDelta, transferType } from '../../server/dist/lib/instanceTransfer.js'
 import { cancelReservation, channelResult, manualInput, manualWait, retireOldCredentials, runDueSlot, slotList, updateSlot, waitForIdle } from '../../server/dist/lib/syncSlots.js'
 import { allowedAt, busyDeadline, intervalSchema, nextOpening, nextSchedule, outsideWindow, scheduleSchema, SourceBusy, WindowClosed } from '../../server/dist/lib/syncSchedule.js'
 import { pairKey, pauseKey, recordCooldown, SourcePaused, SourceSyncDisabled, SyncCooldown, syncVersion } from '../../server/dist/lib/syncPairing.js'
-import { markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../../server/dist/lib/syncInbox.js'
+import { deleteSyncMessages, markSyncRead, notifySyncIssue, resolveSyncIssue, syncInbox } from '../../server/dist/lib/syncInbox.js'
 import { encryptText } from '../../server/dist/lib/crypto.js'
 import { codeSchema, createPairing, identity, invalidCode, rejected, userSyncWindows } from '../../server/dist/lib/syncPairing.js'
 import { ChannelUnavailable, checkSource, connectChannel, createSyncGateway, registerChannel } from '../../server/dist/lib/syncChannel.js'
@@ -262,6 +262,36 @@ try {
   assert.equal(planMerge(db, foreign, 'source').payload.usageCodes.length, 0)
   assert.deepEqual(sql.pragma('foreign_key_check'), [])
   console.log('PASS sync scope, distinct identities, provider exclusion, disabled codes, conflict, merge rollback and replay')
+
+  const legacy = new AppDatabase(':memory:')
+  try {
+    const raw = 'HTTP 429 - rate_limit_exceeded | code: 12345 | https://example.invalid/private?key=synthetic'
+    const clean = 'HTTP 429 · code: 12345 · rate_limit_exceeded'
+    assert.equal(failureCodes(raw), clean); assert.equal(failureCodes(clean), clean)
+    assert.equal(failureCodes('socket failed | ECONNRESET'), 'ECONNRESET')
+    assert.equal(failureCodes('unstructured response: synthetic-private'), null)
+    assert.equal(failureCodes('HTTP 502 - https://example.invalid/?code=123456'), 'HTTP 502')
+    assert.equal(failureCodes('123456 items | verification code: 123456'), null)
+    assert.equal(failureCodes('{"error":{"code":"E1402"}}'), 'code: E1402')
+    const prior = { ...foreign, taskImages: [], usageCodes: [], tasks: [{ ...foreign.tasks[1], status: 'failed', errorMessage: raw }] }
+    const base = planMerge(legacy, prior, 'qa')
+    base.commit()
+    const id = base.payload.tasks[0].id
+    assert.equal(legacy.getTask(id).errorMessage, null)
+    const mismatch = new Map([['video',{sourceId:'wrong',originalId:'video'}]])
+    planMerge(legacy,prior,'qa',mismatch,true).commit()
+    assert.equal(legacy.getTask(id).errorMessage,null)
+    const repair = planMerge(legacy,prior,'qa',undefined,true)
+    assert(repair.hasRepairs && !repair.paths.size && !repair.payload.tasks.length)
+    assert.equal(legacy.getTask(id).errorMessage, null, 'no writes while planning')
+    repair.commit()
+    assert.equal(legacy.getTask(id).errorMessage, clean)
+    prior.tasks[0].errorMessage = 'HTTP 500'
+    planMerge(legacy,prior,'qa',undefined,true).commit()
+    assert.equal(legacy.getTask(id).errorMessage, clean)
+    assert.equal(legacy.sqlite.prepare('SELECT count(*) n FROM tasks').get().n,1)
+    console.log('PASS legacy failure-code backfill: matched origin, no duplicate, no overwrite, no free-form response')
+  } finally { legacy.sqlite.close() }
 
   const archived = JSON.parse(JSON.stringify(readBackupTasks(db).tasks))
   assert.deepEqual(taskOrigins(archived), origins)
@@ -542,6 +572,20 @@ try {
   resolveSyncIssue(app, 1)
   notifySyncIssue(app, 1, 'paused')
   assert.ok(syncInbox(app).length === 2 && !syncInbox(app)[0].read && syncInbox(app)[1].resolved)
+  const [unread, read] = syncInbox(app)
+  deleteSyncMessages(app, [read.id, unread.id], true)
+  assert.deepEqual(syncInbox(app), [unread])
+  deleteSyncMessages(app, [unread.id], false)
+  notifySyncIssue(app, 1, 'paused')
+  assert.deepEqual(syncInbox(app), [])
+  assert(!JSON.stringify(db.getAppSetting('instance_sync_inbox')).includes(unread.id))
+  resolveSyncIssue(app, 1)
+  assert.deepEqual(db.getAppSetting('instance_sync_inbox'), [])
+  notifySyncIssue(app, 1, 'paused')
+  assert.notEqual(syncInbox(app)[0].id, unread.id)
+  resolveSyncIssue(app, 1)
+  notifySyncIssue(app, 1, 'paused')
+  console.log('PASS read-only deletion, single dismissal, no repeat until recovery, no retained message ID')
 
   const twins = ['input', 'output'].map(kind => ({ ...file, kind, taskId: 'fresh', filePath: kind + '.png' }))
   const paths = new Map(twins.map(item => [item.filePath, item.filePath]))
@@ -767,6 +811,16 @@ try {
     }
     await assert.rejects(fail(retry), ChannelUnavailable)
     for (const who of [sender, app]) assert.equal(messages(who).length, 0, 'rolling the inbox must not resend')
+    for (const who of [sender, app]) {
+      const ids = syncInbox(who).map(item => item.id)
+      markSyncRead(who, ids)
+      notifySyncIssue(who, 4, 'paused')
+      const [fresh] = syncInbox(who)
+      deleteSyncMessages(who, ids, true)
+      assert.deepEqual(syncInbox(who), [fresh], 'preserve new mail and never unhide old incidents')
+    }
+    await assert.rejects(fail(retry), ChannelUnavailable)
+    for (const who of [sender, app]) assert.equal(messages(who).length, 0)
     console.log('PASS home OK / syncserver unavailable: both inboxes once, paired schedule off, manual recovery without auto-enable')
     console.log('PASS masked peer views, source-only work scope, legacy grant retirement and explicit re-pairing')
     console.log('PASS real TLS pairing, single use, mutual identity, source scope enforcement, reconnect and revocation')

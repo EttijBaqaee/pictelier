@@ -7,9 +7,21 @@ import { MediaRollbackError } from './restoreMedia.js'
 type Payload = Parameters<AppDatabase['replaceFullBackup']>[0]
 const folders = { input: 'uploads', video_input: 'uploads', output: 'outputs', video_output: 'outputs', mask: 'masks', thumb: 'thumbs' }
 
+// Provider responses can contain credentials, URLs and request bodies. Never
+// serialize the original string. Accept only bounded, recognizable codes.
+const diagnostic = /\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH|ENOSPC|EACCES|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET|rate_limit_exceeded|insufficient_quota|billing_hard_limit_reached|invalid_api_key|invalid_request_error|model_not_found|invalid_image|content_policy_violation|moderation_blocked|safety_violation|server_error|service_unavailable|resource_exhausted|permission_denied|deadline_exceeded|invalid_argument|internal_error|request_timeout)\b/i
+export function failureCodes(message?: string | null) {
+  if (!message) return null
+  const http = message.match(/\bHTTP\s*[:：]?\s*([45]\d\d)\b/i)?.[1]
+  const numeric = message.match(/^\s*([A-Z]?\d{3,6})\s*$/i)?.[1]
+    ?? message.match(/(?:^|[|·{,\n]|HTTP [45]\d\d -)\s*["']?(?:error[ _]?code|fail_?code|code|错误码|失败码)["']?\s*[:=：]\s*["']?([A-Z]?\d{3,6})(?=$|[\s"',}|·])/i)?.[1]
+  const known = message.match(diagnostic)?.[0]
+  return [http && `HTTP ${http}`, numeric && `code: ${numeric}`, known].filter(Boolean).join(' · ') || null
+}
+
 // A stable namespace per installation prevents even an identically named
 // foreign task, image or usage code from taking over a local record.
-export function planMerge(db: AppDatabase, source: Payload, sourceId?: string, relayed?: Map<string, { sourceId: string; originalId: string }>) {
+export function planMerge(db: AppDatabase, source: Payload, sourceId?: string, relayed?: Map<string, { sourceId: string; originalId: string }>, sync = false) {
   const local = db.getAppSetting<string>('backup_source_id')
   if (sourceId && local === sourceId) throw new Error('不能将本实例的备份合并回自身，请选择其他实例')
   const key = (kind: string, id: string) => {
@@ -25,9 +37,19 @@ export function planMerge(db: AppDatabase, source: Payload, sourceId?: string, r
   const exists = db.sqlite.prepare('SELECT 1 FROM tasks WHERE id = ?')
   const imported = db.sqlite.prepare('SELECT 1 FROM sync_origins WHERE source_id=? AND original_id=?')
   const origins = new Map<string, { sourceId: string; originalId: string }>()
+  const repairs: { id: string; sourceId: string; originalId: string; owner: string | null; kind: string; code: string }[] = []
   const incoming = new Set<string>()
   const candidates = source.tasks.filter(t => {
-    if (!['succeeded', 'failed'].includes(t.status) || exists.get(task(t.id))) return false
+    if (!['succeeded', 'failed'].includes(t.status)) return false
+    const id = task(t.id)
+    if (exists.get(id)) {
+      const code = sync && t.status === 'failed' && failureCodes(t.errorMessage)
+      if (sourceId && code && t.ownerKind && (t.ownerKind === 'admin' ? !t.ownerUsageCodeId : t.ownerUsageCodeId && codes.has(t.ownerUsageCodeId))) {
+        const origin = relayed?.get(t.id) ?? { sourceId, originalId: t.id }
+        if (origin.sourceId !== local) repairs.push({ id, ...origin, kind: t.ownerKind, owner: t.ownerUsageCodeId ? owner(t.ownerUsageCodeId) : null, code })
+      }
+      return false
+    }
     if (!sourceId) return true
     const origin = relayed?.get(t.id) ?? { sourceId, originalId: t.id }
     const tag = JSON.stringify([origin.sourceId, origin.originalId])
@@ -56,7 +78,7 @@ export function planMerge(db: AppDatabase, source: Payload, sourceId?: string, r
     return [{ ...t, id, currentStep: t.status === 'failed' ? 'interrupted' : t.currentStep,
       ownerUsageCodeId: t.ownerUsageCodeId ? owner(t.ownerUsageCodeId) : null,
       providerProfileId: null, providerProfileModel: null, upstreamRequestId: null, upstreamUsageJson: null,
-      paramsJson: portableParams(t.paramsJson), errorMessage: null, reservedImageCredits: 0 }]
+      paramsJson: portableParams(t.paramsJson), errorMessage: sync && t.status === 'failed' ? failureCodes(t.errorMessage) : null, reservedImageCredits: 0 }]
   })
   const paths = new Map<string, string>()
   const taskImages = source.taskImages.filter(i => fresh.has(i.taskId)).map(i => {
@@ -84,7 +106,18 @@ export function planMerge(db: AppDatabase, source: Payload, sourceId?: string, r
     const owners = new Set(payload.tasks.map(t => t.ownerUsageCodeId))
     payload.usageCodes = payload.usageCodes.filter(c => owners.has(c.id))
   }
-  return { payload, paths, origins, retainComplete, skippedTasks: source.tasks.length - tasks.length }
+  // Backfill only the same imported, failed task. Never overwrite a local
+  // diagnosis, ownership, timestamps, flags, parameters or media on replay.
+  const commit = db.sqlite.transaction(() => {
+    if (payload.tasks.length) db.replaceFullBackup(payload, sync ? 'sync' : 'merge', origins)
+    if (!repairs.length) return
+    const fill = db.sqlite.prepare(`UPDATE tasks SET error_message=@code
+      WHERE id=@id AND status='failed' AND owner_kind=@kind AND owner_usage_code_id IS @owner
+        AND (error_message IS NULL OR trim(error_message) IN ('','null','undefined','生成失败，请联系管理员'))
+        AND EXISTS (SELECT 1 FROM sync_origins WHERE task_id=@id AND source_id=@sourceId AND original_id=@originalId)`)
+    for (const repair of repairs) fill.run(repair)
+  })
+  return { payload, paths, origins, retainComplete, commit, hasRepairs: repairs.length > 0, skippedTasks: source.tasks.length - tasks.length }
 }
 
 function pickScalars(json: string, keys: string[]) {

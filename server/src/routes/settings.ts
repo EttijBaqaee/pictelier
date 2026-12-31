@@ -67,7 +67,7 @@ import { fetchWaveSpeedBalance } from '../lib/wavespeedApi.js'
 import { fetchKieBalance } from '../lib/kieApi.js'
 import { hashFile } from '../lib/videoApi.js'
 import { planIncremental, reuseVerifiedFile } from '../lib/incrementalBackup.js'
-import { commitMergedMedia, planMerge, portableMetadata, portableParams } from '../lib/mergeBackup.js'
+import { commitMergedMedia, failureCodes, planMerge, portableMetadata, portableParams } from '../lib/mergeBackup.js'
 import { registerInstanceSync } from './instanceSync.js'
 import { fetchVeniceBalance } from '../lib/imageApi.js'
 
@@ -482,7 +482,9 @@ const syncManifestSchema = z.object({
   kind: z.literal('pictelier_sync_content'), version: z.literal(1), sourceId: z.string().uuid(),
   includeUsers: z.boolean(),
   tasks: z.array(fullBackupTaskSchema.omit({ providerProfileId: true, providerProfileModel: true, upstreamRequestId: true,
-    upstreamUsageJson: true, errorMessage: true, reservedImageCredits: true }).strict()),
+    upstreamUsageJson: true, errorMessage: true, reservedImageCredits: true }).extend({
+      failureCode: z.string().min(1).max(96).refine(value => failureCodes(value) === value).optional(),
+    }).strict()),
   usageCodes: z.array(fullBackupUsageCodeSchema.omit({ allowedProviderProfileIds: true, isEnabled: true,
     providerImageQuotas: true, providerVideoQuotas: true, providerUsedImageCredits: true, providerUsedVideoCredits: true }).strict()),
   taskImages: z.array(fullBackupTaskImageSchema.strict()),
@@ -1716,12 +1718,13 @@ function getBackupSourceId(app: Parameters<FastifyPluginAsync>[0]) {
   return id
 }
 
-function buildSyncContent(app: Parameters<FastifyPluginAsync>[0], includeUsers: boolean) {
+function buildSyncContent(app: Parameters<FastifyPluginAsync>[0], includeUsers: boolean, diagnostics: boolean) {
   const { tasks, taskImages } = readBackupTasks(app.db, includeUsers ? 'with_users' : 'admin')
   const owners = new Set(tasks.map(t => t.ownerUsageCodeId).filter(Boolean))
   return {
     kind: 'pictelier_sync_content', version: 1, sourceId: getBackupSourceId(app), includeUsers,
     tasks: tasks.map(t => ({ id: t.id, origin: t.origin, taskType: t.taskType, prompt: t.prompt, status: t.status,
+      failureCode: diagnostics && t.status === 'failed' ? failureCodes(t.errorMessage) ?? undefined : undefined,
       progressPercent: t.progressPercent, currentStep: t.status, paramsJson: portableParams(t.paramsJson),
       ownerKind: t.ownerKind, ownerUsageCodeId: t.ownerUsageCodeId, createdAt: t.createdAt, updatedAt: t.updatedAt,
       finishedAt: t.finishedAt, isArchived: t.isArchived, isFavorite: t.isFavorite })),
@@ -3156,7 +3159,7 @@ async function restoreParsedBackupToServer(
   sync?: { transfer: DeltaTransfer; beforeCommit: () => Promise<void> },
 ) {
   if (merge && parsed.kind !== 'full') throw new Error('旧版简易备份不支持合并，请使用完整备份')
-  const plan = merge ? planMerge(app.db, parsed.payload, parsed.sourceId, parsed.relayed) : undefined
+  const plan = merge ? planMerge(app.db, parsed.payload, parsed.sourceId, parsed.relayed, Boolean(sync)) : undefined
   const payload = plan?.payload ?? parsed.payload
   const stats = plan ? buildMediaStatsFromTaskImages(payload.taskImages) : parsed.mediaStats
   const restoreWorkspaceDir = await fs.mkdtemp(path.join(app.config.dataDir, 'backup-restore-work-'))
@@ -3207,7 +3210,7 @@ async function restoreParsedBackupToServer(
       if (sync.transfer.save.aborted) plan!.retainComplete(sync.transfer.ready)
     }
     sealBackup(app)
-    if (plan && !payload.tasks.length) {
+    if (plan && !payload.tasks.length && !plan.hasRepairs) {
       return { ok: true, uploadedArchivePath: parsed.archivePath, importedTasks: 0, importedImages: 0,
         importedProviderProfiles: 0, importedUsageCodes: 0, skippedTasks: plan.skippedTasks }
     }
@@ -3224,7 +3227,7 @@ async function restoreParsedBackupToServer(
       progressPercent: getRestoreProgressPercent('database', 0),
     })
     try {
-      if (plan) commitMergedMedia(app.config.mediaDir, stagingMediaDir, payload, () => app.db.replaceFullBackup(payload, sync ? 'sync' : 'merge', plan.origins))
+      if (plan) commitMergedMedia(app.config.mediaDir, stagingMediaDir, payload, plan.commit)
       else commitRestoredMedia(app.config.mediaDir, stagingMediaDir, previousMediaDir, () => app.db.replaceFullBackup(payload, 'replace', parsed.relayed))
     } catch (error) {
       keepWorkspace = error instanceof MediaRollbackError
@@ -3272,7 +3275,7 @@ export const settingsRoutes: FastifyPluginAsync<{ syncGateway: SyncGateway }> = 
   registerOperations(app, requireLanForDataManagement, busy)
   registerInstanceSync(app, syncGateway, {
     busy, requireLan: requireLanForDataManagement,
-    snapshot: includeUsers => buildSyncContent(app, includeUsers),
+    snapshot: (includeUsers, diagnostics) => buildSyncContent(app, includeUsers, diagnostics),
     merge: async (snapshot, includeUsers, beforeCommit) => {
       const parsed = syncManifestSchema.safeParse(snapshot.manifest)
       if (!parsed.success) throw new Error('同步清单格式或字段不符合协议')
@@ -3285,7 +3288,7 @@ export const settingsRoutes: FastifyPluginAsync<{ syncGateway: SyncGateway }> = 
       }
       const payload: ParsedAdminBackupPayload = {
         providerProfiles: [], appSettings: [], taskEvents: [], usageQuotaEvents: [], usageCodeActivityLogs: [],
-        tasks: manifest.tasks.map(({ origin: _, ...t }) => ({ ...t, errorMessage: null, providerProfileId: null })), taskImages: manifest.taskImages,
+        tasks: manifest.tasks.map(({ origin: _, failureCode, ...t }) => ({ ...t, errorMessage: failureCode ?? null, providerProfileId: null })), taskImages: manifest.taskImages,
         usageCodes: manifest.usageCodes.map(({ code, ...c }) => ({ ...c, userTier: c.userTier ?? inferUsageCodeUserTierFromQuota(c),
           codeEncrypted: encryptText(code, app.config.appSecret), codeHash: hashSecret(code, app.config.appSecret),
           allowedProviderProfileIds: [], providerImageQuotas: null, providerVideoQuotas: null,

@@ -87,7 +87,7 @@ COPY --from=server-build /app/server/dist /app/server/dist
 COPY --from=server-build --chmod=0644 /app/server/package.json /app/server/package.json
 COPY --from=web-build /app/dist /app/dist
 COPY --chmod=0644 LICENSE NOTICE /app/
-LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.30" org.opencontainers.image.licenses="AGPL-3.0-only"
+LABEL org.opencontainers.image.title="Pictelier" org.opencontainers.image.source="https://github.com/EttijBaqaee/pictelier" org.opencontainers.image.version="0.3.66.31" org.opencontainers.image.licenses="AGPL-3.0-only"
 
 COPY --chmod=0755 deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 # Test the shipped entrypoint and its privilege drop, not a root-only import.

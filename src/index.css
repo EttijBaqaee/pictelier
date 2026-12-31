@@ -222,8 +222,8 @@ input[type="number"] {
 }
 
 @keyframes toast-enter {
-  0% { transform: translate(-50%, 16px); opacity: 0; }
-  100% { transform: translate(-50%, 0); opacity: 1; }
+  0% { transform: translateY(16px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
 }
 .toast-enter {
   animation: toast-enter 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;

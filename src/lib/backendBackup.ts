@@ -109,10 +109,12 @@ export interface SyncMessage {
   id: string; slot: number; createdAt: number; read: boolean; resolved: boolean
   reason: 'grant' | 'connection' | 'paused' | 'source-disabled' | 'channel-source' | 'channel-receiver' | 'policy'
 }
-export async function syncMessages(readIds?: string[]) {
-  return readResponseJson<SyncMessage[]>(await appFetch('/api/admin/instance-sync/inbox' + (readIds ? '/read' : ''), {
-    method: readIds ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
-    headers: readIds ? { 'Content-Type': 'application/json' } : undefined, body: readIds && JSON.stringify({ ids: readIds }),
+export type InboxChange = { ids: string[]; readOnly?: boolean }
+export async function syncMessages(change?: InboxChange) {
+  const action = !change ? '' : change.readOnly === undefined ? '/read' : '/delete'
+  return readResponseJson<SyncMessage[]>(await appFetch('/api/admin/instance-sync/inbox' + action, {
+    method: change ? 'POST' : 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
+    headers: change ? { 'Content-Type': 'application/json' } : undefined, body: change && JSON.stringify(change),
   }))
 }
 

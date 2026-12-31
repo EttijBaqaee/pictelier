@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.30
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier · 0.3.66.31
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
@@ -13,17 +13,26 @@ Pictelier (绘坊) is an AI creative workspace that stores generated images on y
 
 **Quick navigation**
 
-- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-30) · [AI scripting guide (Chinese)](agent.md)
+- **Overview:** [Interface preview](#section-1) · [Release notes](#release-0-3-66-31) · [AI scripting guide (Chinese)](agent.md)
 - **Deploy:** [Docker](#section-2) · [1Panel](#section-3)
 - **Configure:** [Paths and proxies](#section-4) · [Providers](#section-5) · [Environment variables](#section-8)
 - **Use and maintain:** [Appearance](#section-6) · [Tasks and data](#section-7) · [Backups](#section-9) · [Troubleshooting](#section-10)
 - **Legal:** [License](#section-11) · [Privacy](#section-12) · [Disclaimer](#section-13)
 
+<a id="release-0-3-66-31"></a>
+
+## What's new in 0.3.66.31
+
+Pause submissions, drain the queue, stop the app and back up settings, data and `APP_SECRET`. Upgrade the source first, then the receiver. Keep the mount. Pin and pull `ghcr.io/ettijbaqaee/pictelier:0.3.66.31` or import the [offline image](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.31), then recreate the container. A restart alone will not update it. Confirm cross-core upgrades to [Windows 0.3.66.31 R1](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.31-win.1) manually. Keep valid pairings if the saved URL matches the source home URL. Both peers need the new capabilities for byte-level resume and error-code repair.
+
+- **Sync:** after a brief interruption before commit, the receiver makes bounded retries. It verifies the identity, grant and manifest digest, skips verified files and resumes at the byte offset of the partial file. Each whole file is still checked. Offsets expire when the job ends or the service restarts.
+- **Failed tasks:** sync carries recognized HTTP, network or provider codes, not raw responses. Sync again to fill in missing codes for the same source, task and owner. There is no need to delete works, existing errors are preserved and the source must have retained the code.
+- **Admin inbox:** delete a single message, mark all as read or confirm deletion of read messages only. A temporary interruption during transfer no longer triggers a false schedule-disabled notice on recovery.
+- **Mobile web:** notifications stay centered without clipping as they appear.
+
 <a id="release-0-3-66-30"></a>
 
-## What changes in 0.3.66.30
-
-**In-place revision:** even on `.30`, pull `ghcr.io/ettijbaqaee/pictelier:0.3.66.30` again or import the replacement archive, then recreate the container. Restarting alone does not update it. Back up data and settings first. Update both peers; use [0.3.66.30 R6](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.30-win.6) on Windows.
+## Previous release: 0.3.66.30
 
 - **Web gallery:** the floating composer now has a denser frosted background. Browse, scroll and select works on either side. The last row and page controls can scroll fully above the composer, even with references or multi-select active.
 - **Recovery and layout:** reconnects wait for stale connections and skip verified files after checking the manifest. The progress bar distinguishes direction and remote slots; expanded details no longer obscure the gallery controls or composer.
@@ -253,16 +262,16 @@ docker compose pull app
 docker compose up -d
 ```
 
-Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.30` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
+Pin the image to `ghcr.io/ettijbaqaee/pictelier:0.3.66.31` for a fixed version. `latest` follows the most recently published version. Release images target Linux amd64. The GHCR image and offline release archive contain the same application.
 
-For offline installation, run `docker load -i pictelier-0.3.66.30-amd64.tar.gz`, then use the local image `pictelier:0.3.66.30` with `pull_policy: never` in Compose. Download the archive and `docker-compose.offline.yml` from the [release page](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30).
+For offline installation, run `docker load -i pictelier-0.3.66.31-amd64.tar.gz`, then use the local image `pictelier:0.3.66.31` with `pull_policy: never` in Compose. Download the archive and `docker-compose.offline.yml` from the [release page](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.31).
 
 ### Building from source
 
 Clone or download the desired version, then configure the build template:
 
 ```bash
-git clone --branch v0.3.66.30 https://github.com/EttijBaqaee/pictelier.git
+git clone --branch v0.3.66.31 https://github.com/EttijBaqaee/pictelier.git
 cd pictelier/deploy
 cp .env.example .env
 # Edit .env and set APP_SECRET, ADMIN_PASSWORD, and APP_DATA_DIR before starting.
@@ -452,13 +461,14 @@ The server stores its SQLite database and uploaded/generated media under `/app/d
 
 ### Backups, restores, and instance sync
 
-Connecting through a proxy? See [Nginx on the sync source](#sync-nginx). When upgrading, check [both versions and the saved home URL](#release-0-3-66-30).
+Connecting through a proxy? See [Nginx on the sync source](#sync-nginx). When upgrading, check [both versions and the saved home URL](#release-0-3-66-31).
 
 Go to **Settings → Data management** on a local or LAN administrator session. Multiple admin devices can remain signed in. Backup operations pause submissions and dispatch across the instance. Running work finishes before a snapshot is written. The first backup wins; competing requests are canceled, not queued. **Force stop** is available before the final commit. A manual submission pause survives maintenance.
 
 - **Incremental backup** saves a complete manifest and reuses verified, unchanged media volumes as hard links. Changed volumes or unsupported filesystems fall back to rewriting. Copy a complete snapshot directory to restore independently. Never edit linked parts in place. New manifests are encrypted with `APP_SECRET`; media and file information in the index are not. Preserve the secret separately. Legacy plaintext backups remain readable.
 - **Replace and restore** replaces local content, codes, provider profiles and settings. Pause admissions and drain the queue first. Interrupted work is not replayed; undispatched reservations are released. Identical verified local media can be reused. **Merge works** instead appends finished history and access codes without replacing local settings. Enter the source `APP_SECRET` only for an encrypted backup using a different key.
-- **Sync upload limit:** the sending administrator can set a shared sync upload limit under **Codes & grants**. The default on new or upgraded instances without a saved setting is **5 MiB/s** (5,242,880 bytes per second). Enter 0.001–1024 MiB/s, or explicitly enter 0 for unlimited. Changes apply to ongoing snapshots, media and retries, not web downloads. Before commit, the receiver can reconnect and verify the same identity, grant and manifest before requesting only unverified files. Incomplete files restart from the beginning. Progress does not persist after the job ends.
+- **Sync upload limit:** the sending administrator can set a shared sync upload limit under **Codes & grants**. The default on new or upgraded instances without a saved setting is **5 MiB/s** (5,242,880 bytes per second). Enter 0.001–1024 MiB/s, or explicitly enter 0 for unlimited. Changes apply to ongoing snapshots, media and retries, not web downloads.
+- **Recovery and failure codes:** when both peers support it, an active transfer can reauthenticate, check the grant and manifest digest and resume within a file before verifying its full hash. Older peers may restart the unfinished file. Offsets do not survive a restart or the end of a job. Recognized failure codes can fill missing diagnoses on a later sync of the same task, origin and owner. Free-form error messages are not sent.
 - **Instance sync**: Sign in locally on each instance over a trusted management network or HTTPS. Under **Receive works**, select a slot and enter only the **source home URL**, including `APP_BASE_PATH`, without appending `/api` or `/syncserver`. For `web`, use `http://192.168.1.20:8787/web/`; for an empty prefix, use `http://192.168.1.20:8787/`. Bare domains default to HTTPS. **Check connection** needs no code and reports only whether serving is enabled.
 - **Pairing:** On the source, open **Codes & grants**, set the scope and daily window for scheduled runs and generate a 16-character, case-sensitive code using letters and digits except `0oO1iIlLq9g47`. Complete pairing within **30 seconds**. Use, regeneration, revocation, exhausting attempts, or restart invalidates the code. Check the scope shown with the code and share it only with a trusted receiver. Immediately after initial pairing succeeds, the receiver checks the actual sync channel **without transferring works**. It repeats this check after verifying the grant at the home URL on each manual or scheduled reconnect. Verify the source fingerprint and scope before requesting a manual sync or saving a schedule. No administrator credential or web session is exchanged.
 - **Authorization:** A home `HEAD` request (e.g. `HEAD /web/`) exposes only a protocol marker and `X-Pictelier-Sync-Enabled: yes/no` for sync, never a channel path. Pairing upgrades the same home URL over HTTP/1.1 with `Upgrade: pictelier-sync-v2`. Each new code has a unique random 16-byte salt. A key derived with scrypt proves knowledge of the code via TLS 1.3 PSK; neither the code nor a reusable hash is sent. Manual and scheduled reconnects first verify the existing grant key and peer identity at the home URL.
@@ -473,13 +483,13 @@ Go to **Settings → Data management** on a local or LAN administrator session. 
 - **Receiver controls:** Refresh hours reads the sender policy without downloading media. The active schedule remains in force until you save your edits. The progress bar shows direction and a short peer fingerprint. A remote receiving slot belongs to the receiver, not the sender. Reconnects wait for the previous session to release, check the manifest again and skip files already verified in that run. Restart previously failed transfers manually.
 - **Busy source:** uploads, queued, active and downloading tasks take priority. The receiver retries about every 20 seconds without pausing either instance. Manual requests wait up to 30 minutes regardless of scheduled hours. Scheduled requests expire after 30 minutes, at the next cycle or at closing, whichever comes first. The next scheduled run remains enabled.
 - **Pause incoming sync** under **Codes & grants** or on the sender progress screen blocks new starts only. Active transfers continue and grants survive. The pause persists until resumed, including across restarts. Both peers exchange and display their last reported app versions on pairing and reconnect.
-- **Admin inbox:** the envelope in the receiver header shows a private message if the source is disabled or paused, its home URL is unreachable, or a grant or identity is invalid. Only the last case disables the slot. Each of these issues is reported once per slot until resolved. Mark one or all messages as read. Messages stay on this instance and are not included in backups or transfers.
+- **Admin inbox:** the envelope in the receiver header shows a private message if the source is disabled or paused, its home URL is unreachable, or a grant or identity is invalid. Only the last case disables the slot. Each of these issues is reported once per slot until resolved. Mark one or all messages as read. You can also delete individual messages or delete all read messages without removing unread ones. Messages stay on this instance and are not included in backups or transfers.
 - **Home verification succeeds but `syncserver` is unreachable:** the pairing remains valid. The receiver turns off scheduled sync for that slot and cancels its scheduled reservations and pending manual requests. Each instance gets one admin-only inbox message per incident for the same pair of instances. Marking it as read, retrying or restarting does not generate duplicates. After fixing the channel, try a manual sync, then re-enable the schedule if needed. **Scheduling does not resume automatically.**
 - **Reservations:** scheduled runs due outside the window are combined into one reservation for the next opening. Each slot can also have a separate manual request waiting for the source to become idle. Waiting does not lock either instance or transfer data. Reservations survive a restart without extending deadlines. The receiver checks about every five seconds, runs serially after local maintenance and skips missed windows without replaying a backlog. Use **Cancel reservation** under **Receive works** or on the administrator maintenance screen before execution. This cancels only the selected request, not future cycles. Clearing or successfully re-pairing a slot removes its pending requests. If the source is offline, busy or has revoked access, check the result before retrying or pairing again.
 - Update both ends for incremental transfers. The receiver skips known original identities and requests missing media only. Inputs and outputs are verified by SHA-256 and size, with a single transfer per digest and independent paths and permissions.
 - Before commit the receiver has three choices, each requiring confirmation. **Save verified works and stop** commits complete works and their associated codes, discarding incomplete files. **Discard this download** removes the current batch, including verified but uncommitted works, and checks for cancellation acknowledgment from the sender. **Force stop and clear this download** interrupts a stuck transfer and clears the uncommitted batch. **Force stop sending** on the sender keeps the source files. Previous imports and future schedules are unaffected. The next sync fetches missing content.
 - Only the source can turn on **Include works by access-code users** before issuing a code. The default is administrator works only. Enabling it also transfers associated access codes, prompts, references and generated media, keeping ownership separate. The receiver can view but cannot change this scope. Changes apply to new codes only; revoke an existing grant to stop it immediately. New codes imported with works are disabled without provider grants. Conflicting logins abort the merge. Repeat sync skips imported source IDs and does not mirror edits or deletions. This is independent of gallery visibility.
-- **Upgrading from `.28`:** in addition to [checking the home URL](#release-0-3-66-30), review the source’s grants, especially those for access-code users’ works. Pause incoming sync or revoke any grant that must not allow manual sync at any time. Untyped reservations from older versions remain subject to scheduled hours. Invalid grants stay invalid. The admin UI and API show only the first and last eight fingerprint characters. Connections still verify the full fingerprints.
+- **Upgrading from `.28`:** in addition to [checking the home URL](#release-0-3-66-31), review the source’s grants, especially those for access-code users’ works. Pause incoming sync or revoke any grant that must not allow manual sync at any time. Untyped reservations from older versions remain subject to scheduled hours. Invalid grants stay invalid. The admin UI and API show only the first and last eight fingerprint characters. Connections still verify the full fingerprints.
 - Both sides display a shared sync ID and pause submissions and dispatch. If the connection cannot be restored before commit, the operation is cancelled. If the final acknowledgment is lost, check both logs before retrying. The sender releases an abandoned lease about 30 seconds after the last valid heartbeat. Run `npm run check:maintenance` after building the server for regression checks.
 
 The application automatically checks historical input images at startup and after backup restoration, and deduplicates new uploads as well. Identical inputs share disk storage through hard links while retaining each task's image IDs, paths, permissions, order, and mask associations. Storage is released when the last reference is deleted. The data filesystem must support hard links; otherwise, separate files are preserved.

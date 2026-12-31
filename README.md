@@ -1,4 +1,4 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.30
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier · 0.3.66.31
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
@@ -13,17 +13,26 @@
 
 **快速导航**
 
-- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-30) · [AI 脚本使用指南](agent.md)
+- **了解项目**：[界面预览](#section-1) · [更新说明](#release-0-3-66-31) · [AI 脚本使用指南](agent.md)
 - **部署**：[Docker](#section-2) · [1Panel](#section-5) · [离线镜像](#section-10)
 - **配置**：[编排文件](#section-3) · [环境变量](#section-4) · [端口与路径](#section-7) · [Nginx 反代](#section-8) · [被同步端反代](#sync-nginx)
 - **维护**：[更新与备份](#section-11) · [常见问题](#section-12)
 - **项目条款**：[开源许可](#section-13) · [隐私政策](#section-14) · [免责声明](#section-15)
 
+<a id="release-0-3-66-31"></a>
+
+## 0.3.66.31 更新说明
+
+先暂停接单、排空队列并停机备份配置、数据和 `APP_SECRET`。先升级来源端，再升级接收端。Docker 保留原挂载，固定并拉取 `ghcr.io/ettijbaqaee/pictelier:0.3.66.31`，或导入[离线镜像](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.31)，再重建容器；只重启不会更新。[Windows 0.3.66.31 R1](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.31-win.1) 跨核心版本升级需手动确认。地址与来源主页一致时可沿用有效配对。文件内续传和失败码补全要求双方都支持 .31 的新功能。
+
+- **同步续传**：同一任务在提交前短暂断线时，接收端会有限重试。核验身份、授权和清单摘要后，已校验文件不重传，未完成文件从已收字节继续，完成后再校验整个文件。任务结束或重启后不保留断点。
+- **失败任务**：同步可识别的 HTTP、网络或供应商错误码，不传原始响应。来源、任务和归属一致时，再次同步可补齐旧记录中缺失的错误码，无需删除作品，不覆盖已有报错。来源端没有保存的错误码无法补回。
+- **管理员站内信**：支持逐封删除、全部标为已读、确认后删除全部已读，批量删除保留未读。传输中短暂断线后恢复，不再误报定时同步已停用。
+- **手机网页**：修复提示出现时向左偏移或被裁切的问题。
+
 <a id="release-0-3-66-30"></a>
 
-## 0.3.66.30 更新说明
-
-**同版本修订：** 已安装 `.30` 也需要重新拉取 `ghcr.io/ettijbaqaee/pictelier:0.3.66.30` 并重建容器，或导入修订后的离线包再重建。只重启不会更新。Windows 请用 [0.3.66.30 R6](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.30-win.6)。先备份数据和配置，两端均更新后使用完整功能。
+## 历史版本：0.3.66.30
 
 - **网页作品墙**：创作框恢复悬浮，毛玻璃更浓，左右两侧可继续浏览、滚动和选择作品。放入参考图或多选时，列表末尾按创作框实际高度留出空间，最后一行和翻页按钮可完整滚到框上方。
 - **传输恢复与界面**：断线后等待旧连接释放，同一轮重新校验清单并跳过已校验文件。顶栏区分收发方向和接收槽位的归属；修正详情、搜索、分页和创作区遮挡。
@@ -236,12 +245,12 @@
 服务器只需 Docker Engine 和 Docker Compose v2，可直接拉取绘坊的镜像，无需安装 Node.js 或在宿主机编译：
 
 ```bash
-docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.30
+docker pull ghcr.io/ettijbaqaee/pictelier:0.3.66.31
 # 跟随绘坊的最新发布版本
 docker pull ghcr.io/ettijbaqaee/pictelier:latest
 ```
 
-正式部署建议固定 `0.3.66.30`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
+正式部署建议固定 `0.3.66.31`。本次发布镜像为 **Linux amd64**，应用使用 UID/GID 1000。GHCR 镜像与 Release 离线镜像使用相同应用内容，不是另行编译的版本。
 
 ### 持久化数据目录
 
@@ -254,12 +263,12 @@ docker pull ghcr.io/ettijbaqaee/pictelier:latest
 只有需要自行构建时才需要 Git，以及访问基础镜像、npm 和 Debian 软件源：
 
 ```bash
-git clone --branch v0.3.66.30 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
+git clone --branch v0.3.66.31 https://github.com/EttijBaqaee/pictelier.git /opt/pictelier
 cd /opt/pictelier/deploy
 cp .env.example .env
 ```
 
-也可以从 [0.3.66.30 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
+也可以从 [0.3.66.31 Release](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.31) 下载源码包并解压；`APP_SOURCE_DIR` 应指向含 `package.json`、`server/` 和 `deploy/` 的源码根目录。
 
 生产镜像使用干净的 Debian 运行层，仅携带 Node 运行程序、生产依赖与当前构建产物，不叠加旧版本补丁；构建工具、npm、Yarn 和 SQLite 编译中间文件不会进入最终镜像。FFmpeg 保留视频封面提取所需的软件编解码库，不携带桌面 GPU 驱动；数据目录权限初始化功能保留。
 
@@ -282,7 +291,7 @@ name: pictelier # 可选：编排项目名；同一服务器部署多套时使�
 services:
   app:
     # 镜像：推荐固定此版本；可按需改为绘坊的其他已发布标签。
-    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.30
+    image: ghcr.io/ettijbaqaee/pictelier:0.3.66.31
     # 可选：本机没有镜像时才拉取；升级时主动执行 docker compose pull app。
     pull_policy: if_not_present
     container_name: pictelier # 可选：容器名；部署多套时必须各不相同。
@@ -496,7 +505,7 @@ location ^~ /r/references/ {
 
 1. 确定专用持久化目录；留空 `APP_DATA_DIR` 时使用编排项目内的 `./docker-data`，首次启动会自动创建并准备写权限。
 2. 进入 **容器 → 编排 → 创建编排**，选择编辑编排，名称填写 `pictelier`。
-3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.30`。
+3. 粘贴第 2 节完整 YAML，使用 `ghcr.io/ettijbaqaee/pictelier:0.3.66.31`。
 4. 在编排环境变量中填写第 3 节参数，替换 `APP_SECRET` 和 `ADMIN_PASSWORD`。`APP_DATA_DIR` 可留空使用项目内默认目录，也可填写实际数据目录的绝对路径。七项路径按第 6 节分别填写或留空。
 5. 创建并启动，面板会拉取镜像并创建容器，不需要下载源码或现场编译。
 6. 容器健康状态变为 `healthy` 后，按 `APP_PORT` 和 `APP_BASE_PATH` 访问。推荐再按第 7 节配置 Nginx/HTTPS。
@@ -506,7 +515,7 @@ location ^~ /r/references/ {
 下载源码到服务器（例如 `/opt/pictelier`），在环境变量中设置 `APP_SOURCE_DIR=/opt/pictelier`，并把主编排中的 `image` / `pull_policy` 改为下面内容，同时加入 `build`：
 
 ```yaml
-image: pictelier:0.3.66.30
+image: pictelier:0.3.66.31
 pull_policy: never
 build:
   context: ${APP_SOURCE_DIR}
@@ -543,7 +552,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml build app
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 ```
 
-该模式使用本地镜像名 `pictelier:0.3.66.30`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
+该模式使用本地镜像名 `pictelier:0.3.66.31`，不向 GHCR 上传。之后修改环境变量时仍使用相同两个 `-f` 文件。依赖安装和前后端编译均在 Docker 内完成，不需要在宿主机执行 `npm install` 或 `npm run build`。
 
 <a id="section-7"></a>
 
@@ -945,16 +954,16 @@ nginx -t && nginx -s reload
 
 ## 9. 离线镜像（可选）
 
-Release 中的 `pictelier-0.3.66.30-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
+Release 中的 `pictelier-0.3.66.31-amd64.tar.gz` 是 **Linux amd64** 镜像，不适用于 ARM 主机；ARM 主机请使用源码 Docker 构建。
 
 ```bash
-docker load -i pictelier-0.3.66.30-amd64.tar.gz
+docker load -i pictelier-0.3.66.31-amd64.tar.gz
 ```
 
 使用离线镜像时，将主编排的 `image` 和 `pull_policy` 改为下面内容；如果之前添加过 `build`，同时删除整个 `build` 块：
 
 ```yaml
-image: pictelier:0.3.66.30
+image: pictelier:0.3.66.31
 pull_policy: never
 ```
 
@@ -976,7 +985,7 @@ pull_policy: never
 
 ### 跨实例同步
 
-> 来源地址经过反向代理？先看[被同步端 Nginx / OpenResty 配置](#sync-nginx)。从旧版本升级请先核对[两端版本和已保存地址](#release-0-3-66-30)。
+> 来源地址经过反向代理？先看[被同步端 Nginx / OpenResty 配置](#sync-nginx)。从旧版本升级请先核对[两端版本和已保存地址](#release-0-3-66-31)。
 
 **被同步端默认关闭**。仅在需要提供作品的来源实例中设置 `ALLOW_SYNC_SOURCE=yes`，或在编排的 `environment` 下填写 `ALLOW_SYNC_SOURCE: "yes"`，重新创建容器生效。只接受小写 `yes`；不填、留空、`YES`、`true`、`1` 都不启用。关闭时不开放同步通道，不能发码，旧授权也无法连接；本机仍可主动接收作品、查看和撤销旧授权。重新启用后尚未撤销的授权仍有效。仅修改此开关不改变身份指纹。
 
@@ -986,7 +995,9 @@ pull_policy: never
 
 **同步总上传限速**：在提供作品的一端进入「发码与授权」。新装和升级后未设置的实例默认 **5 MiB/s**（5,242,880 字节/秒），所有接收端、清单、媒体及补传共用；普通网页下载与控制心跳不计入。管理员可填 0.001–1024 MiB/s，明确填 0 才不限速。保存后当前发送也会调整，无需重启或重新配对。
 
-**提交前断线**：接收端在同一任务内有限重连，重新验证身份、授权和完整清单。只有清单相同才从未校验的文件开始补传，单个文件从头补传。清单变化、授权失效、摘要错误或提交结果不明确时不自动重放。任务结束、服务重启后不保留临时续传状态。
+**提交前断线**：接收端在同一任务内有限重连，重新验证身份、授权和清单。双方均支持 .31 续传时，核对清单摘要后按字节续传，完成后仍校验整个文件。旧端可能重发清单并从头补传未完成的单个文件。清单变化、授权失效、摘要错误或提交结果不明确时不自动重放。任务结束、服务重启后不保留临时续传状态。
+
+**失败任务**：双方支持本次修订后，只同步可识别的 HTTP、网络或服务商错误码，不同步原始报错正文。再次同步可补齐来源、任务和归属一致的旧空白报错，不覆盖已有诊断。
 
 1. 在接收端「接收作品」选择三个槽位之一，只填**被同步端主页地址**（含 `APP_BASE_PATH`，不加 `/api` 或 `/syncserver`）。例如 `APP_BASE_PATH=web` 时填 `http://192.168.1.20:8787/web/`，留空时填 `http://192.168.1.20:8787/`。域名默认使用 HTTPS。可先点「检查连接」，无需配对码，只查看对方是否启用同步。
 2. 在被同步端（来源端）「发码与授权」设置作品范围和定时同步时段，再生成 16 位一次性配对码（大小写字母和数字，排除 `0oO1iIlLq9g47`）。区分大小写，**30 秒内完成配对**。成功使用、重新生成、手动作废、尝试次数用尽或服务重启后失效。核对「本码授权」，只发给可信的接收端。修改选项不会改变已生成的码或已有授权，需要重新发码并配对；如需立即停止旧授权，请先撤销。
@@ -994,7 +1005,7 @@ pull_policy: never
 4. 来源端在「发码与授权 → 已授权的接收端」选择「修改同步时段」或「不允许自动同步」。每天 1 分钟至 12 小时，可跨夜，仅限定时开始。禁用自动同步不打断当前传输，不影响手动请求。接收端在空闲轮询或连接时更新策略、撤销自动预约并通知管理员；断网期间仍由来源端把关。恢复允许后，须由接收端重新开启计划。
 4. 来源端可以按接收端指纹和槽位撤销授权；发送时也可选择「撤销授权并中断发送」。停止尚未进入最终提交的传输，不回滚已提交作品。「清空槽位」只移除本机授权和计划，不联系来源端，不删除作品。
 5. 在「发码与授权」或发送进度页点 **暂停被同步**，只拦截新传输，已开始的同步照常完成，授权不变，重启后仍暂停。点「恢复被同步」后可重新发起。两端在配对及后续连接中交换应用版本，槽位和授权列表显示最近收到的对端版本。
-6. 接收端管理员可在顶栏的 **信封** 中查看站内信。授权失效会停用槽位；来源关闭同步、暂停或主页暂时无法连接时保留授权和定时计划，恢复后可重试。上述问题在同一槽位未解决前不重复发信。可单条或全部标为已读。站内信仅本机管理员可见，不随备份或同步传出。
+6. 接收端管理员可在顶栏的 **信封** 中查看站内信。授权失效会停用槽位；来源关闭同步、暂停或主页暂时无法连接时保留授权和定时计划，恢复后可重试。上述问题在同一槽位未解决前不重复发信。可单条或全部标为已读。还可逐封删除或删除全部已读，批量删除不影响未读消息。站内信仅本机管理员可见，不随备份或同步传出。
 
 **主页验证通过，但 `syncserver` 不可达**：有效配对保留，接收端关闭该槽位的定时同步，取消该槽位的定时预约和手动等待。两端各生成一封仅管理员可见的站内信；同一对实例的同一次故障，不会因标为已读、重试或重启而重复发信。修复后先试「手动同步」，再按需重新开启定时同步，**定时不会自动恢复**。
 
@@ -1029,7 +1040,7 @@ pull_policy: never
 
 默认**仅管理员作品**。只有来源端在发码前开启「同时同步使用码用户作品」，才会额外发送相关使用码本身、提示词、参考图和生成结果。接收端不能指定或扩大范围。系统分别保留管理员归属与各使用码归属；新码默认停用且没有本机节点授权。遇到与本机不同身份的重复登录码会中止，不自动合并两个身份。重复同步按来源和原始记录 ID 跳过已导入作品，不镜像后续修改或删除，不叠加额度。此选项与画廊的「显示使用码」无关。
 
-**从 `.28` 跨版本升级**：除[核对主页地址](#release-0-3-66-30)外，先检查来源端授权，尤其是涉及使用码作品的授权。不接受全天手动同步时，请先暂停被同步或撤销对应授权。未标明类型的旧预约仍受定时时段限制。已失效的授权不会恢复。管理页面与管理接口仅展示指纹前后各 8 位，实例间仍校验完整指纹。
+**从 `.28` 跨版本升级**：除[核对主页地址](#release-0-3-66-31)外，先检查来源端授权，尤其是涉及使用码作品的授权。不接受全天手动同步时，请先暂停被同步或撤销对应授权。未标明类型的旧预约仍受定时时段限制。已失效的授权不会恢复。管理页面与管理接口仅展示指纹前后各 8 位，实例间仍校验完整指纹。
 
 同步时双方显示相同的同步编号，分别锁定提交和派发。正在运行的任务先收尾，排队任务留在原实例。提交前断联且无法恢复时会取消并清理；若最终回执丢失，接收端可能已合并，应先核对两端日志。失联时发送端在最后一次有效心跳后约 30 秒释放会话。不要把管理码或密钥放进地址。开发复核：构建服务端后运行 `npm run check:maintenance`。
 
